@@ -195,6 +195,17 @@ La aplicación queda disponible en el menú del escritorio y mediante el comando
 `npm run install:local`; el ejecutable se reemplaza, pero los perfiles, fondos y
 modelos descargados permanecen en el directorio de datos de la aplicación.
 
+Para desinstalar la aplicación local sin borrar esos datos:
+
+```bash
+npm run uninstall:local
+```
+
+Usa `npm run uninstall:local -- --purge` únicamente si también quieres borrar
+perfiles, fondos, preferencias y modelos. La configuración de la cámara virtual
+se administra por separado con
+`sudo ./scripts/uninstall-virtual-camera-autoload.sh`.
+
 Si falta un modelo, Maski ofrece un botón de descarga en **Modelo y ajustes de
 imagen**. Antes de descargar muestra la licencia GPL-3.0 y, al terminar, valida
 el tamaño y SHA-256 del archivo. Por eso no necesitas volver a descargar los
@@ -203,6 +214,14 @@ modelos con cada actualización.
 `cargo clean` puede liberar bastante espacio, pero la siguiente compilación será
 completa y tardará más. No elimina el código fuente, los modelos descargados,
 los fondos ni los perfiles guardados por Maski.
+
+## Compartir instaladores
+
+Al subir una etiqueta como `v0.1.0`, GitHub Actions compila un `.deb` y un
+AppImage y los agrega a un borrador de GitHub Release. Así los instaladores se
+publican por versión sin guardar binarios pesados en el historial del
+repositorio. El procedimiento completo está en
+[`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md).
 
 ## Estructura
 

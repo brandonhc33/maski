@@ -11,6 +11,7 @@
     "tauri:dev": "./scripts/tauri-dev.sh",
     "tauri:build": "tauri build",
     "install:local": "./scripts/install-local.sh",
+    "uninstall:local": "./scripts/uninstall-local.sh",
     "check": "tsc --noEmit"
   },
   "dependencies": {

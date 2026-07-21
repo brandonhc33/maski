@@ -35,6 +35,15 @@
     "category": "Video",
     "shortDescription": "AI background removal and virtual camera for Linux",
     "longDescription": "Maski removes or replaces your webcam background locally and exposes the result as a Linux virtual camera.",
+    "linux": {
+      "deb": {
+        "recommends": [
+          "ffmpeg",
+          "v4l-utils",
+          "v4l2loopback-dkms"
+        ]
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
