@@ -1,0 +1,26 @@
+[workspace]
+members = [
+  "crates/maski-core",
+  "crates/maski-linux",
+  "src-tauri"
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+authors = ["Brandon Hernández"]
+license = "MIT"
+repository = "https://github.com/brandonhc/maski"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.dev.package.maski-app]
+opt-level = 2
+
+[profile.test.package.maski-app]
+opt-level = 2

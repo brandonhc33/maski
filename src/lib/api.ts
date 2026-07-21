@@ -1,0 +1,114 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice } from "./types";
+
+const isTauri = "__TAURI_INTERNALS__" in window;
+
+const mockStatus: SystemStatus = {
+  platform: "Browser preview",
+  v4l2loopbackLoaded: false,
+  virtualCameraDevice: null,
+  cudaAvailable: false,
+  modelAvailable: false,
+  modelPath: "models/model.onnx",
+  activeModelId: null,
+};
+
+const mockEngine: EngineStatus = {
+  state: "idle",
+  selectedCamera: null,
+  virtualCamera: null,
+  fps: 0,
+  backend: "NoopSegmenter",
+  message: "Abre la aplicación con Tauri para acceder al hardware.",
+};
+
+export async function getSystemStatus(): Promise<SystemStatus> {
+  return isTauri ? invoke("get_system_status") : mockStatus;
+}
+
+export async function listVideoDevices(): Promise<VideoDevice[]> {
+  return isTauri ? invoke("list_video_devices") : [];
+}
+
+export async function getEngineStatus(): Promise<EngineStatus> {
+  return isTauri ? invoke("get_engine_status") : mockEngine;
+}
+
+export async function startEngine(cameraPath: string, width: number, height: number, fps: number, modelId: string | null): Promise<EngineStatus> {
+  return isTauri
+    ? invoke("start_engine", { cameraPath, width, height, fps, modelId })
+    : { ...mockEngine, selectedCamera: cameraPath, fps };
+}
+
+export async function stopEngine(): Promise<EngineStatus> {
+  return isTauri ? invoke("stop_engine") : mockEngine;
+}
+
+export async function virtualCameraCommand(): Promise<string> {
+  return isTauri
+    ? invoke("get_virtual_camera_command")
+    : "sudo ./scripts/load-virtual-camera.sh";
+}
+
+export async function listModels(): Promise<ModelDescriptor[]> {
+  return isTauri ? invoke("list_models") : [];
+}
+
+export async function selectModel(modelId: string): Promise<ModelDescriptor> {
+  if (!isTauri) throw new Error("Los modelos sólo se administran dentro de Tauri.");
+  return invoke("select_model", { modelId });
+}
+
+export async function downloadModel(modelId: string): Promise<ModelDescriptor> {
+  if (!isTauri) throw new Error("Los modelos sólo se descargan dentro de la aplicación instalada.");
+  return invoke("download_model", { modelId, licenseAccepted: true });
+}
+
+export async function setProcessingOptions(options: ProcessingOptions): Promise<void> {
+  if (!isTauri) return;
+  return invoke("set_processing_options", { options });
+}
+
+export async function listBackgroundImages(): Promise<BackgroundAsset[]> {
+  return isTauri ? invoke("list_background_images") : [];
+}
+
+export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!isTauri) {
+    return {
+      id: `${Date.now()}-${file.name}`,
+      name: file.name,
+      dataUrl: URL.createObjectURL(file),
+    };
+  }
+  return invoke("save_background_image", {
+    fileName: file.name,
+    bytes: Array.from(bytes),
+  });
+}
+
+export async function deleteBackgroundImage(backgroundId: string): Promise<void> {
+  if (!isTauri) return;
+  return invoke("delete_background_image", { backgroundId });
+}
+
+export async function getPreferences(): Promise<PreferencesStore> {
+  return isTauri
+    ? invoke("get_preferences")
+    : { version: 3, profiles: [], activeProfileIds: {}, lastProfileId: null };
+}
+
+export async function saveProfile(profile: CameraProfile): Promise<PreferencesStore> {
+  if (!isTauri) {
+    const saved = { ...profile, id: profile.id || `profile-${Date.now()}` };
+    return { version: 3, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
+  }
+  return invoke("save_profile", { profile });
+}
+
+export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
+  return isTauri
+    ? invoke("delete_profile", { profileId })
+    : { version: 3, profiles: [], activeProfileIds: {}, lastProfileId: null };
+}

@@ -1,0 +1,546 @@
+use crate::{
+    models::{self, ModelDescriptor},
+    pipeline::{self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig},
+    preferences::{self, CameraProfile, PreferencesStore},
+    state::AppState,
+    types::{BackgroundAsset, EngineState, EngineStatus, SystemStatus},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::Deserialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const MAX_BACKGROUND_BYTES: usize = 12 * 1024 * 1024;
+
+fn resolve_model_path(model_id: Option<&str>) -> (String, bool) {
+    if let Some(model_id) = model_id {
+        return match models::model_path(model_id) {
+            Ok(path) => (path.to_string_lossy().to_string(), true),
+            Err(_) => (
+                models::models_directory()
+                    .join(format!("{model_id}.onnx"))
+                    .to_string_lossy()
+                    .to_string(),
+                false,
+            ),
+        };
+    }
+    let mut candidates = Vec::new();
+
+    if let Ok(configured) = std::env::var("MASKI_MODEL_PATH") {
+        candidates.push(PathBuf::from(configured));
+    }
+
+    candidates.push(PathBuf::from("models/model.onnx"));
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/model.onnx"));
+
+    if let Some(path) = candidates.iter().find(|path| path.exists()) {
+        return (path.to_string_lossy().to_string(), true);
+    }
+
+    let fallback = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("models/model.onnx"));
+    (fallback.to_string_lossy().to_string(), false)
+}
+
+fn background_directory(app: &AppHandle) -> Result<PathBuf, String> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("No se pudo resolver el directorio de Maski: {error}"))?
+        .join("backgrounds");
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("No se pudo crear la biblioteca de fondos: {error}"))?;
+    Ok(directory)
+}
+
+fn image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else {
+        None
+    }
+}
+
+fn safe_file_stem(file_name: &str) -> String {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("fondo");
+    let safe: String = stem
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    if safe.is_empty() {
+        "fondo".to_string()
+    } else {
+        safe
+    }
+}
+
+fn background_asset(path: &Path, bytes: Vec<u8>) -> Option<BackgroundAsset> {
+    let (mime, _) = image_format(&bytes)?;
+    let id = path.file_name()?.to_string_lossy().to_string();
+    let stored_stem = path.file_stem()?.to_string_lossy();
+    let name = stored_stem
+        .split_once('-')
+        .map(|(_, original)| original)
+        .unwrap_or(&stored_stem)
+        .replace('_', " ");
+    Some(BackgroundAsset {
+        id,
+        name,
+        data_url: format!("data:{mime};base64,{}", BASE64.encode(bytes)),
+    })
+}
+
+#[tauri::command]
+pub fn list_background_images(app: AppHandle) -> Result<Vec<BackgroundAsset>, String> {
+    let directory = background_directory(&app)?;
+    let mut paths: Vec<_> = fs::read_dir(directory)
+        .map_err(|error| format!("No se pudo abrir la biblioteca de fondos: {error}"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+
+    Ok(paths
+        .into_iter()
+        .filter_map(|path| {
+            fs::read(&path)
+                .ok()
+                .and_then(|bytes| background_asset(&path, bytes))
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn save_background_image(
+    file_name: String,
+    bytes: Vec<u8>,
+    app: AppHandle,
+) -> Result<BackgroundAsset, String> {
+    if bytes.is_empty() || bytes.len() > MAX_BACKGROUND_BYTES {
+        return Err("La imagen debe pesar entre 1 byte y 12 MB".to_string());
+    }
+    let (_, extension) = image_format(&bytes)
+        .ok_or_else(|| "Formato no válido. Usa PNG, JPEG o WebP".to_string())?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("No se pudo generar el identificador: {error}"))?
+        .as_millis();
+    let stored_name = format!("{timestamp}-{}.{}", safe_file_stem(&file_name), extension);
+    let path = background_directory(&app)?.join(stored_name);
+    fs::write(&path, &bytes)
+        .map_err(|error| format!("No se pudo copiar la imagen a Maski: {error}"))?;
+    background_asset(&path, bytes)
+        .ok_or_else(|| "No se pudo registrar la imagen importada".to_string())
+}
+
+#[tauri::command]
+pub fn delete_background_image(background_id: String, app: AppHandle) -> Result<(), String> {
+    let file_name = Path::new(&background_id)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| *value == background_id)
+        .ok_or("El identificador del fondo no es válido")?;
+    let path = background_directory(&app)?.join(file_name);
+    if !path.is_file() {
+        return Err("La imagen ya no existe en la biblioteca".into());
+    }
+    fs::remove_file(path).map_err(|error| format!("No se pudo eliminar la imagen: {error}"))
+}
+
+#[tauri::command]
+pub fn get_system_status() -> SystemStatus {
+    let active_model_id = models::active_model_id();
+    let (model_path, model_available) = resolve_model_path(active_model_id.as_deref());
+    SystemStatus {
+        platform: std::env::consts::OS.to_string(),
+        v4l2loopback_loaded: maski_linux::v4l2loopback_loaded(),
+        virtual_camera_device: maski_linux::maski_virtual_camera(),
+        cuda_available: maski_linux::cuda_available(),
+        model_available,
+        model_path,
+        active_model_id,
+    }
+}
+
+#[tauri::command]
+pub fn list_video_devices() -> Vec<maski_linux::VideoDevice> {
+    maski_linux::list_video_devices()
+}
+
+#[tauri::command]
+pub fn get_engine_status(state: State<'_, AppState>) -> Result<EngineStatus, String> {
+    state
+        .engine
+        .lock()
+        .map(|engine| engine.clone())
+        .map_err(|_| "No se pudo leer el estado del motor".to_string())
+}
+
+#[tauri::command]
+pub fn start_engine(
+    camera_path: String,
+    fps: u32,
+    width: u32,
+    height: u32,
+    model_id: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EngineStatus, String> {
+    start_engine_impl(&app, &state, camera_path, fps, width, height, model_id)
+}
+
+pub(crate) fn start_engine_impl(
+    app: &AppHandle,
+    state: &AppState,
+    camera_path: String,
+    fps: u32,
+    width: u32,
+    height: u32,
+    model_id: Option<String>,
+) -> Result<EngineStatus, String> {
+    if !Path::new(&camera_path).exists() {
+        return Err(format!(
+            "La cámara {camera_path} no existe o no está disponible"
+        ));
+    }
+
+    if !maski_linux::is_capture_device(&camera_path) {
+        return Err(format!(
+            "El dispositivo {camera_path} no entrega video de captura"
+        ));
+    }
+
+    if width == 0 || height == 0 || width > 3840 || height > 2160 {
+        return Err(format!("Resolución inválida: {width}x{height}"));
+    }
+    let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(|| {
+        "No se encontró la cámara virtual Maski. Carga v4l2loopback primero.".to_string()
+    })?;
+    if let Some(previous) = state
+        .pipeline
+        .lock()
+        .map_err(|_| "No se pudo acceder al pipeline")?
+        .take()
+    {
+        previous.stop();
+    }
+    let model_id = model_id
+        .or_else(models::active_model_id)
+        .unwrap_or_else(|| "rvm-mobilenetv3-fp32".to_string());
+    let descriptor = models::descriptor(&model_id)?;
+    let model_path = models::model_path(&model_id)?;
+    let starting_status = {
+        let mut engine = state
+            .engine
+            .lock()
+            .map_err(|_| "No se pudo bloquear el estado del motor")?;
+        engine.state = EngineState::Starting;
+        engine.selected_camera = Some(camera_path.clone());
+        engine.virtual_camera = Some(virtual_camera.clone());
+        engine.fps = 0;
+        engine.message = format!("Cargando {}…", descriptor.name);
+        engine.clone()
+    };
+    publish_engine_status(app, state, &starting_status);
+    let loaded = match LoadedModel::load(
+        descriptor.clone(),
+        &model_path,
+        maski_linux::cuda_available(),
+    ) {
+        Ok(model) => model,
+        Err(error) => {
+            if let Ok(mut engine) = state.engine.lock() {
+                engine.state = EngineState::Error;
+                engine.message = error.clone();
+                let status = engine.clone();
+                drop(engine);
+                publish_engine_status(app, state, &status);
+            }
+            return Err(error);
+        }
+    };
+    let backend = format!("{} · {}", descriptor.name, loaded.backend);
+    let pipeline = match pipeline::start(PipelineConfig {
+        camera_path: camera_path.clone(),
+        virtual_camera_path: virtual_camera.clone(),
+        width,
+        height,
+        fps,
+        model: loaded,
+        settings: Arc::clone(&state.settings),
+        engine: Arc::clone(&state.engine),
+        preview_enabled: Arc::clone(&state.preview_enabled),
+        app: Some(app.clone()),
+    }) {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            if let Ok(mut engine) = state.engine.lock() {
+                engine.state = EngineState::Error;
+                engine.message = error.clone();
+                let status = engine.clone();
+                drop(engine);
+                publish_engine_status(app, state, &status);
+            }
+            return Err(error);
+        }
+    };
+    *state
+        .pipeline
+        .lock()
+        .map_err(|_| "No se pudo guardar el pipeline")? = Some(pipeline);
+    let _ = models::activate(&model_id);
+    let mut engine = state
+        .engine
+        .lock()
+        .map_err(|_| "No se pudo bloquear el estado del motor")?;
+    engine.state = EngineState::Running;
+    engine.backend = backend;
+    engine.message = format!("Efectos publicados en {virtual_camera}");
+    let status = engine.clone();
+    drop(engine);
+    publish_engine_status(app, state, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn stop_engine(app: AppHandle, state: State<'_, AppState>) -> Result<EngineStatus, String> {
+    stop_engine_impl(&app, &state)
+}
+
+pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
+    let stopping_status = {
+        let mut engine = state
+            .engine
+            .lock()
+            .map_err(|_| "No se pudo bloquear el estado del motor")?;
+        engine.state = EngineState::Stopping;
+        engine.message = "Deteniendo pipeline nativo…".to_string();
+        engine.clone()
+    };
+    publish_engine_status(app, state, &stopping_status);
+    if let Some(pipeline) = state
+        .pipeline
+        .lock()
+        .map_err(|_| "No se pudo acceder al pipeline")?
+        .take()
+    {
+        pipeline.stop();
+    }
+    let mut engine = state
+        .engine
+        .lock()
+        .map_err(|_| "No se pudo bloquear el estado del motor")?;
+    engine.state = EngineState::Idle;
+    engine.fps = 0;
+    engine.backend = "NoopSegmenter".to_string();
+    engine.message = "Motor detenido".to_string();
+    let status = engine.clone();
+    drop(engine);
+    publish_engine_status(app, state, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn list_models() -> Result<Vec<ModelDescriptor>, String> {
+    models::registry()
+}
+
+#[tauri::command]
+pub async fn download_model(
+    model_id: String,
+    license_accepted: bool,
+) -> Result<ModelDescriptor, String> {
+    tauri::async_runtime::spawn_blocking(move || models::download(&model_id, license_accepted))
+        .await
+        .map_err(|error| format!("La descarga del modelo se interrumpió: {error}"))?
+}
+
+#[tauri::command]
+pub fn select_model(
+    model_id: String,
+    state: State<'_, AppState>,
+) -> Result<ModelDescriptor, String> {
+    let descriptor = models::descriptor(&model_id)?;
+    let path = models::model_path(&model_id)?;
+    let loaded = LoadedModel::load(descriptor, &path, maski_linux::cuda_available())?;
+    if let Some(pipeline) = state
+        .pipeline
+        .lock()
+        .map_err(|_| "No se pudo acceder al pipeline")?
+        .as_ref()
+    {
+        pipeline.swap_model(loaded)?;
+    }
+    models::activate(&model_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessingOptionsRequest {
+    mode: String,
+    color: String,
+    blur_strength: u8,
+    detection_sensitivity: u8,
+    edge_softness: u8,
+    #[serde(default = "default_tone")]
+    brightness: u8,
+    #[serde(default = "default_tone")]
+    contrast: u8,
+    background_id: Option<String>,
+    #[serde(default)]
+    mirror_camera: bool,
+    #[serde(default)]
+    mirror_background: bool,
+}
+
+impl From<&CameraProfile> for ProcessingOptionsRequest {
+    fn from(profile: &CameraProfile) -> Self {
+        Self {
+            mode: profile.mode.clone(),
+            color: profile.color.clone(),
+            blur_strength: profile.blur_strength,
+            detection_sensitivity: profile.detection_sensitivity,
+            edge_softness: profile.edge_softness,
+            brightness: profile.brightness,
+            contrast: profile.contrast,
+            background_id: profile.background_id.clone(),
+            mirror_camera: profile.mirror_camera,
+            mirror_background: profile.mirror_background,
+        }
+    }
+}
+
+fn default_tone() -> u8 {
+    100
+}
+
+fn parse_color(value: &str) -> Result<[u8; 3], String> {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    if value.len() != 6 {
+        return Err("El color debe tener formato #RRGGBB".into());
+    }
+    Ok([
+        u8::from_str_radix(&value[0..2], 16).map_err(|_| "Color inválido")?,
+        u8::from_str_radix(&value[2..4], 16).map_err(|_| "Color inválido")?,
+        u8::from_str_radix(&value[4..6], 16).map_err(|_| "Color inválido")?,
+    ])
+}
+
+#[tauri::command]
+pub fn set_processing_options(
+    options: ProcessingOptionsRequest,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    apply_processing_options(options, &app, &state)
+}
+
+fn apply_processing_options(
+    options: ProcessingOptionsRequest,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<(), String> {
+    let background = match options.mode.as_str() {
+        "transparent" => BackgroundSource::Transparent,
+        "blur" => BackgroundSource::Blur,
+        "color" => BackgroundSource::Color(parse_color(&options.color)?),
+        "image" => {
+            let id = options
+                .background_id
+                .ok_or("Selecciona una imagen de fondo")?;
+            let file_name = Path::new(&id)
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or("Fondo inválido")?;
+            if file_name != id {
+                return Err("Fondo inválido".into());
+            }
+            let path = background_directory(app)?.join(file_name);
+            let image = image::open(&path)
+                .map_err(|error| format!("No se pudo abrir el fondo: {error}"))?
+                .to_rgba8();
+            BackgroundSource::Image(Arc::new(image))
+        }
+        _ => return Err(format!("Modo de fondo desconocido: {}", options.mode)),
+    };
+    let mut settings = state
+        .settings
+        .write()
+        .map_err(|_| "No se pudieron actualizar los efectos")?;
+    *settings = NativeEffectSettings {
+        background,
+        blur_strength: options.blur_strength.min(100),
+        detection_sensitivity: options.detection_sensitivity.min(100),
+        edge_softness: options.edge_softness.min(100),
+        brightness: options.brightness.clamp(50, 150),
+        contrast: options.contrast.clamp(50, 150),
+        mirror_camera: options.mirror_camera,
+        mirror_background: options.mirror_background,
+    };
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_preferences(app: AppHandle) -> Result<PreferencesStore, String> {
+    preferences::load(&app)
+}
+
+#[tauri::command]
+pub fn save_profile(profile: CameraProfile, app: AppHandle) -> Result<PreferencesStore, String> {
+    preferences::save(&app, profile)
+}
+
+#[tauri::command]
+pub fn delete_profile(profile_id: String, app: AppHandle) -> Result<PreferencesStore, String> {
+    preferences::delete(&app, &profile_id)
+}
+
+pub(crate) fn start_last_profile(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<EngineStatus, String> {
+    let profile = preferences::last_active(app)?;
+    apply_processing_options(ProcessingOptionsRequest::from(&profile), app, state)?;
+    start_engine_impl(
+        app,
+        state,
+        profile.camera_path,
+        profile.fps,
+        profile.width,
+        profile.height,
+        Some(profile.model_id),
+    )
+}
+
+fn publish_engine_status(app: &AppHandle, state: &AppState, status: &EngineStatus) {
+    crate::tray::sync_tray(app, state, status);
+    let _ = app.emit("engine-status-changed", status);
+}
+
+#[tauri::command]
+pub fn get_virtual_camera_command() -> String {
+    "sudo ./scripts/load-virtual-camera.sh".to_string()
+}

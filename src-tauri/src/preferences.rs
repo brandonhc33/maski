@@ -1,0 +1,238 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Manager};
+
+const PREFERENCES_VERSION: u32 = 3;
+
+fn default_tone() -> u8 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraProfile {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub camera_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub model_id: String,
+    pub mode: String,
+    pub color: String,
+    pub blur_strength: u8,
+    pub detection_sensitivity: u8,
+    pub edge_softness: u8,
+    #[serde(default = "default_tone")]
+    pub brightness: u8,
+    #[serde(default = "default_tone")]
+    pub contrast: u8,
+    pub background_id: Option<String>,
+    #[serde(default)]
+    pub mirror_camera: bool,
+    #[serde(default)]
+    pub mirror_background: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferencesStore {
+    #[serde(default = "preferences_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub profiles: Vec<CameraProfile>,
+    #[serde(default)]
+    pub active_profile_ids: HashMap<String, String>,
+    #[serde(default)]
+    pub last_profile_id: Option<String>,
+}
+
+fn preferences_version() -> u32 {
+    PREFERENCES_VERSION
+}
+
+impl Default for PreferencesStore {
+    fn default() -> Self {
+        Self {
+            version: PREFERENCES_VERSION,
+            profiles: Vec::new(),
+            active_profile_ids: HashMap::new(),
+            last_profile_id: None,
+        }
+    }
+}
+
+fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let directory = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("No se pudo resolver la configuración de Maski: {error}"))?;
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("No se pudo crear la carpeta de configuración: {error}"))?;
+    Ok(directory.join("profiles.json"))
+}
+
+pub fn load(app: &AppHandle) -> Result<PreferencesStore, String> {
+    let path = preferences_path(app)?;
+    if !path.exists() {
+        return Ok(PreferencesStore::default());
+    }
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| format!("No se pudieron leer los perfiles: {error}"))?;
+    let mut store: PreferencesStore = serde_json::from_str(&contents)
+        .map_err(|error| format!("La configuración guardada no es válida: {error}"))?;
+    store.version = PREFERENCES_VERSION;
+    Ok(store)
+}
+
+fn write(app: &AppHandle, store: &PreferencesStore) -> Result<(), String> {
+    let path = preferences_path(app)?;
+    let json = serde_json::to_string_pretty(store)
+        .map_err(|error| format!("No se pudieron serializar los perfiles: {error}"))?;
+    fs::write(path, json).map_err(|error| format!("No se pudieron guardar los perfiles: {error}"))
+}
+
+fn validate(profile: &CameraProfile) -> Result<(), String> {
+    if profile.name.trim().is_empty() || profile.name.chars().count() > 80 {
+        return Err("El nombre del perfil debe tener entre 1 y 80 caracteres".into());
+    }
+    if profile.camera_path.trim().is_empty() {
+        return Err("El perfil debe pertenecer a un dispositivo de entrada".into());
+    }
+    if profile.width == 0 || profile.height == 0 || profile.width > 3840 || profile.height > 2160 {
+        return Err(format!(
+            "Resolución inválida: {}x{}",
+            profile.width, profile.height
+        ));
+    }
+    if !(1..=120).contains(&profile.fps) {
+        return Err("Los FPS deben estar entre 1 y 120".into());
+    }
+    if !matches!(
+        profile.mode.as_str(),
+        "transparent" | "blur" | "color" | "image"
+    ) {
+        return Err("El efecto guardado no es válido".into());
+    }
+    if profile.model_id.trim().is_empty() {
+        return Err("El perfil debe incluir un modelo".into());
+    }
+    if !(50..=150).contains(&profile.brightness) || !(50..=150).contains(&profile.contrast) {
+        return Err("El brillo y el contraste deben estar entre 50% y 150%".into());
+    }
+    Ok(())
+}
+
+pub fn save(app: &AppHandle, mut profile: CameraProfile) -> Result<PreferencesStore, String> {
+    profile.name = profile.name.trim().to_string();
+    validate(&profile)?;
+    let mut store = load(app)?;
+    if profile.id.trim().is_empty() {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| format!("No se pudo crear el perfil: {error}"))?
+            .as_millis();
+        profile.id = format!("profile-{timestamp}");
+    }
+
+    if let Some(existing) = store.profiles.iter_mut().find(|item| item.id == profile.id) {
+        *existing = profile.clone();
+    } else {
+        store.profiles.push(profile.clone());
+    }
+    store
+        .active_profile_ids
+        .insert(profile.camera_path.clone(), profile.id.clone());
+    store.last_profile_id = Some(profile.id);
+    write(app, &store)?;
+    Ok(store)
+}
+
+pub fn delete(app: &AppHandle, profile_id: &str) -> Result<PreferencesStore, String> {
+    let mut store = load(app)?;
+    let removed = store
+        .profiles
+        .iter()
+        .find(|profile| profile.id == profile_id)
+        .cloned()
+        .ok_or_else(|| "El perfil ya no existe".to_string())?;
+    store.profiles.retain(|profile| profile.id != profile_id);
+    if store.last_profile_id.as_deref() == Some(profile_id) {
+        store.last_profile_id = None;
+    }
+    if store
+        .active_profile_ids
+        .get(&removed.camera_path)
+        .is_some_and(|id| id == profile_id)
+    {
+        if let Some(fallback) = store
+            .profiles
+            .iter()
+            .find(|profile| profile.camera_path == removed.camera_path)
+        {
+            store
+                .active_profile_ids
+                .insert(removed.camera_path, fallback.id.clone());
+        } else {
+            store.active_profile_ids.remove(&removed.camera_path);
+        }
+    }
+    write(app, &store)?;
+    Ok(store)
+}
+
+pub fn last_active(app: &AppHandle) -> Result<CameraProfile, String> {
+    let store = load(app)?;
+    store
+        .last_profile_id
+        .as_deref()
+        .and_then(|id| store.profiles.iter().find(|profile| profile.id == id))
+        .or_else(|| store.profiles.first())
+        .cloned()
+        .ok_or_else(|| {
+            "Abre Maski y guarda al menos un perfil antes de activarlo desde el tray".to_string()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_store_is_versioned_and_empty() {
+        let store = PreferencesStore::default();
+        assert_eq!(store.version, PREFERENCES_VERSION);
+        assert!(store.profiles.is_empty());
+        assert!(store.active_profile_ids.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_capture_formats() {
+        let profile = CameraProfile {
+            id: String::new(),
+            name: "Reunión".into(),
+            camera_path: "/dev/video0".into(),
+            width: 0,
+            height: 720,
+            fps: 30,
+            model_id: "model".into(),
+            mode: "blur".into(),
+            color: "#000000".into(),
+            blur_strength: 40,
+            detection_sensitivity: 60,
+            edge_softness: 40,
+            brightness: 100,
+            contrast: 100,
+            background_id: None,
+            mirror_camera: false,
+            mirror_background: false,
+        };
+        assert!(validate(&profile).is_err());
+    }
+}

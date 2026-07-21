@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Maski
+Comment=Fondo virtual con IA para tu cámara
+Exec=@MASKI_EXEC@
+Icon=maski
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=Maski

@@ -1,0 +1,25 @@
+[tools]
+node = "22.16.0"
+rust = "1.97.1"
+
+[tasks.install]
+description = "Instala las dependencias JavaScript"
+run = "npm install"
+
+[tasks.dev]
+description = "Inicia Maski con Tauri"
+depends = ["install"]
+run = "npm run tauri:dev"
+
+[tasks.check]
+description = "Valida TypeScript y Rust"
+run = [
+  "npm run check",
+  "cargo test -p maski-core",
+  "cargo check -p maski-linux"
+]
+
+[tasks.build]
+description = "Genera el paquete de escritorio"
+depends = ["install"]
+run = "npm run tauri:build"

@@ -1,0 +1,104 @@
+# Arquitectura de Maski
+
+## Principio principal
+
+La WebView de Tauri no participa en el procesamiento de cada frame. React es el
+panel de control. Todo el video se procesa en Rust para evitar copias entre
+JavaScript y el backend, pausas del recolector de basura y consumo excesivo.
+
+## Módulos
+
+### `maski-core`
+
+No depende de Linux ni de Tauri. Contiene:
+
+- `Frame`: buffer RGBA validado.
+- `Mask`: canal alfa del sujeto.
+- `ProcessingOptions`.
+- `SegmentationEngine`: interfaz común de inferencia.
+- `NoopSegmenter`: implementación de desarrollo.
+
+### `maski-linux`
+
+Capa específica de Linux:
+
+- Enumeración de `/sys/class/video4linux`.
+- Identificación de cámaras físicas y virtuales.
+- Detección de `v4l2loopback`.
+- Detección de NVIDIA y de las bibliotecas CUDA requeridas por ONNX Runtime.
+
+### `src-tauri`
+
+Orquestador de escritorio:
+
+- Estado compartido de la sesión.
+- Comandos invocables desde React.
+- Inicio, detención y métricas del pipeline nativo.
+- Carga e intercambio en vivo de modelos.
+- Empaquetado y configuración de permisos.
+
+### Frontend
+
+Debe limitarse a:
+
+- Seleccionar cámara, resolución y FPS.
+- Elegir efecto de fondo.
+- Cambiar parámetros del modelo.
+- Mostrar estado, FPS, latencia y errores.
+- Guardar presets.
+
+## Pipeline recomendado
+
+```text
+CaptureThread
+  └─ canal bounded(2)
+      └─ InferenceThread
+          └─ canal bounded(1)
+              └─ CompositeAndOutputThread
+```
+
+Las colas deben ser acotadas. Cuando el motor no alcance el FPS de entrada,
+Maski debe descartar frames viejos y procesar siempre el más reciente. Para una
+cámara virtual importa más la latencia que conservar cada frame.
+
+## Formatos
+
+1. Captura preferida: MJPEG o YUYV desde V4L2.
+2. Conversión interna: RGB o RGBA.
+3. Entrada ONNX: tensor NCHW `f32`/`f16` normalizado.
+4. Composición: RGBA.
+5. Salida: RGB24 o YUYV según lo aceptado por `v4l2loopback`.
+
+## Integración ONNX
+
+Backend implementado: crate `ort` con ONNX Runtime.
+
+Execution providers:
+
+1. CUDA para NVIDIA.
+2. CPU como fallback obligatorio.
+3. TensorRT como optimización posterior, no para el MVP.
+
+El adaptador RVM mantiene cuatro estados recurrentes entre frames y los reinicia
+al cambiar de modelo. El modelo nuevo se carga antes de sustituir al anterior.
+
+## Captura y salida
+
+FFmpeg negocia la captura V4L2, decodifica MJPEG/YUYV a RGBA y convierte la
+salida compuesta a YUYV para `/dev/video10`. Rust mantiene colas acotadas,
+inferencia ONNX y composición paralela. Una sustitución futura por acceso V4L2
+directo debe justificarse con perfiles comparativos.
+
+## Estado y comunicación con React
+
+React llama comandos de baja frecuencia:
+
+- `list_video_devices`
+- `get_system_status`
+- `start_engine`
+- `stop_engine`
+- `set_processing_options`
+- `save_preset`
+
+Rust emitirá eventos cada 500–1000 ms con métricas agregadas. Nunca debe emitir
+frames completos por eventos Tauri.

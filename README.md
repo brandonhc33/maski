@@ -1,0 +1,228 @@
+# Maski
+
+**Eliminación de fondo con IA y cámara virtual nativa para Linux.**
+
+Maski es una aplicación de escritorio construida con **Tauri 2**, **Rust** y
+**React/Vite**. La captura, inferencia ONNX y composición se ejecutan localmente
+en el backend nativo, que publica el resultado mediante `v4l2loopback`.
+
+> Estado: el pipeline nativo captura con FFmpeg/V4L2, segmenta con ONNX Runtime,
+> compone los fondos y escribe el resultado procesado en la cámara virtual.
+
+## Lo que contiene este proyecto
+
+- Aplicación Tauri 2 con interfaz inicial completa.
+- Workspace Rust separado por responsabilidades.
+- Detección real de dispositivos `/dev/video*`.
+- Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
+- Vista previa con relación de aspecto dinámica, validación de conexión,
+  resolución y FPS.
+- Segmentación local RVM/ONNX nativa y efectos de recorte, desenfoque, color e imagen.
+- Salida procesada real hacia `/dev/video10` mediante FFmpeg y `v4l2loopback`.
+- Cambio de modelo en vivo con fallback CUDA → CPU.
+- Ajustes en vivo de intensidad de desenfoque, sensibilidad de persona y
+  suavizado del borde.
+- Biblioteca de fondos importados con copia persistente dentro de los datos de
+  Maski.
+- Detección de NVIDIA/CUDA mediante `nvidia-smi`.
+- Detección de `v4l2loopback` y cámara virtual Maski.
+- Contrato `SegmentationEngine` para intercambiar modelos.
+- `NoopSegmenter` con pruebas unitarias para desarrollar sin modelo.
+- Scripts para CachyOS/Arch y Ubuntu/Debian.
+- Descarga opcional y explícita de Robust Video Matting.
+- Documentación de arquitectura, roadmap, seguridad y modelos.
+- CI inicial para frontend y crates Rust independientes.
+
+## Arquitectura objetivo
+
+```text
+Webcam V4L2
+   ↓
+Capture worker (Rust)
+   ↓
+Preprocesamiento RGB + resize
+   ↓
+ONNX Runtime: CPU / CUDA
+   ↓
+Suavizado temporal + feather
+   ↓
+Compositor: blur / color / imagen / transparencia
+   ↓
+Conversión RGB24 o YUYV
+   ↓
+/dev/video10 · Maski Virtual Camera
+   ↓
+Meet / Discord / Zoom / navegador / grabador
+```
+
+## Inicio rápido en CachyOS
+
+La preparación completa puede ejecutarse con un solo script. La opción
+`--accept-rvm-gpl` confirma explícitamente que aceptas la licencia GPL-3.0 de
+los pesos de Robust Video Matting. Usa `fp32` para CPU o máxima compatibilidad;
+las variantes `fp16` requieren CUDA, cuBLAS y cuDNN:
+
+```bash
+cd maski
+chmod +x scripts/*.sh
+./scripts/bootstrap-cachyos.sh --accept-rvm-gpl fp32
+sudo ./scripts/load-virtual-camera.sh
+npm run tauri:dev
+```
+
+`fp32` es también el valor predeterminado. Si todavía no quieres aceptar o
+descargar RVM, ejecuta `./scripts/bootstrap-cachyos.sh` sin opciones; el resto
+del entorno se instalará de todas maneras.
+
+El flujo manual equivalente es:
+
+```bash
+./scripts/setup-cachyos.sh
+mise install
+npm install
+MASKI_ACCEPT_RVM_GPL=1 ./scripts/download-rvm-model.sh fp32
+sudo ./scripts/load-virtual-camera.sh
+npm run tauri:dev
+```
+
+También puedes usar las tareas de mise:
+
+```bash
+mise run dev
+```
+
+## Modelo de prueba
+
+Maski no distribuye los pesos de IA dentro del paquete fuente. Para descargar
+RVM MobileNetV3 FP32 desde su publicación oficial debes aceptar explícitamente
+su licencia GPL-3.0:
+
+```bash
+MASKI_ACCEPT_RVM_GPL=1 ./scripts/download-rvm-model.sh fp32
+```
+
+La variante FP16 se habilita únicamente cuando ONNX Runtime detecta CUDA,
+cuBLAS y cuDNN; de lo contrario la interfaz ofrece las variantes FP32:
+
+```bash
+MASKI_ACCEPT_RVM_GPL=1 ./scripts/download-rvm-model.sh fp16
+```
+
+Revisa primero [`docs/MODELS.md`](docs/MODELS.md). Para una distribución
+comercial conviene elegir o entrenar un modelo con términos compatibles con la
+licencia final del producto.
+
+> **Estado actual:** descargar el modelo activa la segmentación RVM tanto en la
+> vista previa como en `/dev/video10`.
+
+El backend carga el modelo fuera del bucle de video y puede intercambiarlo en
+vivo sin detener la cámara. La máscara se calcula a resolución reducida,
+reutiliza los estados temporales de RVM y se compone sobre cada frame capturado.
+
+## Comandos útiles
+
+```bash
+# Instalar dependencias del frontend
+npm install
+
+# Diagnóstico del sistema
+./scripts/check-system.sh
+
+# Cargar cámara virtual
+sudo ./scripts/load-virtual-camera.sh
+
+# Descargar la cámara virtual
+sudo ./scripts/unload-virtual-camera.sh
+
+# Descargar modelo
+MASKI_ACCEPT_RVM_GPL=1 ./scripts/download-rvm-model.sh fp32
+
+# Ver, descargar, activar y verificar variantes
+./scripts/manage-models.sh list
+MASKI_ACCEPT_RVM_GPL=1 ./scripts/manage-models.sh download rvm-resnet50-fp32
+MASKI_ACCEPT_RVM_GPL=1 ./scripts/manage-models.sh activate rvm-resnet50-fp32
+./scripts/manage-models.sh verify
+
+# Ejecutar Maski en desarrollo
+npm run tauri:dev
+
+# Comprobar TypeScript sin generar archivos
+npm run check
+
+# Compilar solamente el frontend
+npm run build
+
+# Comprobar todo el workspace Rust
+cargo check --workspace
+
+# Formatear Rust y verificar el formato
+cargo fmt --all
+cargo fmt --all -- --check
+
+# Lint estricto de Rust
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Ejecutar todas las pruebas Rust
+cargo test --workspace
+
+# Probar componentes individuales
+cargo test -p maski-core
+cargo test -p maski-linux
+cargo test -p maski-app --lib
+
+# Limpiar todos los artefactos de Cargo en target/
+cargo clean
+
+# Limpiar solamente los artefactos del paquete Tauri
+cargo clean -p maski-app
+
+# Compilación final
+npm run tauri:build
+```
+
+## Instalar y actualizar en este equipo
+
+Maski puede compilarse e instalarse dentro de tu usuario para este equipo, sin
+copiar los modelos dentro del ejecutable:
+
+```bash
+sudo ./scripts/install-virtual-camera-autoload.sh  # sólo la primera vez
+npm run install:local
+```
+
+La aplicación queda disponible en el menú del escritorio y mediante el comando
+`maski`. Cuando hagas cambios en el código, ejecuta nuevamente
+`npm run install:local`; el ejecutable se reemplaza, pero los perfiles, fondos y
+modelos descargados permanecen en el directorio de datos de la aplicación.
+
+Si falta un modelo, Maski ofrece un botón de descarga en **Modelo y ajustes de
+imagen**. Antes de descargar muestra la licencia GPL-3.0 y, al terminar, valida
+el tamaño y SHA-256 del archivo. Por eso no necesitas volver a descargar los
+modelos con cada actualización.
+
+`cargo clean` puede liberar bastante espacio, pero la siguiente compilación será
+completa y tardará más. No elimina el código fuente, los modelos descargados,
+los fondos ni los perfiles guardados por Maski.
+
+## Estructura
+
+```text
+maski/
+├── src/                    # React + TypeScript
+├── src-tauri/              # Aplicación Tauri y comandos Rust
+├── crates/
+│   ├── maski-core/         # Frames, máscaras y trait de segmentación
+│   └── maski-linux/        # Detección V4L2, CUDA y loopback
+├── models/                 # Pesos locales ignorados por Git
+├── scripts/                # Setup, diagnóstico y cámara virtual
+├── docs/                   # Arquitectura y decisiones técnicas
+└── .github/workflows/      # Validación automática
+```
+
+## Próximo paso de desarrollo
+
+Perfilar sesiones largas, añadir métricas p50/p95 y reemplazar gradualmente los
+procesos FFmpeg por captura/salida V4L2 directa cuando los perfiles justifiquen
+esa complejidad.
+
+Consulta [`docs/ROADMAP.md`](docs/ROADMAP.md) para el orden recomendado.

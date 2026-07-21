@@ -1,0 +1,262 @@
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
+use tauri::{AppHandle, Manager};
+
+static MODELS_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+const REGISTRY: &str = include_str!("../../models/registry.json");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDescriptor {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    pub variant: String,
+    pub precision: String,
+    pub file: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub license: String,
+    pub source: String,
+    pub download_url: String,
+    pub recommended_for: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default = "default_true")]
+    pub compatible: bool,
+    #[serde(default)]
+    pub unavailable_reason: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn development_models_directory() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models")
+}
+
+pub fn initialize(app: &AppHandle) -> Result<(), String> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("No se pudo resolver el directorio de modelos: {error}"))?
+        .join("models");
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("No se pudo crear el directorio de modelos: {error}"))?;
+    let _ = MODELS_DIRECTORY.set(directory.clone());
+    migrate_development_models(&directory)
+}
+
+pub fn models_directory() -> PathBuf {
+    MODELS_DIRECTORY
+        .get()
+        .cloned()
+        .unwrap_or_else(development_models_directory)
+}
+
+fn migrate_development_models(destination: &Path) -> Result<(), String> {
+    let source = development_models_directory();
+    if source == destination || !source.is_dir() {
+        return Ok(());
+    }
+    let models: Vec<ModelDescriptor> = serde_json::from_str(REGISTRY)
+        .map_err(|error| format!("El registro de modelos no es válido: {error}"))?;
+    for model in models {
+        let source_path = source.join(&model.file);
+        let destination_path = destination.join(&model.file);
+        if source_path.is_file() && !destination_path.exists() {
+            fs::copy(&source_path, &destination_path).map_err(|error| {
+                format!(
+                    "No se pudo migrar {} al directorio de Maski: {error}",
+                    model.name
+                )
+            })?;
+        }
+    }
+    let source_manifest = source.join("model.json");
+    let destination_manifest = destination.join("model.json");
+    if source_manifest.is_file() && !destination_manifest.exists() {
+        fs::copy(source_manifest, destination_manifest)
+            .map_err(|error| format!("No se pudo migrar el modelo activo: {error}"))?;
+    }
+    Ok(())
+}
+
+pub fn active_model_id() -> Option<String> {
+    active_model_id_from_manifest()
+}
+
+pub fn registry() -> Result<Vec<ModelDescriptor>, String> {
+    let mut models: Vec<ModelDescriptor> = serde_json::from_str(REGISTRY)
+        .map_err(|error| format!("El registro de modelos no es válido: {error}"))?;
+    let active_id = active_model_id_from_manifest();
+    let cuda_available = maski_linux::cuda_available();
+    for model in &mut models {
+        model.available = models_directory().join(&model.file).is_file();
+        model.active = active_id.as_deref() == Some(model.id.as_str());
+        model.compatible = model.precision != "fp16" || cuda_available;
+        model.unavailable_reason = (!model.compatible).then(|| {
+            "FP16 requiere CUDA Toolkit, cuBLAS y cuDNN disponibles para ONNX Runtime".to_string()
+        });
+    }
+    Ok(models)
+}
+
+fn active_model_id_from_manifest() -> Option<String> {
+    let manifest = fs::read_to_string(models_directory().join("model.json"))
+        .or_else(|_| fs::read_to_string(development_models_directory().join("model.json")))
+        .ok()?;
+    let value: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+    if let Some(id) = value
+        .get("id")
+        .or_else(|| value.get("modelId"))
+        .and_then(|id| id.as_str())
+    {
+        return Some(id.to_owned());
+    }
+    let file = value.get("file")?.as_str()?;
+    let models: Vec<ModelDescriptor> = serde_json::from_str(REGISTRY).ok()?;
+    models
+        .into_iter()
+        .find(|model| model.file == file)
+        .map(|model| model.id)
+}
+
+pub fn descriptor(model_id: &str) -> Result<ModelDescriptor, String> {
+    registry()?
+        .into_iter()
+        .find(|model| model.id == model_id)
+        .ok_or_else(|| format!("Modelo desconocido: {model_id}"))
+}
+
+pub fn model_path(model_id: &str) -> Result<PathBuf, String> {
+    let model = descriptor(model_id)?;
+    let path = models_directory().join(&model.file);
+    if path.is_file() {
+        return Ok(path);
+    }
+    let development_path = development_models_directory().join(&model.file);
+    if development_path.is_file() {
+        return Ok(development_path);
+    }
+    Err(format!(
+        "El modelo {} no está descargado. Puedes descargarlo desde Maski.",
+        model.name
+    ))
+}
+
+pub fn activate(model_id: &str) -> Result<ModelDescriptor, String> {
+    let mut model = descriptor(model_id)?;
+    let path = model_path(model_id)?;
+    let active_link = models_directory().join("model.onnx");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let temporary = models_directory().join("model.onnx.next");
+        let _ = fs::remove_file(&temporary);
+        symlink(&path, &temporary)
+            .map_err(|error| format!("No se pudo preparar el modelo activo: {error}"))?;
+        fs::rename(&temporary, &active_link)
+            .map_err(|error| format!("No se pudo activar el modelo: {error}"))?;
+    }
+
+    let manifest = serde_json::to_vec_pretty(&model)
+        .map_err(|error| format!("No se pudo serializar el modelo: {error}"))?;
+    fs::write(models_directory().join("model.json"), manifest)
+        .map_err(|error| format!("No se pudo guardar el modelo activo: {error}"))?;
+    model.available = true;
+    model.active = true;
+    Ok(model)
+}
+
+pub fn download(model_id: &str, license_accepted: bool) -> Result<ModelDescriptor, String> {
+    if !license_accepted {
+        return Err("Debes aceptar la licencia GPL-3.0 del modelo antes de descargarlo".into());
+    }
+    let model = descriptor(model_id)?;
+    if !model.compatible {
+        return Err(model
+            .unavailable_reason
+            .unwrap_or_else(|| "El modelo no es compatible con este equipo".into()));
+    }
+    let file_name = Path::new(&model.file)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| *value == model.file)
+        .ok_or("El nombre de archivo del modelo no es seguro")?;
+    let directory = models_directory();
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("No se pudo crear el directorio de modelos: {error}"))?;
+    let destination = directory.join(file_name);
+    let temporary = directory.join(format!("{file_name}.part"));
+    let _ = fs::remove_file(&temporary);
+
+    let output = Command::new("curl")
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--output",
+        ])
+        .arg(&temporary)
+        .arg(&model.download_url)
+        .output()
+        .map_err(|error| format!("No se pudo ejecutar curl para descargar el modelo: {error}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&temporary);
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "No se pudo descargar el modelo".into()
+        } else {
+            format!("No se pudo descargar el modelo: {detail}")
+        });
+    }
+
+    let actual_size = fs::metadata(&temporary)
+        .map_err(|error| format!("No se pudo validar el modelo descargado: {error}"))?
+        .len();
+    if actual_size != model.size_bytes {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "El tamaño del modelo no coincide: {actual_size} bytes recibidos, {} esperados",
+            model.size_bytes
+        ));
+    }
+    let actual_sha256 = sha256(&temporary)?;
+    if actual_sha256 != model.sha256 {
+        let _ = fs::remove_file(&temporary);
+        return Err("La verificación SHA-256 del modelo falló".into());
+    }
+    fs::rename(&temporary, &destination)
+        .map_err(|error| format!("No se pudo guardar el modelo descargado: {error}"))?;
+    activate(model_id)
+}
+
+fn sha256(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("No se pudo abrir el modelo para verificarlo: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("No se pudo verificar el modelo: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
