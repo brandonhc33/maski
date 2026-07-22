@@ -25,3 +25,6 @@ maski-linux = { path = "../crates/maski-linux" }
 ort = { version = "=2.0.0-rc.12", features = ["cuda", "half"] }
 rayon = "1.11"
 sha2 = "0.10"
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2.4"

@@ -13,13 +13,19 @@
 ## Hito 1 — Captura real
 
 - [x] Agregar `CaptureWorker` con FFmpeg y cola acotada.
-- [ ] Enumerar formatos soportados mediante V4L2.
+- [x] Enumerar formatos soportados mediante V4L2.
 - [x] Capturar a 720p/30 FPS cuando la webcam lo admite.
 - [x] Entregar métricas básicas de FPS.
-- [ ] Mostrar preview mediante stream MJPEG local o textura compartida.
+- [x] Mostrar preview JPEG procesado desde el pipeline nativo.
 
 Criterio de aceptación: Maski mantiene 30 FPS de captura durante 10 minutos sin
 crecimiento continuo de memoria.
+
+Validación del 22-07-2026 (`--release`, 1280×720/30, RVM MobileNetV3 FP32):
+
+- [x] Pipeline estable durante 10 minutos, sin crecimiento de memoria (RSS:
+  1.130.832 → 1.130.768 KiB).
+- [ ] Rendimiento: 19/22,1/23 FPS mínimo/promedio/máximo; aún no sostiene 30 FPS.
 
 ## Hito 2 — Inferencia ONNX
 
@@ -27,7 +33,7 @@ crecimiento continuo de memoria.
 - [x] Implementar RVM MobileNetV3 y ResNet50.
 - [x] Mantener estados recurrentes.
 - [x] Añadir CUDA y fallback automático.
-- [ ] Medir inferencia p50/p95.
+- [x] Medir inferencia p50/p95 mediante una ventana móvil visible en la UI.
 
 Criterio: 720p/30 FPS o más en RTX 3060 Ti con latencia total inferior a 80 ms.
 
@@ -38,21 +44,34 @@ Criterio: 720p/30 FPS o más en RTX 3060 Ti con latencia total inferior a 80 ms.
 - [x] Desenfoque regulable.
 - [x] Imagen personalizada.
 - [x] Feather y threshold.
-- [ ] Suavizado temporal para reducir parpadeo.
+- [x] Suavizado temporal para reducir parpadeo.
 
 ## Hito 4 — Cámara virtual
 
 - [x] Negociar YUYV con `/dev/video10` mediante FFmpeg.
 - [x] Escribir frames mediante FFmpeg/V4L2.
-- [ ] Detectar consumidor conectado.
-- [ ] Recuperarse al desconectar la webcam.
+- [x] Detectar consumidor conectado.
+- [x] Recuperarse al desconectar la webcam.
 - [ ] Pruebas con Chrome, Meet, Discord y Zoom.
+
+Implementación del 22-07-2026:
+
+- [x] Detección de lectores V4L2 mediante `/proc`, excluyendo el proceso productor
+  y estabilizando cambios durante dos muestras.
+- [x] Prueba real productor/consumidor con FFmpeg sobre `/dev/video10`.
+- [x] Reapertura automática cada segundo después de perder la webcam, conservando
+  el pipeline de salida y buscando el dispositivo por identidad estable de sysfs.
+- [x] Reinicio de máscara, suavizado temporal y estados recurrentes al recuperar
+  la señal.
+- [ ] Validación manual de desconexión física y matriz de aplicaciones según
+  `docs/TEST_PLAN.md`.
 
 ## Hito 5 — Producto
 
-- [ ] Presets.
+- [x] Presets por cámara con guardado automático.
+- [x] Instancia única con reactivación de la ventana existente.
 - [ ] Inicio automático.
-- [ ] System tray.
+- [x] System tray.
 - [ ] Paquetes AppImage, `.deb` y Arch/AUR.
 - [ ] Diagnóstico exportable.
 - [ ] Actualizaciones firmadas.

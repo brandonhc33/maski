@@ -11,7 +11,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 authors = ["Brandon Hernández"]
-license = "MIT"
+license = "MPL-2.0"
 repository = "https://github.com/brandonhc/maski"
 
 [workspace.dependencies]

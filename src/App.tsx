@@ -22,6 +22,7 @@ import {
   listBackgroundImages,
   listModels,
   listVideoDevices,
+  listVideoFormats,
   saveBackgroundImage,
   saveProfile,
   deleteBackgroundImage,
@@ -40,6 +41,7 @@ import type {
   ModelDescriptor,
   SystemStatus,
   VideoDevice,
+  VideoFormat,
 } from "./lib/types";
 import { StatusPill } from "./components/StatusPill";
 import { WindowControls } from "./components/WindowControls";
@@ -58,7 +60,11 @@ const initialEngine: EngineStatus = {
   state: "idle",
   selectedCamera: null,
   virtualCamera: null,
+  cameraConnected: false,
+  consumerConnected: false,
   fps: 0,
+  inferenceLatencyP50Ms: null,
+  inferenceLatencyP95Ms: null,
   backend: "NoopSegmenter",
   message: "Motor detenido",
 };
@@ -66,6 +72,9 @@ const initialEngine: EngineStatus = {
 type PreviewState = "idle" | "connecting" | "active" | "error";
 type SegmentationState = "idle" | "loading" | "ready" | "error";
 type BackgroundMode = "transparent" | "blur" | "color" | "image";
+
+const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
+const fallbackFrameRates = [30, 60, 24];
 
 function snapPercentage(value: number, min = 0, max = 100) {
   return Math.min(max, Math.max(min, Math.round(value / 5) * 5));
@@ -97,6 +106,9 @@ function App() {
   const [system, setSystem] = useState<SystemStatus>(initialSystem);
   const [engine, setEngine] = useState<EngineStatus>(initialEngine);
   const [devices, setDevices] = useState<VideoDevice[]>([]);
+  const [videoFormats, setVideoFormats] = useState<VideoFormat[]>([]);
+  const [formatsBusy, setFormatsBusy] = useState(false);
+  const [formatsError, setFormatsError] = useState("");
   const [selectedCamera, setSelectedCamera] = useState("");
   const [resolution, setResolution] = useState("1280x720");
   const [targetFps, setTargetFps] = useState("30");
@@ -105,6 +117,7 @@ function App() {
   const [blurStrength, setBlurStrength] = useState(50);
   const [detectionSensitivity, setDetectionSensitivity] = useState(65);
   const [edgeSoftness, setEdgeSoftness] = useState(40);
+  const [temporalSmoothing, setTemporalSmoothing] = useState(65);
   const [brightness, setBrightness] = useState(100);
   const [contrast, setContrast] = useState(100);
   const [mirrorCamera, setMirrorCamera] = useState(false);
@@ -143,6 +156,39 @@ function App() {
     [devices],
   );
 
+  const resolutionOptions = useMemo(() => {
+    if (videoFormats.length === 0) return fallbackResolutions;
+    return [...new Set(videoFormats.map((format) => `${format.width}x${format.height}`))];
+  }, [videoFormats]);
+
+  const frameRateOptions = useMemo(() => {
+    if (videoFormats.length === 0) return fallbackFrameRates;
+    const [width, height] = resolution.split("x").map(Number);
+    const frameRates = new Set(
+      videoFormats
+        .filter((format) => format.width === width && format.height === height)
+        .flatMap((format) => format.frameRates),
+    );
+    if (frameRates.size === 0) return fallbackFrameRates;
+    return [...frameRates].sort((left, right) => {
+      if (left === 30) return -1;
+      if (right === 30) return 1;
+      return right - left;
+    });
+  }, [resolution, videoFormats]);
+
+  const selectedPixelFormats = useMemo(() => {
+    const [width, height] = resolution.split("x").map(Number);
+    const fps = Number(targetFps);
+    return [...new Set(
+      videoFormats
+        .filter((format) => format.width === width
+          && format.height === height
+          && (format.frameRates.length === 0 || format.frameRates.includes(fps)))
+        .map((format) => format.pixelFormat),
+    )];
+  }, [resolution, targetFps, videoFormats]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void setProcessingOptions({
@@ -151,6 +197,7 @@ function App() {
         blurStrength,
         detectionSensitivity,
         edgeSoftness,
+        temporalSmoothing,
         brightness,
         contrast,
         backgroundId: selectedBackgroundId || null,
@@ -161,7 +208,49 @@ function App() {
       });
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground]);
+  }, [backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, temporalSmoothing, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setVideoFormats([]);
+    setFormatsError("");
+    if (!selectedCamera) {
+      setFormatsBusy(false);
+      return () => { cancelled = true; };
+    }
+
+    setFormatsBusy(true);
+    void listVideoFormats(selectedCamera)
+      .then((formats) => {
+        if (cancelled) return;
+        setVideoFormats(formats);
+        if (formats.length === 0) {
+          setFormatsError("La cámara no anunció modos discretos; se usarán opciones compatibles habituales.");
+          return;
+        }
+        const resolutions = new Set(formats.map((format) => `${format.width}x${format.height}`));
+        setResolution((current) => resolutions.has(current)
+          ? current
+          : resolutions.has("1280x720") ? "1280x720" : [...resolutions][0]);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setFormatsError(error instanceof Error ? error.message : "No se pudieron consultar los formatos V4L2.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setFormatsBusy(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [selectedCamera]);
+
+  useEffect(() => {
+    if (videoFormats.length === 0 || frameRateOptions.length === 0) return;
+    setTargetFps((current) => frameRateOptions.includes(Number(current))
+      ? current
+      : String(frameRateOptions.includes(30) ? 30 : frameRateOptions[0]));
+  }, [frameRateOptions, videoFormats]);
 
   useEffect(() => {
     if (!preferencesReadyRef.current || !selectedCamera || !activeModelId) return;
@@ -173,7 +262,7 @@ function App() {
         .finally(() => setProfileSaving(false));
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [activeProfileId, selectedCamera, resolution, targetFps, activeModelId, backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground]);
+  }, [activeProfileId, selectedCamera, resolution, targetFps, activeModelId, backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, temporalSmoothing, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground]);
 
   function applyDevices(nextDevices: VideoDevice[]) {
     setDevices(nextDevices);
@@ -202,6 +291,7 @@ function App() {
     setBlurStrength(snapPercentage(profile.blurStrength));
     setDetectionSensitivity(snapPercentage(profile.detectionSensitivity));
     setEdgeSoftness(snapPercentage(profile.edgeSoftness));
+    setTemporalSmoothing(snapPercentage(profile.temporalSmoothing ?? 65));
     setBrightness(snapPercentage(profile.brightness ?? 100, 50, 150));
     setContrast(snapPercentage(profile.contrast ?? 100, 50, 150));
     setSelectedBackgroundId(profile.backgroundId ?? "");
@@ -227,6 +317,7 @@ function App() {
       blurStrength,
       detectionSensitivity,
       edgeSoftness,
+      temporalSmoothing,
       brightness,
       contrast,
       backgroundId: selectedBackgroundId || null,
@@ -377,6 +468,7 @@ function App() {
         blurStrength,
         detectionSensitivity,
         edgeSoftness,
+        temporalSmoothing,
         brightness,
         contrast,
         backgroundId: selectedBackgroundId || null,
@@ -385,7 +477,8 @@ function App() {
       });
       const nativeEngine = await startEngine(selected.path, width, height, requestedFps, activeModelId || null);
       setEngine(nativeEngine);
-      setActualFormat(`${width}×${height} · ${requestedFps} FPS`);
+      const pixelFormats = selectedPixelFormats.length > 0 ? ` · ${selectedPixelFormats.join(" / ")}` : "";
+      setActualFormat(`${width}×${height} · ${requestedFps} FPS${pixelFormats}`);
       setPreviewState("active");
       setSegmentationState("ready");
       setSegmentationProgress("");
@@ -602,15 +695,13 @@ function App() {
                 </select>
               </div>
               <label>Resolución
-                <select value={resolution} onChange={(event) => setResolution(event.target.value)} disabled={controlsLocked}>
-                  <option value="1280x720">1280×720</option>
-                  <option value="1920x1080">1920×1080</option>
-                  <option value="640x480">640×480</option>
+                <select value={resolution} onChange={(event) => setResolution(event.target.value)} disabled={controlsLocked || formatsBusy}>
+                  {resolutionOptions.map((value) => <option value={value} key={value}>{value.replace("x", "×")}</option>)}
                 </select>
               </label>
               <label>FPS
-                <select value={targetFps} onChange={(event) => setTargetFps(event.target.value)} disabled={controlsLocked}>
-                  <option value="30">30</option><option value="60">60</option><option value="24">24</option>
+                <select value={targetFps} onChange={(event) => setTargetFps(event.target.value)} disabled={controlsLocked || formatsBusy}>
+                  {frameRateOptions.map((fps) => <option value={fps} key={fps}>{fps}</option>)}
                 </select>
               </label>
               <button
@@ -624,6 +715,22 @@ function App() {
                 <b>{mirrorCamera ? "Sí" : "No"}</b>
               </button>
             </div>
+            <small className={formatsError ? "field-error camera-format-status" : "field-help camera-format-status"}>
+              {formatsBusy
+                ? "Consultando formatos V4L2…"
+                : formatsError || (selectedPixelFormats.length > 0 ? `Formatos disponibles: ${selectedPixelFormats.join(" / ")}` : "Selecciona un modo de captura.")}
+            </small>
+            <div className="camera-tone-controls" aria-label="Ajustes de imagen de la cámara">
+              <label className="control-slider">
+                <span className="range-header"><span>Brillo de cámara</span><output>{brightness}%</output></span>
+                <input type="range" min="50" max="150" step="5" value={brightness} onChange={(event) => setBrightness(Number(event.target.value))} />
+              </label>
+              <label className="control-slider">
+                <span className="range-header"><span>Contraste de cámara</span><output>{contrast}%</output></span>
+                <input type="range" min="50" max="150" step="5" value={contrast} onChange={(event) => setContrast(Number(event.target.value))} />
+              </label>
+            </div>
+            <small className="camera-tone-help">Se aplican a la señal de la cámara antes de componer el fondo.</small>
           </section>
         </div>
 
@@ -662,6 +769,12 @@ function App() {
                   {actualFormat || `${engine.backend} · ${engine.fps || 0} FPS`}
                   {segmentationState === "ready" && " · IA nativa → cámara virtual"}
                 </span>
+                {previewActive && (
+                  <span>
+                    {engine.fps || 0} FPS · inferencia p50 {engine.inferenceLatencyP50Ms?.toFixed(1) ?? "—"} ms
+                    {" · "}p95 {engine.inferenceLatencyP95Ms?.toFixed(1) ?? "—"} ms
+                  </span>
+                )}
                 {previewActive && <span className="background-service-note">Puedes cerrar esta ventana; Maski seguirá activo desde el tray.</span>}
               </div>
               <button
@@ -679,7 +792,7 @@ function App() {
 
           <aside className="control-panel">
             <section className="panel-section tuning-panel">
-              <div className="section-title"><Cpu size={18} /><h2>Modelo y ajustes de imagen</h2></div>
+              <div className="section-title"><Cpu size={18} /><h2>Modelo y recorte</h2></div>
               <div className="tuning-grid">
                 <div className="field-group model-selector">
                   <div className="field-header">
@@ -731,16 +844,12 @@ function App() {
                   <small>Añade una transición gradual para evitar un corte duro.</small>
                 </label>
 
-                <div className="tone-controls">
-                  <label className="control-slider">
-                    <span className="range-header"><span>Brillo</span><output>{brightness}%</output></span>
-                    <input type="range" min="50" max="150" step="5" value={brightness} onChange={(event) => setBrightness(Number(event.target.value))} />
-                  </label>
-                  <label className="control-slider">
-                    <span className="range-header"><span>Contraste</span><output>{contrast}%</output></span>
-                    <input type="range" min="50" max="150" step="5" value={contrast} onChange={(event) => setContrast(Number(event.target.value))} />
-                  </label>
-                </div>
+                <label className="control-slider">
+                  <span className="range-header"><span>Suavizado temporal</span><output>{temporalSmoothing}%</output></span>
+                  <input type="range" min="0" max="100" step="5" value={temporalSmoothing} onChange={(event) => setTemporalSmoothing(Number(event.target.value))} />
+                  <small>Reduce el parpadeo entre frames; valores altos reaccionan más lentamente al movimiento.</small>
+                </label>
+
               </div>
             </section>
 
@@ -834,6 +943,8 @@ function App() {
             <div className="compact-status"><span>v4l2loopback</span><StatusPill active={system.v4l2loopbackLoaded} activeLabel="Cargado" inactiveLabel="Pendiente" /></div>
             <div className="compact-status"><span>Modelo ONNX</span><StatusPill active={system.modelAvailable} activeLabel="Listo" inactiveLabel="Falta modelo" /></div>
             <div className="compact-status"><span>Segmentación</span><StatusPill active={segmentationState === "ready"} activeLabel="Activa" inactiveLabel={segmentationState === "loading" ? "Cargando" : "Detenida"} /></div>
+            <div className="compact-status"><span>Webcam</span><StatusPill active={engine.cameraConnected} activeLabel="Conectada" inactiveLabel={engine.state === "running" ? "Reconectando" : "Inactiva"} /></div>
+            <div className="compact-status"><span>Consumidor</span><StatusPill active={engine.consumerConnected} activeLabel="Conectado" inactiveLabel="En espera" /></div>
           </div>
           {ready && <div className="ready-message compact"><CheckCircle2 size={16} /> Entorno preparado</div>}
           {!system.v4l2loopbackLoaded && <div className="system-command"><code>{command}</code></div>}

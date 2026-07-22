@@ -14,13 +14,14 @@ use ort::{
 use rayon::prelude::*;
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     io::{Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -31,6 +32,87 @@ use tauri::{AppHandle, Emitter, Manager};
 // detalle que el antiguo 160×90 en bordes, cabello y objetos cercanos.
 const INFERENCE_WIDTH: usize = 256;
 const INFERENCE_HEIGHT: usize = 144;
+const LATENCY_WINDOW_SAMPLES: usize = 300;
+const CAPTURE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const CAPTURE_STALL_TIMEOUT: Duration = Duration::from_secs(3);
+const CONSUMER_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const CONSUMER_STABLE_OBSERVATIONS: u8 = 2;
+
+struct LatencyWindow {
+    samples_us: VecDeque<u64>,
+    capacity: usize,
+}
+
+impl LatencyWindow {
+    fn new(capacity: usize) -> Self {
+        assert!(capacity > 0, "la ventana de latencia no puede estar vacía");
+        Self {
+            samples_us: VecDeque::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    fn record(&mut self, elapsed: Duration) {
+        if self.samples_us.len() == self.capacity {
+            self.samples_us.pop_front();
+        }
+        self.samples_us
+            .push_back(elapsed.as_micros().min(u64::MAX as u128) as u64);
+    }
+
+    fn clear(&mut self) {
+        self.samples_us.clear();
+    }
+
+    fn percentiles_ms(&self) -> Option<(f64, f64)> {
+        if self.samples_us.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<_> = self.samples_us.iter().copied().collect();
+        sorted.sort_unstable();
+        let p50 = nearest_rank(&sorted, 50) as f64 / 1_000.0;
+        let p95 = nearest_rank(&sorted, 95) as f64 / 1_000.0;
+        Some((round_tenth(p50), round_tenth(p95)))
+    }
+}
+
+fn nearest_rank(sorted: &[u64], percentile: usize) -> u64 {
+    let rank = (percentile * sorted.len()).div_ceil(100);
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
+}
+
+fn round_tenth(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+#[derive(Default)]
+struct ConsumerTracker {
+    connected: bool,
+    candidate: bool,
+    observations: u8,
+}
+
+impl ConsumerTracker {
+    fn observe(&mut self, candidate: bool) -> Option<bool> {
+        if candidate == self.connected {
+            self.candidate = candidate;
+            self.observations = 0;
+            return None;
+        }
+        if candidate != self.candidate {
+            self.candidate = candidate;
+            self.observations = 1;
+        } else {
+            self.observations = self.observations.saturating_add(1);
+        }
+        if self.observations < CONSUMER_STABLE_OBSERVATIONS {
+            return None;
+        }
+        self.connected = candidate;
+        self.observations = 0;
+        Some(candidate)
+    }
+}
 
 #[derive(Clone)]
 pub enum BackgroundSource {
@@ -46,6 +128,7 @@ pub struct NativeEffectSettings {
     pub blur_strength: u8,
     pub detection_sensitivity: u8,
     pub edge_softness: u8,
+    pub temporal_smoothing: u8,
     pub brightness: u8,
     pub contrast: u8,
     pub mirror_camera: bool,
@@ -59,6 +142,7 @@ impl Default for NativeEffectSettings {
             blur_strength: 48,
             detection_sensitivity: 65,
             edge_softness: 42,
+            temporal_smoothing: 65,
             brightness: 100,
             contrast: 100,
             mirror_camera: false,
@@ -148,6 +232,13 @@ struct RvmSegmenter {
 }
 
 impl RvmSegmenter {
+    fn reset(&mut self) {
+        self.recurrent = match self.recurrent {
+            RecurrentState::F32(_) => RecurrentState::F32(empty_f32_recurrent()),
+            RecurrentState::F16(_) => RecurrentState::F16(empty_f16_recurrent()),
+        };
+    }
+
     fn process(
         &mut self,
         rgba: &[u8],
@@ -301,6 +392,40 @@ fn process_alpha(alpha: Vec<f32>, sensitivity: u8, softness: u8) -> Mask {
             .into_iter()
             .map(|value| (value * 255.0).round() as u8)
             .collect(),
+    }
+}
+
+#[derive(Default)]
+struct TemporalMaskSmoother {
+    previous_alpha: Vec<u8>,
+    previous_size: Option<(u32, u32)>,
+}
+
+impl TemporalMaskSmoother {
+    fn smooth(&mut self, mut mask: Mask, strength: u8) -> Mask {
+        let size = (mask.width, mask.height);
+        if self.previous_size != Some(size) || self.previous_alpha.len() != mask.alpha.len() {
+            self.previous_alpha = mask.alpha.clone();
+            self.previous_size = Some(size);
+            return mask;
+        }
+
+        // Hasta 90 % de persistencia: incluso al máximo el filtro sigue
+        // respondiendo a cambios reales y no congela la primera máscara.
+        let history_weight = strength.min(100) as u16 * 230 / 100;
+        let current_weight = 256 - history_weight;
+        for (current, previous) in mask.alpha.iter_mut().zip(&mut self.previous_alpha) {
+            let smoothed =
+                (*previous as u16 * history_weight + *current as u16 * current_weight + 128) / 256;
+            *current = smoothed as u8;
+            *previous = smoothed as u8;
+        }
+        mask
+    }
+
+    fn clear(&mut self) {
+        self.previous_alpha.clear();
+        self.previous_size = None;
     }
 }
 
@@ -488,6 +613,29 @@ mod tests {
     }
 
     #[test]
+    fn calculates_latency_percentiles_with_nearest_rank() {
+        let mut window = LatencyWindow::new(4);
+        for milliseconds in [10, 20, 30, 40] {
+            window.record(Duration::from_millis(milliseconds));
+        }
+        assert_eq!(window.percentiles_ms(), Some((20.0, 40.0)));
+
+        window.record(Duration::from_millis(50));
+        assert_eq!(window.percentiles_ms(), Some((30.0, 50.0)));
+    }
+
+    #[test]
+    fn consumer_detection_is_debounced_in_both_directions() {
+        let mut tracker = ConsumerTracker::default();
+        assert_eq!(tracker.observe(true), None);
+        assert_eq!(tracker.observe(false), None);
+        assert_eq!(tracker.observe(true), None);
+        assert_eq!(tracker.observe(true), Some(true));
+        assert_eq!(tracker.observe(false), None);
+        assert_eq!(tracker.observe(false), Some(false));
+    }
+
+    #[test]
     fn neutral_sensitivity_rejects_weak_false_positives() {
         let weak = process_alpha(vec![0.45; INFERENCE_WIDTH * INFERENCE_HEIGHT], 65, 0);
         let strong = process_alpha(vec![0.85; INFERENCE_WIDTH * INFERENCE_HEIGHT], 65, 0);
@@ -499,6 +647,38 @@ mod tests {
     fn maximum_sensitivity_can_recover_weak_details() {
         let mask = process_alpha(vec![0.45; INFERENCE_WIDTH * INFERENCE_HEIGHT], 100, 0);
         assert!(mask.alpha.iter().all(|value| *value == 255));
+    }
+
+    #[test]
+    fn temporal_smoothing_reduces_abrupt_alpha_changes() {
+        let mut smoother = TemporalMaskSmoother::default();
+        let first = smoother.smooth(Mask::opaque(2, 1), 100);
+        assert_eq!(first.alpha, vec![255, 255]);
+
+        let next = smoother.smooth(
+            Mask {
+                width: 2,
+                height: 1,
+                alpha: vec![0, 0],
+            },
+            100,
+        );
+        assert_eq!(next.alpha, vec![229, 229]);
+    }
+
+    #[test]
+    fn zero_temporal_smoothing_preserves_the_current_mask() {
+        let mut smoother = TemporalMaskSmoother::default();
+        smoother.smooth(Mask::opaque(1, 1), 65);
+        let current = smoother.smooth(
+            Mask {
+                width: 1,
+                height: 1,
+                alpha: vec![17],
+            },
+            0,
+        );
+        assert_eq!(current.alpha, vec![17]);
     }
 
     #[test]
@@ -559,8 +739,46 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requiere una webcam y v4l2loopback"]
-    fn streams_processed_frames_to_virtual_camera() {
+    fn applies_tone_to_camera_before_composing_the_background() {
+        let frame = vec![64, 100, 200, 255];
+        let background = [30, 60, 90];
+        let mask = Mask {
+            width: INFERENCE_WIDTH as u32,
+            height: INFERENCE_HEIGHT as u32,
+            alpha: vec![0; INFERENCE_WIDTH * INFERENCE_HEIGHT],
+        };
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Color(background),
+            brightness: 150,
+            contrast: 150,
+            ..NativeEffectSettings::default()
+        };
+
+        let output = Compositor::new(1, 1).compose(&frame, Some(&mask), &settings);
+
+        assert_eq!(output, vec![30, 60, 90, 255]);
+    }
+
+    fn current_rss_kib() -> Option<u64> {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("VmRSS:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+    }
+
+    #[test]
+    #[ignore = "requiere una webcam, v4l2loopback y 10 minutos"]
+    fn sustains_processed_frames_for_ten_minutes() {
+        let duration_seconds = std::env::var("MASKI_SOAK_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(600);
         let physical = maski_linux::list_video_devices()
             .into_iter()
             .find(|device| !device.is_virtual)
@@ -569,16 +787,22 @@ mod tests {
         let model_id = "rvm-mobilenetv3-fp32";
         let path = models::model_path(model_id).unwrap();
         let descriptor = models::descriptor(model_id).unwrap();
-        let loaded = LoadedModel::load(descriptor.clone(), &path, false).unwrap();
-        let swap_loaded = LoadedModel::load(descriptor.clone(), &path, false).unwrap();
+        let prefer_cuda = maski_linux::cuda_available();
+        let loaded = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
+        let swap_loaded = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
             selected_camera: Some(physical.path.clone()),
             virtual_camera: Some(virtual_camera.clone()),
+            camera_connected: true,
+            consumer_connected: false,
             fps: 0,
+            inference_latency_p50_ms: None,
+            inference_latency_p95_ms: None,
             backend: descriptor.name,
             message: "Prueba de pipeline".into(),
         }));
+        let started = Instant::now();
         let handle = start(PipelineConfig {
             camera_path: physical.path,
             virtual_camera_path: virtual_camera,
@@ -594,13 +818,48 @@ mod tests {
         .unwrap();
         thread::sleep(Duration::from_secs(2));
         handle.swap_model(swap_loaded).unwrap();
-        thread::sleep(Duration::from_secs(3));
-        let measured_fps = engine.lock().unwrap().fps;
+        let mut fps_samples = Vec::new();
+        let mut rss_samples = Vec::new();
+        while started.elapsed() < Duration::from_secs(duration_seconds) {
+            let remaining = Duration::from_secs(duration_seconds).saturating_sub(started.elapsed());
+            thread::sleep(remaining.min(Duration::from_secs(30)));
+            let measured_fps = engine.lock().unwrap().fps;
+            if started.elapsed() >= Duration::from_secs(10) {
+                fps_samples.push(measured_fps);
+            }
+            if let Some(rss_kib) = current_rss_kib() {
+                rss_samples.push(rss_kib);
+            }
+            eprintln!(
+                "soak: {} s, {measured_fps} FPS, RSS {} KiB",
+                started.elapsed().as_secs(),
+                current_rss_kib().unwrap_or_default()
+            );
+        }
         assert!(engine.lock().unwrap().message.contains("Modelo cambiado"));
+        let backend = engine.lock().unwrap().backend.clone();
         engine.lock().unwrap().state = EngineState::Stopping;
         handle.stop();
-        eprintln!("pipeline medido: {measured_fps} FPS");
-        assert!(measured_fps >= 10, "el pipeline quedó bajo 10 FPS");
+        let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
+        let max_fps = fps_samples.iter().copied().max().unwrap_or_default();
+        let average_fps = fps_samples.iter().map(|value| *value as u64).sum::<u64>() as f64
+            / fps_samples.len().max(1) as f64;
+        let rss_delta_kib = rss_samples
+            .last()
+            .zip(rss_samples.first())
+            .map(|(last, first)| *last as i64 - *first as i64)
+            .unwrap_or_default();
+        eprintln!(
+            "resultado soak: {backend}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; variación RSS {rss_delta_kib:+} KiB"
+        );
+        assert!(
+            min_fps >= 27,
+            "el pipeline no sostuvo 30 FPS (tolerancia del 10%)"
+        );
+        assert!(
+            rss_delta_kib <= 64 * 1024,
+            "el RSS creció más de 64 MiB durante la prueba"
+        );
     }
 }
 
@@ -620,46 +879,83 @@ fn run_pipeline(
     command_rx: Receiver<InferenceCommand>,
     startup_tx: SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
-    let mut capture = spawn_capture(&config)?;
+    let capture_target = CaptureTarget::new(&config.camera_path);
+    let mut capture = Some(CaptureSession::spawn(
+        config.width,
+        config.height,
+        config.fps,
+        &config.camera_path,
+        Arc::clone(&stop),
+    )?);
     let mut output = spawn_output(&config)?;
-    let mut capture_stdout = capture.stdout.take().ok_or("FFmpeg no expuso la captura")?;
     let mut output_stdin = output.stdin.take().ok_or("FFmpeg no aceptó la salida")?;
-    let frame_bytes = config.width as usize * config.height as usize * 4;
-    let (frame_tx, frame_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
-    let capture_stop = Arc::clone(&stop);
-    let capture_thread = thread::spawn(move || {
-        while !capture_stop.load(Ordering::Acquire) {
-            let mut frame = vec![0_u8; frame_bytes];
-            if capture_stdout.read_exact(&mut frame).is_err() {
-                break;
+    let consumer_stop = Arc::clone(&stop);
+    let consumer_engine = Arc::clone(&config.engine);
+    let consumer_app = config.app.clone();
+    let consumer_path = config.virtual_camera_path.clone();
+    let producer_pid = output.id();
+    let consumer_thread = thread::spawn(move || {
+        let mut tracker = ConsumerTracker::default();
+        while !consumer_stop.load(Ordering::Acquire) {
+            let detected = maski_linux::video_device_has_readers(&consumer_path, &[producer_pid])
+                .unwrap_or(false);
+            if let Some(connected) = tracker.observe(detected) {
+                update_runtime_connections(
+                    &consumer_engine,
+                    consumer_app.as_ref(),
+                    &consumer_path,
+                    None,
+                    Some(connected),
+                    None,
+                );
             }
-            match frame_tx.try_send(Arc::new(frame)) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => break,
+            let sleep_started = Instant::now();
+            while sleep_started.elapsed() < CONSUMER_POLL_INTERVAL
+                && !consumer_stop.load(Ordering::Acquire)
+            {
+                thread::sleep(Duration::from_millis(50));
             }
         }
     });
 
     let latest_mask = Arc::new(RwLock::new(None::<Mask>));
+    let reset_stream = Arc::new(AtomicBool::new(false));
     let (inference_tx, inference_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(1);
     let inference_stop = Arc::clone(&stop);
+    let inference_reset = Arc::clone(&reset_stream);
     let inference_settings = Arc::clone(&config.settings);
     let inference_mask = Arc::clone(&latest_mask);
     let engine_for_inference = Arc::clone(&config.engine);
     let preview_app = config.app.clone();
+    let inference_status_app = config.app.clone();
     let status_app = config.app.clone();
     let width = config.width as usize;
     let height = config.height as usize;
     let inference_thread = thread::spawn(move || {
         let mut model = config.model;
+        let mut temporal_smoother = TemporalMaskSmoother::default();
+        let mut latency_window = LatencyWindow::new(LATENCY_WINDOW_SAMPLES);
+        let mut latency_published = Instant::now();
         while !inference_stop.load(Ordering::Acquire) {
+            if inference_reset.swap(false, Ordering::AcqRel) {
+                model.segmenter.reset();
+                temporal_smoother.clear();
+                latency_window.clear();
+                if let Ok(mut latest) = inference_mask.write() {
+                    *latest = None;
+                }
+            }
             while let Ok(command) = command_rx.try_recv() {
                 match command {
                     InferenceCommand::Swap(next) => {
                         model = next;
+                        temporal_smoother.clear();
+                        latency_window.clear();
                         if let Ok(mut engine) = engine_for_inference.lock() {
                             engine.backend =
                                 format!("{} · {}", model.descriptor.name, model.backend);
+                            engine.inference_latency_p50_ms = None;
+                            engine.inference_latency_p95_ms = None;
                             engine.message = "Modelo cambiado en vivo".into();
                         }
                     }
@@ -672,14 +968,19 @@ fn run_pipeline(
                 .read()
                 .map(|value| value.clone())
                 .unwrap_or_default();
-            match model.segmenter.process(
+            let inference_started = Instant::now();
+            let result = model.segmenter.process(
                 &frame,
                 width,
                 height,
                 settings.detection_sensitivity,
                 settings.edge_softness,
-            ) {
+            );
+            let inference_elapsed = inference_started.elapsed();
+            match result {
                 Ok(mask) => {
+                    let mask = temporal_smoother.smooth(mask, settings.temporal_smoothing);
+                    latency_window.record(inference_elapsed);
                     if let Ok(mut latest) = inference_mask.write() {
                         *latest = Some(mask);
                     }
@@ -689,6 +990,18 @@ fn run_pipeline(
                         engine.message = format!("Error de inferencia: {error}");
                     }
                 }
+            }
+            if latency_published.elapsed() >= Duration::from_secs(1) {
+                let status = latency_window.percentiles_ms().and_then(|(p50, p95)| {
+                    let mut engine = engine_for_inference.lock().ok()?;
+                    engine.inference_latency_p50_ms = Some(p50);
+                    engine.inference_latency_p95_ms = Some(p95);
+                    Some(engine.clone())
+                });
+                if let (Some(app), Some(status)) = (inference_status_app.as_ref(), status) {
+                    let _ = app.emit("engine-status-changed", status);
+                }
+                latency_published = Instant::now();
             }
         }
     });
@@ -724,13 +1037,90 @@ fn run_pipeline(
     let mut compositor = Compositor::new(config.width, config.height);
     let mut frames = 0_u32;
     let mut fps_started = Instant::now();
+    let mut camera_connected = false;
+    let mut current_camera_path = config.camera_path.clone();
+    let mut next_capture_attempt = Instant::now();
+    let mut last_capture_frame = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        let Ok(frame) = frame_rx.recv_timeout(Duration::from_millis(100)) else {
-            if capture.try_wait().ok().flatten().is_some() {
-                break;
+        if capture.is_none() {
+            if next_capture_attempt <= Instant::now() {
+                if let Some(path) = capture_target.resolve() {
+                    match CaptureSession::spawn(
+                        config.width,
+                        config.height,
+                        config.fps,
+                        &path,
+                        Arc::clone(&stop),
+                    ) {
+                        Ok(session) => {
+                            current_camera_path = path;
+                            capture = Some(session);
+                            last_capture_frame = Instant::now();
+                        }
+                        Err(error) => {
+                            update_recovery_message(&config.engine, config.app.as_ref(), &error);
+                        }
+                    }
+                }
+                next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
             }
+            thread::sleep(Duration::from_millis(50));
             continue;
+        }
+
+        let received = capture
+            .as_ref()
+            .expect("la sesión fue comprobada")
+            .frame_rx
+            .recv_timeout(Duration::from_millis(100));
+        let frame = match received {
+            Ok(frame) => frame,
+            Err(RecvTimeoutError::Timeout) => {
+                let exited = capture
+                    .as_mut()
+                    .and_then(|session| session.child.try_wait().ok().flatten())
+                    .is_some();
+                if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
+                    continue;
+                }
+                disconnect_capture(
+                    &mut capture,
+                    &config.engine,
+                    config.app.as_ref(),
+                    &config.virtual_camera_path,
+                    &reset_stream,
+                    &latest_mask,
+                    &mut camera_connected,
+                );
+                next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                disconnect_capture(
+                    &mut capture,
+                    &config.engine,
+                    config.app.as_ref(),
+                    &config.virtual_camera_path,
+                    &reset_stream,
+                    &latest_mask,
+                    &mut camera_connected,
+                );
+                next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
+                continue;
+            }
         };
+        last_capture_frame = Instant::now();
+        if !camera_connected {
+            camera_connected = true;
+            update_runtime_connections(
+                &config.engine,
+                config.app.as_ref(),
+                &config.virtual_camera_path,
+                Some(true),
+                None,
+                Some(&current_camera_path),
+            );
+        }
         let _ = inference_tx.try_send(Arc::clone(&frame));
         let mask = latest_mask.read().ok().and_then(|value| value.clone());
         let settings = config
@@ -760,11 +1150,13 @@ fn run_pipeline(
     }
 
     stop.store(true, Ordering::Release);
-    let _ = capture.kill();
+    if let Some(capture) = capture.take() {
+        capture.stop();
+    }
     let _ = output.kill();
     drop(inference_tx);
     drop(preview_tx);
-    let _ = capture_thread.join();
+    let _ = consumer_thread.join();
     let _ = inference_thread.join();
     if let Some(preview_thread) = preview_thread {
         let _ = preview_thread.join();
@@ -774,6 +1166,9 @@ fn run_pipeline(
         && engine.state == EngineState::Running
     {
         engine.state = EngineState::Error;
+        engine.camera_connected = false;
+        engine.consumer_connected = false;
+        engine.fps = 0;
         engine.message = "El pipeline de cámara se detuvo inesperadamente".into();
         unexpected_status = Some(engine.clone());
     }
@@ -783,6 +1178,181 @@ fn run_pipeline(
         let _ = app.emit("engine-status-changed", status);
     }
     Ok(())
+}
+
+struct CaptureTarget {
+    original_path: String,
+    identity: Option<String>,
+    name: Option<String>,
+}
+
+impl CaptureTarget {
+    fn new(path: &str) -> Self {
+        let name = maski_linux::list_video_devices()
+            .into_iter()
+            .find(|device| device.path == path)
+            .map(|device| device.name);
+        Self {
+            original_path: path.to_string(),
+            identity: maski_linux::video_device_identity(path),
+            name,
+        }
+    }
+
+    fn resolve(&self) -> Option<String> {
+        let physical: Vec<_> = maski_linux::list_video_devices()
+            .into_iter()
+            .filter(|device| !device.is_virtual)
+            .collect();
+        if let Some(identity) = self.identity.as_deref()
+            && let Some(device) = physical.iter().find(|device| {
+                maski_linux::video_device_identity(&device.path).as_deref() == Some(identity)
+            })
+        {
+            return Some(device.path.clone());
+        }
+        if let Some(device) = physical.iter().find(|device| {
+            device.path == self.original_path
+                && self.name.as_deref().is_none_or(|name| device.name == name)
+        }) {
+            return Some(device.path.clone());
+        }
+        let mut matching_names = physical
+            .iter()
+            .filter(|device| self.name.as_deref().is_some_and(|name| device.name == name));
+        let candidate = matching_names.next()?;
+        matching_names
+            .next()
+            .is_none()
+            .then(|| candidate.path.clone())
+    }
+}
+
+struct CaptureSession {
+    child: Child,
+    frame_rx: Receiver<Arc<Vec<u8>>>,
+    join: JoinHandle<()>,
+}
+
+impl CaptureSession {
+    fn spawn(
+        width: u32,
+        height: u32,
+        fps: u32,
+        camera_path: &str,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let mut child = spawn_capture(width, height, fps, camera_path)?;
+        let mut stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
+        let frame_bytes = width as usize * height as usize * 4;
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
+        let join = thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                let mut frame = vec![0_u8; frame_bytes];
+                if stdout.read_exact(&mut frame).is_err() {
+                    break;
+                }
+                match frame_tx.try_send(Arc::new(frame)) {
+                    Ok(()) | Err(TrySendError::Full(_)) => {}
+                    Err(TrySendError::Disconnected(_)) => break,
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            frame_rx,
+            join,
+        })
+    }
+
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = self.join.join();
+    }
+}
+
+fn disconnect_capture(
+    capture: &mut Option<CaptureSession>,
+    engine: &Arc<Mutex<EngineStatus>>,
+    app: Option<&AppHandle>,
+    virtual_camera_path: &str,
+    reset_stream: &AtomicBool,
+    latest_mask: &RwLock<Option<Mask>>,
+    camera_connected: &mut bool,
+) {
+    if let Some(session) = capture.take() {
+        session.stop();
+    }
+    reset_stream.store(true, Ordering::Release);
+    if let Ok(mut mask) = latest_mask.write() {
+        *mask = None;
+    }
+    *camera_connected = false;
+    update_runtime_connections(engine, app, virtual_camera_path, Some(false), None, None);
+}
+
+fn update_recovery_message(
+    engine: &Arc<Mutex<EngineStatus>>,
+    app: Option<&AppHandle>,
+    error: &str,
+) {
+    let status = engine.lock().ok().map(|mut engine| {
+        engine.camera_connected = false;
+        engine.fps = 0;
+        engine.message = format!("Esperando reconexión de la webcam: {error}");
+        engine.clone()
+    });
+    emit_engine_status(app, status);
+}
+
+fn update_runtime_connections(
+    engine: &Arc<Mutex<EngineStatus>>,
+    app: Option<&AppHandle>,
+    virtual_camera_path: &str,
+    camera_connected: Option<bool>,
+    consumer_connected: Option<bool>,
+    selected_camera: Option<&str>,
+) {
+    let status = engine.lock().ok().map(|mut engine| {
+        if let Some(connected) = camera_connected {
+            engine.camera_connected = connected;
+            if !connected {
+                engine.fps = 0;
+            }
+        }
+        if let Some(connected) = consumer_connected {
+            engine.consumer_connected = connected;
+        }
+        if let Some(path) = selected_camera {
+            engine.selected_camera = Some(path.to_string());
+        }
+        if engine.state == EngineState::Running {
+            engine.message = connection_message(
+                engine.camera_connected,
+                engine.consumer_connected,
+                virtual_camera_path,
+            );
+        }
+        engine.clone()
+    });
+    emit_engine_status(app, status);
+}
+
+fn connection_message(camera_connected: bool, consumer_connected: bool, output: &str) -> String {
+    if !camera_connected {
+        "Webcam desconectada · esperando reconexión…".to_string()
+    } else if consumer_connected {
+        format!("Cámara virtual en uso · {output}")
+    } else {
+        format!("Efectos publicados en {output} · esperando consumidor")
+    }
+}
+
+fn emit_engine_status(app: Option<&AppHandle>, status: Option<EngineStatus>) {
+    if let (Some(app), Some(status)) = (app, status) {
+        let _ = app.emit("engine-status-changed", status);
+    }
 }
 
 fn encode_preview_frame(
@@ -817,27 +1387,23 @@ fn encode_preview_frame(
     })
 }
 
-fn spawn_capture(config: &PipelineConfig) -> Result<Child, String> {
-    let size = format!("{}x{}", config.width, config.height);
-    let fps = config.fps.to_string();
-    let supports_mjpeg = Command::new("v4l2-ctl")
-        .args(["--device", &config.camera_path, "--list-formats-ext"])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).contains("'MJPG'"))
-        .unwrap_or(false);
+fn spawn_capture(width: u32, height: u32, fps: u32, camera_path: &str) -> Result<Child, String> {
+    let size = format!("{width}x{height}");
+    let fps_string = fps.to_string();
+    let input_format = capture_input_format(width, height, fps, camera_path);
     let mut command = Command::new("ffmpeg");
     command.args(["-hide_banner", "-loglevel", "error", "-f", "v4l2"]);
-    if supports_mjpeg {
-        command.args(["-input_format", "mjpeg"]);
+    if let Some(input_format) = input_format.as_deref() {
+        command.args(["-input_format", input_format]);
     }
     command
         .args([
             "-framerate",
-            &fps,
+            &fps_string,
             "-video_size",
             &size,
             "-i",
-            &config.camera_path,
+            camera_path,
             "-an",
             "-vf",
             "format=rgba",
@@ -851,11 +1417,31 @@ fn spawn_capture(config: &PipelineConfig) -> Result<Child, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| {
-            format!(
-                "No se pudo abrir {} con FFmpeg: {error}",
-                config.camera_path
-            )
+        .map_err(|error| format!("No se pudo abrir {} con FFmpeg: {error}", camera_path))
+}
+
+fn capture_input_format(width: u32, height: u32, fps: u32, camera_path: &str) -> Option<String> {
+    let mut candidates: Vec<_> = maski_linux::list_video_formats(camera_path)
+        .ok()?
+        .into_iter()
+        .filter(|format| {
+            format.width == width
+                && format.height == height
+                && (format.frame_rates.is_empty() || format.frame_rates.contains(&fps))
+        })
+        .collect();
+    candidates.sort_by_key(|format| match format.pixel_format.as_str() {
+        "MJPG" | "JPEG" => 0,
+        "YUYV" => 1,
+        _ => 2,
+    });
+    candidates
+        .first()
+        .map(|format| match format.pixel_format.as_str() {
+            "MJPG" | "JPEG" => "mjpeg".to_string(),
+            "YUYV" => "yuyv422".to_string(),
+            "H264" => "h264".to_string(),
+            value => value.to_ascii_lowercase(),
         })
 }
 
@@ -943,14 +1529,20 @@ impl Compositor {
         settings: &NativeEffectSettings,
     ) -> Vec<u8> {
         let tone = tone_lut(settings.brightness, settings.contrast);
+        let adjusted_foreground = if settings.brightness != 100 || settings.contrast != 100 {
+            let mut adjusted = foreground.to_vec();
+            apply_tone(&mut adjusted, &tone);
+            Some(adjusted)
+        } else {
+            None
+        };
+        let foreground = adjusted_foreground.as_deref().unwrap_or(foreground);
         let Some(mask) = mask else {
-            let mut output = if settings.mirror_camera {
+            return if settings.mirror_camera {
                 mirror_rgba(foreground, self.width as usize)
             } else {
                 foreground.to_vec()
             };
-            apply_tone(&mut output, &tone);
-            return output;
         };
         let background = self.background(foreground, settings);
         let mut output = vec![0_u8; foreground.len()];
@@ -1011,10 +1603,9 @@ impl Compositor {
                                     * background_fx;
                             ((top * (256 - background_fy) + bottom * background_fy) >> 16) as u8
                         };
-                        let mixed = ((foreground[source_index + channel] as u16 * alpha
+                        row[index + channel] = ((foreground[source_index + channel] as u16 * alpha
                             + background_value as u16 * (255 - alpha))
                             / 255) as u8;
-                        row[index + channel] = tone[mixed as usize];
                     }
                     row[index + 3] = 255;
                 }

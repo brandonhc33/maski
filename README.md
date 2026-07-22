@@ -237,8 +237,14 @@ maski/
 
 ## Próximo paso de desarrollo
 
-Perfilar sesiones largas, añadir métricas p50/p95 y reemplazar gradualmente los
-procesos FFmpeg por captura/salida V4L2 directa cuando los perfiles justifiquen
-esa complejidad.
+Usar las métricas p50/p95 ya visibles para perfilar sesiones largas y reemplazar
+gradualmente los procesos FFmpeg por captura/salida V4L2 directa cuando los
+perfiles justifiquen esa complejidad.
 
 Consulta [`docs/ROADMAP.md`](docs/ROADMAP.md) para el orden recomendado.
+
+## Licencia
+
+El código fuente de Maski se distribuye bajo la Mozilla Public License 2.0
+([MPL-2.0](LICENSE)). Los modelos de segmentación se descargan por separado y
+conservan la licencia indicada en su registro.

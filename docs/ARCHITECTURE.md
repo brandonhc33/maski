@@ -80,7 +80,9 @@ Execution providers:
 3. TensorRT como optimización posterior, no para el MVP.
 
 El adaptador RVM mantiene cuatro estados recurrentes entre frames y los reinicia
-al cambiar de modelo. El modelo nuevo se carga antes de sustituir al anterior.
+al cambiar de modelo. Después de threshold y feather, un EMA configurable filtra
+el canal alfa entre frames; su historial también se reinicia al cambiar de modelo.
+El modelo nuevo se carga antes de sustituir al anterior.
 
 ## Captura y salida
 
@@ -88,6 +90,14 @@ FFmpeg negocia la captura V4L2, decodifica MJPEG/YUYV a RGBA y convierte la
 salida compuesta a YUYV para `/dev/video10`. Rust mantiene colas acotadas,
 inferencia ONNX y composición paralela. Una sustitución futura por acceso V4L2
 directo debe justificarse con perfiles comparativos.
+
+La salida virtual permanece abierta mientras el servicio está activo. Maski
+inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un
+consumidor, excluyendo al FFmpeg productor. Si la captura física termina, el
+pipeline conserva la salida y vuelve a abrir la webcam cada segundo; la busca
+primero por su identidad canónica en sysfs, porque el número `/dev/videoN` puede
+cambiar al reconectarla. Al regresar la señal se reinician la máscara temporal y
+los cuatro estados recurrentes de RVM.
 
 ## Estado y comunicación con React
 

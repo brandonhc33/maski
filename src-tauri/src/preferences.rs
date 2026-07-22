@@ -7,10 +7,14 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-const PREFERENCES_VERSION: u32 = 3;
+const PREFERENCES_VERSION: u32 = 4;
 
 fn default_tone() -> u8 {
     100
+}
+
+fn default_temporal_smoothing() -> u8 {
+    65
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +33,8 @@ pub struct CameraProfile {
     pub blur_strength: u8,
     pub detection_sensitivity: u8,
     pub edge_softness: u8,
+    #[serde(default = "default_temporal_smoothing")]
+    pub temporal_smoothing: u8,
     #[serde(default = "default_tone")]
     pub brightness: u8,
     #[serde(default = "default_tone")]
@@ -227,6 +233,7 @@ mod tests {
             blur_strength: 40,
             detection_sensitivity: 60,
             edge_softness: 40,
+            temporal_smoothing: 65,
             brightness: 100,
             contrast: 100,
             background_id: None,
@@ -234,5 +241,29 @@ mod tests {
             mirror_background: false,
         };
         assert!(validate(&profile).is_err());
+    }
+
+    #[test]
+    fn old_profiles_receive_the_default_temporal_smoothing() {
+        let profile: CameraProfile = serde_json::from_value(serde_json::json!({
+            "id": "profile-1",
+            "name": "Perfil anterior",
+            "cameraPath": "/dev/video0",
+            "width": 1280,
+            "height": 720,
+            "fps": 30,
+            "modelId": "model",
+            "mode": "blur",
+            "color": "#000000",
+            "blurStrength": 40,
+            "detectionSensitivity": 60,
+            "edgeSoftness": 40,
+            "brightness": 100,
+            "contrast": 100,
+            "backgroundId": null
+        }))
+        .unwrap();
+
+        assert_eq!(profile.temporal_smoothing, 65);
     }
 }

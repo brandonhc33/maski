@@ -191,6 +191,15 @@ pub fn list_video_devices() -> Vec<maski_linux::VideoDevice> {
 }
 
 #[tauri::command]
+pub async fn list_video_formats(
+    camera_path: String,
+) -> Result<Vec<maski_linux::VideoFormat>, String> {
+    tauri::async_runtime::spawn_blocking(move || maski_linux::list_video_formats(&camera_path))
+        .await
+        .map_err(|error| format!("La consulta de formatos se interrumpió: {error}"))?
+}
+
+#[tauri::command]
 pub fn get_engine_status(state: State<'_, AppState>) -> Result<EngineStatus, String> {
     state
         .engine
@@ -260,7 +269,11 @@ pub(crate) fn start_engine_impl(
         engine.state = EngineState::Starting;
         engine.selected_camera = Some(camera_path.clone());
         engine.virtual_camera = Some(virtual_camera.clone());
+        engine.camera_connected = false;
+        engine.consumer_connected = false;
         engine.fps = 0;
+        engine.inference_latency_p50_ms = None;
+        engine.inference_latency_p95_ms = None;
         engine.message = format!("Cargando {}…", descriptor.name);
         engine.clone()
     };
@@ -318,7 +331,11 @@ pub(crate) fn start_engine_impl(
         .map_err(|_| "No se pudo bloquear el estado del motor")?;
     engine.state = EngineState::Running;
     engine.backend = backend;
-    engine.message = format!("Efectos publicados en {virtual_camera}");
+    engine.message = if engine.consumer_connected {
+        format!("Cámara virtual en uso · {virtual_camera}")
+    } else {
+        format!("Efectos publicados en {virtual_camera} · esperando consumidor")
+    };
     let status = engine.clone();
     drop(engine);
     publish_engine_status(app, state, &status);
@@ -354,7 +371,11 @@ pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<Engi
         .lock()
         .map_err(|_| "No se pudo bloquear el estado del motor")?;
     engine.state = EngineState::Idle;
+    engine.camera_connected = false;
+    engine.consumer_connected = false;
     engine.fps = 0;
+    engine.inference_latency_p50_ms = None;
+    engine.inference_latency_p95_ms = None;
     engine.backend = "NoopSegmenter".to_string();
     engine.message = "Motor detenido".to_string();
     let status = engine.clone();
@@ -405,6 +426,8 @@ pub struct ProcessingOptionsRequest {
     blur_strength: u8,
     detection_sensitivity: u8,
     edge_softness: u8,
+    #[serde(default = "default_temporal_smoothing")]
+    temporal_smoothing: u8,
     #[serde(default = "default_tone")]
     brightness: u8,
     #[serde(default = "default_tone")]
@@ -424,6 +447,7 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
             blur_strength: profile.blur_strength,
             detection_sensitivity: profile.detection_sensitivity,
             edge_softness: profile.edge_softness,
+            temporal_smoothing: profile.temporal_smoothing,
             brightness: profile.brightness,
             contrast: profile.contrast,
             background_id: profile.background_id.clone(),
@@ -435,6 +459,10 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
 
 fn default_tone() -> u8 {
     100
+}
+
+fn default_temporal_smoothing() -> u8 {
+    65
 }
 
 fn parse_color(value: &str) -> Result<[u8; 3], String> {
@@ -495,6 +523,7 @@ fn apply_processing_options(
         blur_strength: options.blur_strength.min(100),
         detection_sensitivity: options.detection_sensitivity.min(100),
         edge_softness: options.edge_softness.min(100),
+        temporal_smoothing: options.temporal_smoothing.min(100),
         brightness: options.brightness.clamp(50, 150),
         contrast: options.contrast.clamp(50, 150),
         mirror_camera: options.mirror_camera,

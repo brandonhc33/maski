@@ -20,6 +20,8 @@
 8. Cambiar de CUDA a CPU durante una sesión nueva.
 9. Probar sin modelo y mostrar error comprensible.
 10. Suspender y reanudar el equipo.
+11. Comparar el recorte con suavizado temporal al 0%, 65% y 100% en cabello y
+    manos en movimiento, verificando reducción de parpadeo sin congelar la máscara.
 
 ## Rendimiento
 
@@ -39,8 +41,32 @@ Objetivo MVP en RTX 3060 Ti:
 
 ## Compatibilidad
 
-- Google Meet en Chromium.
-- Discord.
-- Zoom.
-- Firefox.
-- Grabadores que acepten V4L2.
+- [ ] Chrome/Chromium (preview WebRTC).
+- [ ] Google Meet en Chromium (preview y llamada de prueba).
+- [ ] Discord (preview y llamada de prueba).
+- [ ] Zoom (preview y llamada de prueba).
+- [ ] Firefox.
+- [x] FFmpeg como consumidor V4L2 (22-07-2026).
+
+## Validación del Hito 4
+
+Ejecutar con el pipeline activo a 1280×720/30 FPS:
+
+1. Confirmar `Webcam: Conectada` y `Consumidor: En espera` en Maski.
+2. Abrir `/dev/video10` en cada aplicación de la matriz. En menos de un segundo
+   debe aparecer `Consumidor: Conectado`; al cerrar la captura debe volver a
+   `En espera` en menos de un segundo.
+3. Desconectar físicamente la webcam. El motor debe permanecer en estado activo,
+   marcar `Webcam: Reconectando`, publicar 0 FPS y conservar abierta la cámara
+   virtual.
+4. Reconectar la webcam al mismo puerto. La imagen debe volver sin intervención
+   en aproximadamente 1–2 segundos aunque Linux le asigne otro `/dev/videoN`.
+5. Repetir cinco ciclos y comprobar que no queda una máscara anterior, que el
+   consumidor no necesita reabrir `/dev/video10` y que el RSS no crece de forma
+   sostenida.
+
+La detección V4L2 aislada puede repetirse con:
+
+```bash
+cargo test -p maski-linux detects_a_real_v4l2_consumer -- --ignored --nocapture
+```

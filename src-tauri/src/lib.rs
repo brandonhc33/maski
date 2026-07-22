@@ -9,15 +9,21 @@ mod types;
 use commands::{
     delete_background_image, delete_profile, download_model, get_engine_status, get_preferences,
     get_system_status, get_virtual_camera_command, list_background_images, list_models,
-    list_video_devices, save_background_image, save_profile, select_model, set_processing_options,
-    start_engine, stop_engine,
+    list_video_devices, list_video_formats, save_background_image, save_profile, select_model,
+    set_processing_options, start_engine, stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        tray::show_main_window(app);
+    }));
+
+    builder
         .manage(AppState::default())
         .setup(|app| {
             models::initialize(app.handle())?;
@@ -36,6 +42,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_status,
             list_video_devices,
+            list_video_formats,
             get_engine_status,
             start_engine,
             stop_engine,

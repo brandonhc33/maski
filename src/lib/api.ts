@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice } from "./types";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -17,7 +17,11 @@ const mockEngine: EngineStatus = {
   state: "idle",
   selectedCamera: null,
   virtualCamera: null,
+  cameraConnected: false,
+  consumerConnected: false,
   fps: 0,
+  inferenceLatencyP50Ms: null,
+  inferenceLatencyP95Ms: null,
   backend: "NoopSegmenter",
   message: "Abre la aplicación con Tauri para acceder al hardware.",
 };
@@ -28,6 +32,10 @@ export async function getSystemStatus(): Promise<SystemStatus> {
 
 export async function listVideoDevices(): Promise<VideoDevice[]> {
   return isTauri ? invoke("list_video_devices") : [];
+}
+
+export async function listVideoFormats(cameraPath: string): Promise<VideoFormat[]> {
+  return isTauri ? invoke("list_video_formats", { cameraPath }) : [];
 }
 
 export async function getEngineStatus(): Promise<EngineStatus> {
@@ -96,13 +104,13 @@ export async function deleteBackgroundImage(backgroundId: string): Promise<void>
 export async function getPreferences(): Promise<PreferencesStore> {
   return isTauri
     ? invoke("get_preferences")
-    : { version: 3, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
 export async function saveProfile(profile: CameraProfile): Promise<PreferencesStore> {
   if (!isTauri) {
     const saved = { ...profile, id: profile.id || `profile-${Date.now()}` };
-    return { version: 3, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
+    return { version: 4, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
   }
   return invoke("save_profile", { profile });
 }
@@ -110,5 +118,5 @@ export async function saveProfile(profile: CameraProfile): Promise<PreferencesSt
 export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
   return isTauri
     ? invoke("delete_profile", { profileId })
-    : { version: 3, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }

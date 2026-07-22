@@ -5,6 +5,14 @@ export type VideoDevice = {
   isVirtual: boolean;
 };
 
+export type VideoFormat = {
+  pixelFormat: string;
+  description: string;
+  width: number;
+  height: number;
+  frameRates: number[];
+};
+
 export type BackgroundAsset = {
   id: string;
   name: string;
@@ -46,6 +54,7 @@ export type ProcessingOptions = {
   blurStrength: number;
   detectionSensitivity: number;
   edgeSoftness: number;
+  temporalSmoothing: number;
   brightness: number;
   contrast: number;
   backgroundId: string | null;
@@ -76,7 +85,11 @@ export type EngineStatus = {
   state: EngineState;
   selectedCamera: string | null;
   virtualCamera: string | null;
+  cameraConnected: boolean;
+  consumerConnected: boolean;
   fps: number;
+  inferenceLatencyP50Ms: number | null;
+  inferenceLatencyP95Ms: number | null;
   backend: string;
   message: string;
 };
