@@ -42,6 +42,7 @@ import type {
   VideoDevice,
 } from "./lib/types";
 import { StatusPill } from "./components/StatusPill";
+import { WindowControls } from "./components/WindowControls";
 
 const initialSystem: SystemStatus = {
   platform: "Detectando…",
@@ -65,6 +66,10 @@ const initialEngine: EngineStatus = {
 type PreviewState = "idle" | "connecting" | "active" | "error";
 type SegmentationState = "idle" | "loading" | "ready" | "error";
 type BackgroundMode = "transparent" | "blur" | "color" | "image";
+
+function snapPercentage(value: number, min = 0, max = 100) {
+  return Math.min(max, Math.max(min, Math.round(value / 5) * 5));
+}
 
 function cameraErrorMessage(error: unknown) {
   if (error instanceof DOMException) {
@@ -97,9 +102,9 @@ function App() {
   const [targetFps, setTargetFps] = useState("30");
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>("blur");
   const [backgroundColor, setBackgroundColor] = useState("#7654d6");
-  const [blurStrength, setBlurStrength] = useState(48);
+  const [blurStrength, setBlurStrength] = useState(50);
   const [detectionSensitivity, setDetectionSensitivity] = useState(65);
-  const [edgeSoftness, setEdgeSoftness] = useState(42);
+  const [edgeSoftness, setEdgeSoftness] = useState(40);
   const [brightness, setBrightness] = useState(100);
   const [contrast, setContrast] = useState(100);
   const [mirrorCamera, setMirrorCamera] = useState(false);
@@ -194,11 +199,11 @@ function App() {
     setTargetFps(String(profile.fps));
     setBackgroundMode(profile.mode);
     setBackgroundColor(profile.color);
-    setBlurStrength(profile.blurStrength);
-    setDetectionSensitivity(profile.detectionSensitivity);
-    setEdgeSoftness(profile.edgeSoftness);
-    setBrightness(profile.brightness ?? 100);
-    setContrast(profile.contrast ?? 100);
+    setBlurStrength(snapPercentage(profile.blurStrength));
+    setDetectionSensitivity(snapPercentage(profile.detectionSensitivity));
+    setEdgeSoftness(snapPercentage(profile.edgeSoftness));
+    setBrightness(snapPercentage(profile.brightness ?? 100, 50, 150));
+    setContrast(snapPercentage(profile.contrast ?? 100, 50, 150));
     setSelectedBackgroundId(profile.backgroundId ?? "");
     setMirrorCamera(profile.mirrorCamera ?? false);
     setMirrorBackground(profile.mirrorBackground ?? false);
@@ -545,17 +550,22 @@ function App() {
   return (
     <main className="app-shell">
       <section className="workspace">
-        <header className="topbar">
-          <div className="title-lockup">
-            <div className="mini-brand"><WandSparkles size={19} /></div>
+        <header className="topbar" data-tauri-drag-region>
+          <div className="title-lockup" data-tauri-drag-region>
+            <div className="mini-brand">
+              <img src="/brand/maski-simbolo.png" alt="" aria-hidden="true" />
+            </div>
             <div>
               <p className="eyebrow">MASKI</p>
               <h1>Fondo virtual con IA para tu cámara.</h1>
             </div>
           </div>
-          <button className="icon-button" onClick={() => void refresh()} disabled={busy} title="Actualizar todo">
-            <RefreshCw size={19} className={busy ? "spin" : ""} />
-          </button>
+          <div className="topbar-actions">
+            <button className="icon-button" onClick={() => void refresh()} disabled={busy} title="Actualizar todo" aria-label="Actualizar todo">
+              <RefreshCw size={18} className={busy ? "spin" : ""} />
+            </button>
+            <WindowControls />
+          </div>
         </header>
 
         <div className="quick-settings">
@@ -711,24 +721,24 @@ function App() {
 
                 <label className="control-slider">
                   <span className="range-header"><span>Sensibilidad de la persona</span><output>{detectionSensitivity}%</output></span>
-                  <input type="range" min="0" max="100" value={detectionSensitivity} onChange={(event) => setDetectionSensitivity(Number(event.target.value))} />
+                  <input type="range" min="0" max="100" step="5" value={detectionSensitivity} onChange={(event) => setDetectionSensitivity(Number(event.target.value))} />
                   <small>Bájalo si incluye objetos; súbelo si elimina cabello, manos o ropa.</small>
                 </label>
 
                 <label className="control-slider">
                   <span className="range-header"><span>Suavizado del borde</span><output>{edgeSoftness}%</output></span>
-                  <input type="range" min="0" max="100" value={edgeSoftness} onChange={(event) => setEdgeSoftness(Number(event.target.value))} />
+                  <input type="range" min="0" max="100" step="5" value={edgeSoftness} onChange={(event) => setEdgeSoftness(Number(event.target.value))} />
                   <small>Añade una transición gradual para evitar un corte duro.</small>
                 </label>
 
                 <div className="tone-controls">
                   <label className="control-slider">
                     <span className="range-header"><span>Brillo</span><output>{brightness}%</output></span>
-                    <input type="range" min="50" max="150" value={brightness} onChange={(event) => setBrightness(Number(event.target.value))} />
+                    <input type="range" min="50" max="150" step="5" value={brightness} onChange={(event) => setBrightness(Number(event.target.value))} />
                   </label>
                   <label className="control-slider">
                     <span className="range-header"><span>Contraste</span><output>{contrast}%</output></span>
-                    <input type="range" min="50" max="150" value={contrast} onChange={(event) => setContrast(Number(event.target.value))} />
+                    <input type="range" min="50" max="150" step="5" value={contrast} onChange={(event) => setContrast(Number(event.target.value))} />
                   </label>
                 </div>
               </div>
@@ -771,7 +781,7 @@ function App() {
               {backgroundMode === "blur" && (
                 <label className="control-slider">
                   <span className="range-header"><span>Intensidad del desenfoque</span><output>{blurStrength}%</output></span>
-                  <input type="range" min="0" max="100" value={blurStrength} onChange={(event) => setBlurStrength(Number(event.target.value))} />
+                  <input type="range" min="0" max="100" step="5" value={blurStrength} onChange={(event) => setBlurStrength(Number(event.target.value))} />
                   <small>Controla únicamente el fondo; la persona permanece nítida.</small>
                 </label>
               )}

@@ -195,6 +195,11 @@ La aplicación queda disponible en el menú del escritorio y mediante el comando
 `npm run install:local`; el ejecutable se reemplaza, pero los perfiles, fondos y
 modelos descargados permanecen en el directorio de datos de la aplicación.
 
+En sesiones Wayland con el controlador NVIDIA, Maski desactiva automáticamente
+el renderizador DMABUF de WebKitGTK para evitar el error de protocolo que puede
+cerrar la aplicación al iniciar. Un valor definido manualmente en
+`WEBKIT_DISABLE_DMABUF_RENDERER` siempre tiene prioridad.
+
 Para desinstalar la aplicación local sin borrar esos datos:
 
 ```bash
@@ -214,14 +219,6 @@ modelos con cada actualización.
 `cargo clean` puede liberar bastante espacio, pero la siguiente compilación será
 completa y tardará más. No elimina el código fuente, los modelos descargados,
 los fondos ni los perfiles guardados por Maski.
-
-## Compartir instaladores
-
-Al subir una etiqueta como `v0.1.0`, GitHub Actions compila un `.deb` y un
-AppImage y los agrega a un borrador de GitHub Release. Así los instaladores se
-publican por versión sin guardar binarios pesados en el historial del
-repositorio. El procedimiento completo está en
-[`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md).
 
 ## Estructura
 

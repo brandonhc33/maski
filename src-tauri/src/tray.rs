@@ -162,24 +162,31 @@ pub fn sync_tray(app: &AppHandle, state: &AppState, engine: &EngineStatus) {
 
 fn status_icon(active: bool) -> Image<'static> {
     const SIZE: u32 = 32;
-    let mut rgba = vec![0_u8; (SIZE * SIZE * 4) as usize];
+    let source = ::image::load_from_memory(include_bytes!("../icons/icon.png"))
+        .expect("el ícono de Maski debe ser una imagen PNG válida");
+    let mut rgba = source
+        .resize_exact(SIZE, SIZE, ::image::imageops::FilterType::Lanczos3)
+        .to_rgba8()
+        .into_raw();
+
     for y in 0..SIZE {
         for x in 0..SIZE {
             let index = ((y * SIZE + x) * 4) as usize;
-            let dx = x as i32 - 15;
-            let dy = y as i32 - 15;
-            if dx * dx + dy * dy <= 13 * 13 {
-                rgba[index..index + 4].copy_from_slice(&[126, 87, 239, 255]);
-            }
-            let dot_dx = x as i32 - 24;
-            let dot_dy = y as i32 - 24;
-            if dot_dx * dot_dx + dot_dy * dot_dy <= 6 * 6 {
+            let dot_dx = x as i32 - 25;
+            let dot_dy = y as i32 - 25;
+            let distance = dot_dx * dot_dx + dot_dy * dot_dy;
+            if distance <= 6 * 6 {
                 let color = if active {
                     [67, 218, 126, 255]
                 } else {
                     [113, 120, 136, 255]
                 };
-                rgba[index..index + 4].copy_from_slice(&color);
+                let pixel = if distance >= 5 * 5 {
+                    [9, 11, 16, 255]
+                } else {
+                    color
+                };
+                rgba[index..index + 4].copy_from_slice(&pixel);
             }
         }
     }
