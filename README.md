@@ -124,7 +124,9 @@ conserva los tensores recurrentes propietarios de RVM sin copiarlos en Rust
 entre frames y se compone sobre cada frame capturado. Cada sesión ONNX usa
 como máximo cuatro hilos intra-op y optimización de grafo `Level3`. Al reconectar
 o cambiar de modelo se reinician los estados y el historial de máscara.
-Los estados de CUDA aún pasan por CPU; `IoBinding` queda pendiente.
+Con CUDA, `IoBinding` mantiene los cuatro estados recurrentes en GPU entre
+frames, tanto en FP32 como en FP16; sólo devuelve el alfa a CPU. La ruta CPU
+y el respaldo conservan `Session::run`.
 
 Los buffers RGBA de captura y composición se reutilizan en conjuntos acotados.
 Un frame permanece intacto mientras inferencia o vista previa conserve su `Arc`;

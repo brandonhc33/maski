@@ -13,8 +13,9 @@ use image::{RgbaImage, codecs::jpeg::JpegEncoder};
 use maski_core::Mask;
 use ort::{
     ep,
+    memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType},
     session::{
-        Session,
+        IoBinding, Session, SessionOutputs,
         builder::{GraphOptimizationLevel, SessionBuilder},
     },
     value::{PrimitiveTensorElementType, Tensor, TensorValueType},
@@ -244,6 +245,7 @@ impl Default for NativeEffectSettings {
 struct RecurrentTensors<T: PrimitiveTensorElementType + std::fmt::Debug + 'static> {
     initial: [Tensor<T>; 4],
     current: Option<[Tensor<T>; 4]>,
+    cuda: Option<CudaBinding>,
 }
 
 impl<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>
@@ -254,7 +256,18 @@ impl<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>
         Ok(Self {
             initial: [zero()?, zero()?, zero()?, zero()?],
             current: None,
+            cuda: None,
         })
+    }
+
+    fn new_cuda(session: &Session) -> Result<Self, String> {
+        let mut state = Self::new()?;
+        // to() es síncrono en rc.12. Nunca se escribe una slice sobre GPU.
+        for tensor in &mut state.initial {
+            *tensor = tensor.to(AllocationDevice::CUDA, 0).map_err(ort_error)?;
+        }
+        state.cuda = Some(CudaBinding::new(session)?);
+        Ok(state)
     }
 
     fn inputs(&self) -> &[Tensor<T>; 4] {
@@ -263,6 +276,80 @@ impl<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>
 
     fn reset(&mut self) {
         self.current = None;
+    }
+}
+
+struct CudaBinding {
+    binding: IoBinding,
+}
+
+impl CudaBinding {
+    fn new(session: &Session) -> Result<Self, String> {
+        Ok(Self {
+            binding: session.create_binding().map_err(ort_error)?,
+        })
+    }
+
+    fn infer<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Copy>(
+        &mut self,
+        session: &mut Session,
+        src: &Tensor<T>,
+        ratio: &Tensor<f32>,
+        recurrent: &[Tensor<T>; 4],
+        to_f32: fn(T) -> f32,
+    ) -> Result<(Vec<f32>, [Tensor<T>; 4]), String> {
+        let mut result = (|| {
+            // MemoryInfo no implementa Send en rc.12. Se crea localmente:
+            // LoadedModel y el IoBinding sí pueden viajar al hilo de inferencia.
+            let gpu = MemoryInfo::new(
+                AllocationDevice::CUDA,
+                0,
+                AllocatorType::Device,
+                MemoryType::Default,
+            )
+            .map_err(ort_error)?;
+            let cpu = MemoryInfo::new(
+                AllocationDevice::CPU,
+                0,
+                AllocatorType::Device,
+                MemoryType::Default,
+            )
+            .map_err(ort_error)?;
+            self.binding.bind_input("src", src).map_err(ort_error)?;
+            self.binding
+                .bind_input("downsample_ratio", ratio)
+                .map_err(ort_error)?;
+            for (name, tensor) in ["r1i", "r2i", "r3i", "r4i"].into_iter().zip(recurrent) {
+                self.binding.bind_input(name, tensor).map_err(ort_error)?;
+            }
+            self.binding
+                .bind_output_to_device("pha", &cpu)
+                .map_err(ort_error)?;
+            for name in ["r1o", "r2o", "r3o", "r4o"] {
+                self.binding
+                    .bind_output_to_device(name, &gpu)
+                    .map_err(ort_error)?;
+            }
+            self.binding.synchronize_inputs().map_err(ort_error)?;
+            let outputs = session.run_binding(&self.binding).map_err(ort_error)?;
+            // Completa tanto el cálculo como la transferencia del alfa a CPU
+            // antes de leerlo o publicar los estados para el siguiente frame.
+            self.binding.synchronize_outputs().map_err(ort_error)?;
+            take_rvm_outputs(outputs, to_f32, AllocationDevice::CUDA)
+        })();
+        if let Err(error) = &mut result {
+            // También termina cualquier transferencia/cálculo ya encolado
+            // si el fallo ocurrió a mitad del binding o durante RunWithBinding.
+            if let Err(sync_error) = self.binding.synchronize() {
+                *error = format!("{error}; no se pudo sincronizar CUDA: {sync_error}");
+            }
+        }
+        // BindOutputToDevice reutiliza su salida mientras siga enlazada. Se
+        // limpia incluso ante errores para que el próximo run no sobrescriba
+        // recurrent ni retenga fuente/salidas descartadas. Los OrtValue
+        // extraídos conservan su propiedad y la sesión mediante Arc.
+        self.binding.clear();
+        result
     }
 }
 
@@ -300,19 +387,22 @@ impl LoadedModel {
         if descriptor.precision == "fp16" && !prefer_cuda {
             return Err("Este modelo FP16 requiere CUDA Toolkit, cuBLAS y cuDNN; usa la variante FP32 en CPU".into());
         }
-        let (session, backend) = if prefer_cuda {
-            let cuda_session = (|| -> Result<Session, String> {
+        let fp16 = descriptor.precision == "fp16";
+        let (segmenter, backend) = if prefer_cuda {
+            let cuda_session = (|| -> Result<RvmSegmenter, String> {
                 let builder = rvm_session_builder()?;
                 let mut builder = builder
                     .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
                     .map_err(|error| error.to_string())?;
-                builder.commit_from_file(path).map_err(ort_error)
+                let session = builder.commit_from_file(path).map_err(ort_error)?;
+                RvmSegmenter::new(session, fp16, true)
             })();
             match cuda_session {
-                Ok(session) => (session, "ONNX Runtime · CUDA".to_string()),
+                Ok(segmenter) => (segmenter, "ONNX Runtime · CUDA".to_string()),
                 Err(cuda_error) => {
                     let session = rvm_session_builder()
                         .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
+                        .and_then(|session| RvmSegmenter::new(session, fp16, false))
                         .map_err(|cpu_error| format!(
                             "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
                         ))?;
@@ -326,19 +416,14 @@ impl LoadedModel {
             let session = rvm_session_builder()
                 .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
                 .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
-            (session, "ONNX Runtime · CPU".to_string())
+            (
+                RvmSegmenter::new(session, fp16, false)?,
+                "ONNX Runtime · CPU".to_string(),
+            )
         };
 
-        let precision = if descriptor.precision == "fp16" {
-            RecurrentState::F16(RecurrentTensors::new()?)
-        } else {
-            RecurrentState::F32(RecurrentTensors::new()?)
-        };
         Ok(Self {
-            segmenter: RvmSegmenter {
-                session,
-                recurrent: precision,
-            },
+            segmenter,
             descriptor,
             backend,
         })
@@ -351,6 +436,25 @@ struct RvmSegmenter {
 }
 
 impl RvmSegmenter {
+    fn new(session: Session, fp16: bool, cuda: bool) -> Result<Self, String> {
+        fn state<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
+            session: &Session,
+            cuda: bool,
+        ) -> Result<RecurrentTensors<T>, String> {
+            if cuda {
+                RecurrentTensors::new_cuda(session)
+            } else {
+                RecurrentTensors::new()
+            }
+        }
+        let recurrent = if fp16 {
+            RecurrentState::F16(state(&session, cuda)?)
+        } else {
+            RecurrentState::F32(state(&session, cuda)?)
+        };
+        Ok(Self { session, recurrent })
+    }
+
     fn reset(&mut self) {
         match &mut self.recurrent {
             RecurrentState::F32(state) => state.reset(),
@@ -381,18 +485,41 @@ fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default
     let src = Tensor::from_array(([1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source))
         .map_err(ort_error)?;
     let ratio = Tensor::from_array(([1], vec![1.0_f32])).map_err(ort_error)?;
-    let recurrent = state.inputs();
-    let mut outputs = session
-        .run(ort::inputs! {
-            "src" => src,
-            "r1i" => &recurrent[0],
-            "r2i" => &recurrent[1],
-            "r3i" => &recurrent[2],
-            "r4i" => &recurrent[3],
-            "downsample_ratio" => ratio,
-        })
-        .map_err(ort_error)?;
-    let alpha = outputs["pha"]
+    let (alpha, next) = if let Some(cuda) = &mut state.cuda {
+        cuda.infer(
+            session,
+            &src,
+            &ratio,
+            state.current.as_ref().unwrap_or(&state.initial),
+            to_f32,
+        )?
+    } else {
+        let recurrent = state.inputs();
+        let outputs = session
+            .run(ort::inputs! {
+                "src" => src,
+                "r1i" => &recurrent[0],
+                "r2i" => &recurrent[1],
+                "r3i" => &recurrent[2],
+                "r4i" => &recurrent[3],
+                "downsample_ratio" => ratio,
+            })
+            .map_err(ort_error)?;
+        take_rvm_outputs(outputs, to_f32, AllocationDevice::CPU)?
+    };
+    // No se modifica el conjunto anterior hasta completar y validar todo.
+    state.current = Some(next);
+    Ok(alpha)
+}
+
+fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Copy>(
+    mut outputs: SessionOutputs<'_>,
+    to_f32: fn(T) -> f32,
+    recurrent_device: AllocationDevice,
+) -> Result<(Vec<f32>, [Tensor<T>; 4]), String> {
+    let alpha = outputs
+        .get("pha")
+        .ok_or_else(|| "RVM no entregó pha".to_string())?
         .try_extract_tensor::<T>()
         .map_err(ort_error)?
         .1
@@ -401,18 +528,18 @@ fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default
         .map(to_f32)
         .collect();
     let mut take = |name| {
-        outputs
+        let tensor = outputs
             .remove(name)
             .ok_or_else(|| format!("RVM no entregó {name}"))?
             .downcast::<TensorValueType<T>>()
-            .map_err(ort_error)
+            .map_err(ort_error)?;
+        if tensor.memory_info().allocation_device() != recurrent_device {
+            return Err(format!("RVM entregó {name} en un dispositivo inesperado"));
+        }
+        Ok(tensor)
     };
     let next = [take("r1o")?, take("r2o")?, take("r3o")?, take("r4o")?];
-    // Publica el conjunto sólo si todas las salidas son válidas. remove()
-    // comparte la propiedad de OrtValue; no clona los píxeles. Los inputs
-    // anteriores siguen vivos durante run y se liberan al sustituir current.
-    state.current = Some(next);
-    Ok(alpha)
+    Ok((alpha, next))
 }
 
 struct InferencePreprocessor {
@@ -903,6 +1030,71 @@ mod tests {
         alpha
     }
 
+    // try_upgrade comparte el OrtValue propietario, sin copiarlo. Las
+    // lecturas de prueba transfieren explícitamente a CPU mediante to().
+    fn recurrent_views<T: PrimitiveTensorElementType + std::fmt::Debug + 'static>(
+        segmenter: &RvmSegmenter,
+    ) -> Vec<Tensor<T>> {
+        let tensors: Vec<_> = match &segmenter.recurrent {
+            RecurrentState::F32(state) => state
+                .inputs()
+                .iter()
+                .map(|tensor| tensor.view().try_upgrade().unwrap().into_dyn())
+                .collect(),
+            RecurrentState::F16(state) => state
+                .inputs()
+                .iter()
+                .map(|tensor| tensor.view().try_upgrade().unwrap().into_dyn())
+                .collect(),
+        };
+        tensors
+            .into_iter()
+            .map(|tensor| tensor.downcast::<TensorValueType<T>>().unwrap())
+            .collect()
+    }
+
+    fn tensor_snapshot<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Copy>(
+        tensor: &Tensor<T>,
+    ) -> (Vec<i64>, Vec<T>, *const std::ffi::c_void) {
+        let cpu = tensor.to(AllocationDevice::CPU, 0).unwrap();
+        let (shape, data) = cpu.try_extract_tensor::<T>().unwrap();
+        (shape.to_vec(), data.to_vec(), tensor.data_ptr())
+    }
+
+    fn assert_bound_run_error(segmenter: &mut RvmSegmenter) {
+        fn check<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
+            session: &mut Session,
+            state: &mut RecurrentTensors<T>,
+        ) {
+            let src = Tensor::from_array((
+                [1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH],
+                vec![T::default(); 3 * INFERENCE_HEIGHT * INFERENCE_WIDTH],
+            ))
+            .unwrap();
+            // Tipo correcto, rank incorrecto: falla RunWithBinding después
+            // de enlazar entradas/salidas y sincronizar los inputs.
+            let ratio = Tensor::from_array(([1, 1], vec![1.0_f32])).unwrap();
+            let cuda = state.cuda.as_mut().unwrap();
+            assert!(
+                cuda.infer(
+                    session,
+                    &src,
+                    &ratio,
+                    state.current.as_ref().unwrap(),
+                    |_| 0.0,
+                )
+                .is_err()
+            );
+            // La limpieza se observa desde ORT, no sólo desde el contenedor
+            // Rust: sin inputs ni outputs el binding no puede ejecutar RVM.
+            assert!(session.run_binding(&cuda.binding).is_err());
+        }
+        match &mut segmenter.recurrent {
+            RecurrentState::F32(state) => check(&mut segmenter.session, state),
+            RecurrentState::F16(state) => check(&mut segmenter.session, state),
+        }
+    }
+
     fn checks_recurrent_lifecycle<
         T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy + PartialEq,
     >(
@@ -919,6 +1111,22 @@ mod tests {
             assert!(loaded.backend.ends_with("CUDA"));
             assert!(reference.backend.ends_with("CUDA"));
         }
+        let initial = recurrent_views::<T>(&loaded.segmenter);
+        let device = if cuda {
+            AllocationDevice::CUDA
+        } else {
+            AllocationDevice::CPU
+        };
+        for tensor in &initial {
+            assert_eq!(tensor.memory_info().allocation_device(), device);
+            let (shape, data, _) = tensor_snapshot(tensor);
+            assert_eq!(shape, [1, 1, 1, 1]);
+            assert_eq!(data, [T::default()]);
+            if cuda {
+                assert!(!tensor.memory_info().is_cpu_accessible());
+                assert!(tensor.try_extract_tensor::<T>().is_err());
+            }
+        }
         let mut copied = (0..4)
             .map(|_| (vec![1, 1, 1, 1], vec![T::default()]))
             .collect();
@@ -926,6 +1134,8 @@ mod tests {
             .map(|index| (index % 251) as f32 / 250.0)
             .collect();
         let mut first_alpha = Vec::new();
+        let mut retained_first = Vec::new();
+        let mut first_snapshots = Vec::new();
         for frame in 0..3 {
             let source: Vec<_> = first_source
                 .iter()
@@ -948,10 +1158,34 @@ mod tests {
             );
             if frame == 0 {
                 first_alpha = alpha;
+                retained_first = recurrent_views::<T>(&loaded.segmenter);
+                first_snapshots = retained_first
+                    .iter()
+                    .map(tensor_snapshot)
+                    .collect::<Vec<_>>();
+            }
+            for tensor in recurrent_views::<T>(&loaded.segmenter) {
+                assert_eq!(tensor.memory_info().allocation_device(), device);
+            }
+            // Ningún run posterior debe escribir sobre un output retenido:
+            // detecta el alias accidental de BindOutputToDevice entre frames.
+            for (tensor, snapshot) in retained_first.iter().zip(&first_snapshots) {
+                assert_eq!(&tensor_snapshot(tensor), snapshot);
             }
         }
         // Un error de entrada no avanza ni pierde los estados anteriores.
+        let before_error = recurrent_views::<T>(&loaded.segmenter);
+        let before_snapshots: Vec<_> = before_error.iter().map(tensor_snapshot).collect();
         assert!(loaded.segmenter.infer(vec![0.0; 1]).is_err());
+        if cuda {
+            assert_bound_run_error(&mut loaded.segmenter);
+        }
+        for (tensor, snapshot) in recurrent_views::<T>(&loaded.segmenter)
+            .iter()
+            .zip(&before_snapshots)
+        {
+            assert_eq!(&tensor_snapshot(tensor), snapshot);
+        }
         let expected = copied_recurrent_infer(
             &mut reference.segmenter.session,
             &mut copied,
@@ -966,6 +1200,10 @@ mod tests {
                 .all(|(a, b)| (a - b).abs() <= 1e-5)
         );
         loaded.segmenter.reset();
+        for (tensor, zero) in recurrent_views::<T>(&loaded.segmenter).iter().zip(&initial) {
+            assert_eq!(tensor.data_ptr(), zero.data_ptr());
+            assert_eq!(tensor_snapshot(tensor).1, [T::default()]);
+        }
         let reset_alpha = loaded.segmenter.infer(first_source).unwrap();
         assert!(
             reset_alpha
@@ -975,36 +1213,19 @@ mod tests {
         );
 
         // Los outputs propietarios mantienen viva su sesión aun al soltar LoadedModel.
-        let retained: Vec<_> = match &mut loaded.segmenter.recurrent {
-            RecurrentState::F32(state) => state
-                .current
-                .take()
-                .unwrap()
-                .into_iter()
-                .map(Tensor::into_dyn)
-                .collect(),
-            RecurrentState::F16(state) => state
-                .current
-                .take()
-                .unwrap()
-                .into_iter()
-                .map(Tensor::into_dyn)
-                .collect(),
-        };
-        let snapshots: Vec<_> = retained
-            .iter()
-            .map(|tensor| {
-                let (shape, data) = tensor.try_extract_tensor::<T>().unwrap();
-                (shape.to_vec(), data.to_vec(), data.as_ptr())
-            })
-            .collect();
+        let retained = recurrent_views::<T>(&loaded.segmenter);
+        let snapshots: Vec<_> = retained.iter().map(tensor_snapshot).collect();
         drop(loaded);
-        for (tensor, (shape, data, pointer)) in retained.iter().zip(snapshots) {
-            let (actual_shape, actual_data) = tensor.try_extract_tensor::<T>().unwrap();
-            assert_eq!(actual_shape.as_ref(), shape.as_slice());
-            assert_eq!(actual_data, data.as_slice());
-            assert_eq!(actual_data.as_ptr(), pointer);
+        for (tensor, snapshot) in retained.iter().zip(snapshots) {
+            assert_eq!(tensor.memory_info().allocation_device(), device);
+            assert_eq!(tensor_snapshot(tensor), snapshot);
         }
+    }
+
+    #[test]
+    #[ignore = "requiere los pesos FP32 y CUDA, cuBLAS y cuDNN"]
+    fn fp32_cuda_preserves_recurrent_outputs_and_reset() {
+        checks_recurrent_lifecycle("rvm-mobilenetv3-fp32", true, |value| value, |value| value);
     }
 
     #[test]

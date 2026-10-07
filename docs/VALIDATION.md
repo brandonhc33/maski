@@ -243,3 +243,63 @@ hardware, vista previa nativa o consumidor real. No hay cambios frontend y
 no se repiten sus comprobaciones ni la revisión manual. El usuario aplaza
 explícitamente la prueba de diez minutos en CPU: el criterio sigue pendiente
 y se continuará con 1.7, CUDA IoBinding. La decisión sobre FFmpeg queda resuelta.
+
+## CUDA IoBinding, Fase 1.7 (07-10-2026)
+
+Se comprueba la API instalada de `ort` 2.0.0-rc.12 y la implementación del
+runtime 1.24.2. En CUDA real, `r1..r4` permanecen en GPU entre frames; los
+ceros persistentes se transfieren al cargar con `Tensor::to` síncrono.
+`IoBinding` transfiere la fuente desde CPU y entrega sólo el alfa en CPU,
+después de sincronizar. CPU y respaldo conservan `Session::run`. Los bindings
+se limpian por llamada para evitar sobrescribir estados usados como entrada;
+un error conserva el conjunto anterior y el reinicio vuelve a los ceros.
+
+Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: **46 aprobadas y cinco ignoradas**. La prueba
+FP32/CPU usa los pesos disponibles. Se ejecutan explícitamente en release
+las pruebas FP32/CUDA y FP16/CUDA, de forma secuencial: ambas pasan y exigen
+el backend CUDA. Comparan varios frames contra `Session::run` con copias
+CPU (tolerancia de alfa 1e-5), verifican residencia, rechazo de extracción
+CPU de memoria GPU, ceros persistentes, outputs retenidos sin sobrescribir,
+reinicio, recuperación tras entrada inválida y error de rank dentro del
+binding, limpieza y propiedad después de soltar el modelo. Las comprobaciones
+de datos GPU transfieren primero a CPU mediante `Tensor::to`.
+
+Se conservan las rutas de reinicio de estados/historial temporal por
+reconexión y cambio de modelo. No se simula desconexión física ni un fallo
+real del driver CUDA; el respaldo CPU existente se conserva por construcción,
+incluyendo errores al preparar el binding. No cambian frontend ni controles
+del usuario; no se repiten Chromium ni revisión manual.
+
+Las comparaciones release de 40 s antes (`83aa0a4`) y después usan la misma
+LifeCam, MJPG 1280×720/30, Fluidez, efectos y backend CUDA confirmado,
+sin vista previa ni consumidor y sin compilaciones concurrentes. Las cuatro
+muestras pasan con 30/30,0/30 FPS. Inferencia p50/p95: FP32/CUDA
+8,0/10,2 → 5,0/11,1 ms; FP16/CUDA 4,8/8,4 → 5,3/9,1 ms.
+**No hay mejora uniforme de latencia.** La sincronización explícita, los
+bindings y la salida `fgr` no solicitada acompañan la permanencia de estados
+en GPU; las muestras no separan sus efectos ni la carga de otras aplicaciones.
+El RSS final observado aumenta ≈19,2 MiB en FP32 y baja ≈3,7 MiB en FP16;
+no se atribuyen esas diferencias completas al cambio ni se mide VRAM.
+
+También pasan dos soaks de 40 s con cambios en vivo FP32→FP16 y FP16→FP32,
+backend final CUDA, mensaje de modelo cambiado y 30 FPS. Inferencia final
+5,2/8,9 y 5,4/12,7 ms; RSS final 1 707 256 y 1 705 300 KiB, con delta
+reportado +20 y +64 KiB. Se identificaron los dispositivos y se comprobó
+Maski cerrado y los nodos libres antes de ocuparlos.
+
+Los FPS resumen muestras a 32 y 40 s; las latencias son las ventanas móviles
+finales de 300 muestras, no percentiles de toda la ejecución. Las consultas
+de RSS impresas son posteriores a las usadas para calcular el delta. Estas
+muestras cortas no establecen significación estadística ni prueban mejora
+visual, vista previa nativa o consumidor real. Condiciones y tablas completas
+en [`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#comparación-de-17--estados-residentes-en-gpu-07-10-2026).
+
+La muestra adicional FP32/CPU dura **40 s** y pasa con 30/30,0/30 FPS,
+inferencia 20,8/25,0 ms p50/p95, RSS final 186 956 KiB y delta +76 KiB.
+No se presenta como comparación de rendimiento. Se confirmó Maski detenido
+y ambos nodos libres al finalizar. **1.7 queda completada**; la prueba de
+diez minutos en CPU sigue aplazada por el usuario y el criterio de Fase 1
+permanece pendiente. No se implementan 1.8 ni otras fases. FFmpeg continúa
+opcional al iniciar.

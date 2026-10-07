@@ -108,9 +108,32 @@ propietarias. `SessionOutputs::remove` comparte el `OrtValue` mediante `Arc`,
 incluida la vida útil de su sesión; el siguiente `run` toma vistas prestadas
 sin copiar datos ni dimensiones. Sólo se sustituye el conjunto después de
 validar todas las salidas. Un error conserva el estado anterior y `reset`
-suelta las salidas para volver a los ceros sin asignaciones. Se conserva
-`Session::run`: las salidas están en CPU y CUDA sigue transfiriéndolas, sin
-`IoBinding` ni permanencia de estados en GPU (punto 1.7 pendiente).
+suelta las salidas para volver a los ceros sin asignaciones.
+
+En el backend CUDA real, `RecurrentTensors` también conserva un `CudaBinding`.
+Los cuatro ceros se transfieren una vez al cargar con `Tensor::to(CUDA, 0)`,
+la operación síncrona de rc.12. `bind_input` toma los estados residentes en
+GPU y transfiere la fuente desde CPU. `bind_output_to_device` solicita
+`r1o..r4o` en CUDA y `pha` en CPU; `fgr`, que no usa el compositor, no se
+solicita. Se sincronizan entradas antes de `run_binding` y salidas antes de
+extraer el alfa. Nunca se extraen los estados GPU como slices CPU; sólo se
+inspecciona su tipo y `MemoryInfo` para verificar el dispositivo real.
+
+El binding se limpia después de cada llamada, incluso ante error, para que
+ORT asigne las siguientes salidas sin sobrescribir los estados anteriores.
+Los cuatro outputs propietarios sobreviven a esa limpieza y se prestan al
+frame siguiente sin copiar datos/dimensiones en Rust. Si una llamada falla,
+se intenta sincronizar el trabajo pendiente antes de limpiar y se conserva
+el conjunto anterior. `MemoryInfo` no implementa `Send` en rc.12: sus dos
+descriptores se crean localmente en cada llamada; `IoBinding` sí implementa
+`Send`, permitiendo la carga fuera del bucle y el intercambio por el canal.
+
+CPU y el respaldo conservan `Session::run` y estados en CPU. La preparación
+del binding y de los ceros CUDA forma parte del intento de carga CUDA; si
+falla, se usa el mismo respaldo CPU existente. No se alteran los ajustes de
+sesión, provider, preproceso ni ratio. Las sincronizaciones explícitas del
+provider CUDA 1.24.2 llaman a `cudaDeviceSynchronize`; su coste se incluye
+en la medición de inferencia y puede depender de otra actividad de la GPU.
 
 ## Captura y salida
 

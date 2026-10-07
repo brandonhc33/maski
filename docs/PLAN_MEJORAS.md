@@ -128,7 +128,8 @@ captura, así que se empieza por ahí.
 6. [x] **ONNX Runtime:** sesiones con hasta cuatro hilos intra-op, acotados a
    la mitad de los procesadores disponibles, y `GraphOptimizationLevel::Level3`;
    conservar tensores recurrentes propietarios y prestarlos al siguiente frame.
-7. [ ] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames.
+7. [x] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames,
+   FP32/FP16, con alfa sincronizado en CPU y estados anteriores intactos ante errores.
 8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
    al 256×144 actual con 1,0 (`InferencePreprocessor::preprocess` y
    `RvmSegmenter::infer`). Adoptar sólo si mejora bordes sin perder FPS.
@@ -562,6 +563,163 @@ La prueba de diez minutos en CPU se aplaza explícitamente por petición del
 usuario. El criterio sigue pendiente; no bloquea continuar con **1.7, CUDA
 IoBinding**, que queda para la siguiente continuación. La decisión sobre
 FFmpeg queda resuelta.
+
+### Implementación de 1.7 — CUDA IoBinding (07-10-2026)
+
+Se comprueba el código instalado de `ort` 2.0.0-rc.12: `create_binding`,
+`bind_input`, `bind_output_to_device`, `run_binding`, `synchronize_inputs`,
+`synchronize_outputs`, `clear` y `Tensor::to`. `MemoryInfo::new` usa dispositivo
+CUDA 0 o CPU 0, `AllocatorType::Device` y `MemoryType::Default`. `to` emplea
+una sesión Identity interna con copia síncrona; las variantes asíncronas no
+se usan. Fuentes primarias del runtime 1.24.2:
+[I/O Binding](https://onnxruntime.ai/docs/performance/tune-performance/iobinding.html),
+[implementación de binding](https://github.com/microsoft/onnxruntime/blob/v1.24.2/onnxruntime/core/session/IOBinding.cc)
+y [provider CUDA](https://github.com/microsoft/onnxruntime/blob/v1.24.2/onnxruntime/core/providers/cuda/cuda_execution_provider.cc).
+
+`LoadedModel::load` prepara los ceros GPU y el binding dentro del intento
+CUDA; si esa preparación falla, conserva el respaldo CPU existente. Cada
+`RecurrentTensors` CUDA mantiene sus cuatro ceros persistentes en GPU y un
+`CudaBinding`. `infer_rvm` enlaza los estados anteriores sin copiar datos ni
+dimensiones Rust; ORT entrega `r1o..r4o` en GPU y transfiere `pha` a CPU.
+`fgr`, que no consume Maski, no se solicita. Se comprueban tipo y dispositivo
+de las cuatro salidas antes de sustituir el conjunto. Nunca se leen estados
+GPU como slices CPU. Fuente, ratio y alfa siguen asignándose; FP16 sigue
+convirtiendo la fuente a `Vec<f16>`.
+
+Se sincronizan inputs antes de ejecutar y outputs antes de leer el alfa.
+En CUDA 1.24.2 estas sincronizaciones llaman a `cudaDeviceSynchronize`, por
+lo que también tienen un coste y pueden esperar otra actividad de la GPU.
+Se limpia el binding en cada llamada para impedir la reutilización de una
+salida que se está usando como entrada. Los outputs extraídos conservan su
+`OrtValue` y la sesión mediante `Arc`, sobreviven a `clear` y se prestan al
+frame siguiente. Ante errores se intenta sincronizar el trabajo pendiente,
+se limpia el binding y se conserva el conjunto anterior. `MemoryInfo` no
+implementa `Send` en rc.12; se crean dos descriptores locales por llamada,
+sin introducir `unsafe` para enviarlos entre hilos. `IoBinding` sí es `Send`.
+
+CPU y el respaldo conservan `Session::run`, los ceros en CPU y las salidas
+propietarias. `reset` vuelve a los ceros del dispositivo sin asignaciones.
+Se conservan las rutas de reinicio por reconexión y de historial temporal
+al cambiar de modelo. No cambian hilos, `Level3`, provider, exposición,
+captura, pools, efectos, interfaz ni el preproceso 256×144 con ratio 1,0.
+FFmpeg continúa opcional y no se implementa 1.8 ni otras fases.
+
+La prueba de ciclo recurrente FP32/CPU se amplía y se ejecuta también en
+FP32/CUDA y FP16/CUDA (ignoradas en la suite normal). Compara varios frames
+contra el oráculo `Session::run` con copias CPU, verifica residencia real y
+rechazo de slices GPU, ceros persistentes, recuperación después de entrada
+inválida y error de rank en `RunWithBinding`, limpieza de bindings, reinicio,
+y vida útil después de soltar el modelo. Retiene los outputs del primer
+frame y verifica que las siguientes llamadas no cambien contenido, forma
+ni dirección. Las lecturas de comprobación transfieren primero a CPU con
+`Tensor::to`; esas copias existen sólo en pruebas.
+
+Pasan formato Rust, clippy estricto y `cargo test --workspace`: **46
+aprobadas y cinco ignoradas**. Los pesos estaban disponibles y FP32/CPU
+se ejecutó en la suite normal. Las dos pruebas CUDA de ciclo recurrente se
+ejecutan explícitamente en release, sin concurrencia entre precisiones, y
+pasan exigiendo CUDA. No se simula un fallo real del driver ni una
+desconexión física. No hay cambios frontend ni nueva revisión manual.
+
+### Comparación de 1.7 — Estados residentes en GPU (07-10-2026)
+
+Release antes (`83aa0a4`, `Session::run` con estados en CPU) y después de
+IoBinding. Misma LifeCam `/dev/video0`, salida `/dev/video10`, MJPG
+1280×720/30, Fluidez, desenfoque 48, brillo/contraste 100, sensibilidad 65,
+bordes 42, temporal 65, sin espejos, vista previa ni consumidor. Cada par usa
+los mismos pesos/precisión y se confirmó el backend CUDA real. Cada ejecución dura
+40 s y cambia al mismo modelo a los 2 s. Se identificaron los dispositivos y
+se comprobaron Maski cerrado y nodos libres antes de ocuparlos; las muestras
+no coinciden con compilaciones. Los FPS resumen las dos muestras a 32 y 40 s.
+La GPU también ejecutaba el escritorio y
+otras aplicaciones: no se aisló su carga. Comandos idénticos por par:
+
+```bash
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+# FP16/CUDA: añadir MASKI_SOAK_MODEL=rvm-mobilenetv3-fp16
+```
+
+**FP32/CUDA**
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 2,5 / 2,7 | 2,7 / 3,3 |
+| Preproceso | 0,5 / 0,7 | 0,6 / 0,9 |
+| Inferencia | 8,0 / 10,2 | 5,0 / 11,1 |
+| Posproceso | 0,4 / 0,5 | 0,5 / 0,8 |
+| Composición | 3,2 / 3,9 | 4,2 / 6,1 |
+| Conversión | 0,4 / 0,5 | 0,6 / 0,9 |
+| Escritura | 0,2 / 0,2 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max | 30/30,0/30 | 30/30,0/30 |
+| RSS impreso a 32 / 40 s, KiB | 1 154 576 / 1 154 328 | 1 173 936 / 1 173 944 |
+| Variación RSS reportada | −232 KiB | +72 KiB |
+
+**FP16/CUDA**
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 2,5 / 2,8 | 2,7 / 3,2 |
+| Preproceso | 0,5 / 0,7 | 0,6 / 0,7 |
+| Inferencia | 4,8 / 8,4 | 5,3 / 9,1 |
+| Posproceso | 0,4 / 0,5 | 0,4 / 0,6 |
+| Composición | 3,2 / 3,9 | 3,6 / 4,9 |
+| Conversión | 0,4 / 0,7 | 0,5 / 0,8 |
+| Escritura | 0,2 / 0,3 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max | 30/30,0/30 | 30/30,0/30 |
+| RSS impreso a 32 / 40 s, KiB | 1 571 844 / 1 571 864 | 1 568 088 / 1 568 088 |
+| Variación RSS reportada | +84 KiB | +12 KiB |
+
+Las cuatro muestras pasan y mantienen 30 FPS. En FP32 la inferencia baja
+3,0 ms p50 pero sube 0,9 ms p95; en FP16 aumenta 0,5/0,7 ms. **No hay
+ganancia uniforme de latencia.** Se eliminan las transferencias CPU↔GPU de
+los cuatro estados entre frames por construcción, pero las muestras no
+aislan su efecto de la sincronización explícita, los bindings, la salida
+`fgr` no solicitada y la variación de carga. Hay dos descriptores MemoryInfo
+y nuevos outputs por llamada; la copia inicial usa las sesiones Identity
+cacheadas por `ort`. No se afirma cero asignaciones ni reutilización de los
+buffers de salida GPU: se prioriza no sobrescribir estados retenidos ni
+modificarlos ante errores.
+
+El RSS final observado aumenta ≈19,2 MiB en FP32 y baja ≈3,7 MiB en FP16;
+la variación dentro de cada muestra es pequeña. No se atribuyen esas
+diferencias completas al cambio ni se mide VRAM. Las latencias son las
+ventanas móviles finales de 300 muestras, no percentiles de todos los frames.
+Las consultas de RSS impresas son posteriores a las usadas para calcular el
+delta. Son muestras cortas, sin conclusión estadística ni validación visual,
+vista previa nativa o consumidor real.
+
+Dos soaks adicionales de 40 s comprueban el intercambio en vivo entre
+precisiones en ambos sentidos a los 2 s, bajo las mismas condiciones de
+captura y efectos. Pasan con backend CUDA final, mensaje de modelo cambiado
+y 30/30,0/30 FPS. No se mezclan con los pares anteriores porque durante la
+transición conviven las dos precisiones en memoria.
+
+| Cambio | Inferencia final p50/p95 ms | RSS impreso a 32 / 40 s, KiB | Delta reportado |
+| --- | --- | --- | --- |
+| FP32→FP16 | 5,2 / 8,9 | 1 707 248 / 1 707 256 | +20 KiB |
+| FP16→FP32 | 5,4 / 12,7 | 1 705 300 / 1 705 300 | +64 KiB |
+
+Una muestra adicional FP32/CPU de **40 s** pasa con 30/30,0/30 FPS, cambio
+al mismo modelo y las mismas condiciones de captura/efectos. Inferencia
+20,8/25,0 ms p50/p95; RSS impreso 186 944 / 186 956 KiB a 32 / 40 s y
+delta reportado +76 KiB. Verifica la ruta CPU conservada, sin compararla con
+una nueva línea base CPU ni afirmar ganancia. Comando común con
+`MASKI_SOAK_CPU=1`. Se confirmó de nuevo Maski detenido y ambos nodos libres
+al terminar todas las pruebas.
+
+**1.7 completada.** Se actualizan README, arquitectura, plan y validación.
+La prueba de diez minutos en CPU sigue explícitamente aplazada por el usuario:
+el criterio de Fase 1 permanece pendiente y no bloqueó este punto. No se
+ejecuta esa prueba ni se implementa 1.8, el refinador u otras fases. FFmpeg
+continúa opcional. No se realiza push.
 
 ## Fase 2 — Interfaz compacta sin scroll
 
