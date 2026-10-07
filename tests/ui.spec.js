@@ -13,7 +13,7 @@ async function mockTauri(page) {
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: true, active: true, compatible: true, unavailableReason: null };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", cudaAvailable: true, modelAvailable: true, modelPath: "rvm.onnx", activeModelId: "rvm-fp32" };
     let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
-    window.__MASKI_TEST__ = { calls: [], emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
+    window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
       transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
@@ -33,6 +33,10 @@ async function mockTauri(page) {
           case "get_preferences": return store;
           case "set_processing_options": return;
           case "save_profile": {
+            if (window.__MASKI_TEST__.failNextSave) {
+              window.__MASKI_TEST__.failNextSave = false;
+              throw new Error("No se pudo escribir el perfil de prueba.");
+            }
             const saved = { ...args.profile, id: args.profile.id || `profile-${nextId++}` };
             store = { ...store, profiles: [...store.profiles.filter((item) => item.id !== saved.id), saved], lastProfileId: saved.id, activeProfileIds: { [saved.cameraPath]: saved.id } };
             return store;
@@ -111,6 +115,47 @@ test("las pestañas se recorren por teclado y funcionan sin Tauri", async ({ pag
   await expect(page.getByText("Sin modelo cargado", { exact: true })).toBeVisible();
   await assertWindowFits(page);
   expect(errors).toEqual([]);
+});
+
+test("el diálogo de perfil selecciona el nombre, cancela y devuelve el foco", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  const create = page.getByRole("button", { name: "Crear perfil", exact: true });
+  await expect(create).toBeEnabled();
+  // Espera al autoguardado inicial antes de contar escrituras del diálogo.
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
+  const saves = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length);
+  await create.click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo perfil" });
+  const name = dialog.getByRole("textbox", { name: "Nombre del perfil" });
+  await expect(name).toBeFocused();
+  expect(await name.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe("Reunión");
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await expect(create).toBeFocused();
+  await create.click();
+  await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(create).toBeFocused();
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(saves);
+});
+
+test("el diálogo conserva el error de guardado y permite crear con Enter", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
+  await page.getByRole("button", { name: "Crear perfil", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo perfil" });
+  const name = dialog.getByRole("textbox", { name: "Nombre del perfil" });
+  await name.fill("Trabajo");
+  await page.evaluate(() => window.__MASKI_TEST__.failNextSave = true);
+  await name.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText("No se pudo escribir el perfil de prueba.");
+  await expect(name).toHaveValue("Trabajo");
+  await expect(dialog.getByRole("button", { name: "Crear perfil", exact: true })).toBeEnabled();
+  await name.press("Enter");
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Perfil" }).locator("option:checked")).toHaveText("Trabajo");
 });
 
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {

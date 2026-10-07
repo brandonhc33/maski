@@ -75,3 +75,12 @@ veo bien»). No se detallaron comprobaciones individuales de teclado,
 dimensiones, persistencia ni salida con consumidor. TypeScript/ESLint y build
 posteriores a `dad3eb2` siguen pendientes; no se ejecutaron nuevas pruebas
 automáticas durante esta revisión.
+
+## Comprobaciones pendientes del diálogo (continuación, 07-10-2026)
+
+`npm run check` (TypeScript y ESLint) y `npm run build` pasan sobre `dad3eb2`.
+Se añaden dos pruebas del diálogo: selección inicial, Escape, cancelación sin
+crear y restauración de foco; error de guardado, conservación del nombre y
+reintento con Enter. `npm run test:ui` pasa las siete pruebas con el Chromium
+local indicado en el plan. Son pruebas de navegador con IPC simulado; no
+acreditan persistencia real ni comportamiento en WebKitGTK o hardware.

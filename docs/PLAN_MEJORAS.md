@@ -303,6 +303,13 @@ comprobaciones TypeScript/ESLint y build posteriores a `dad3eb2` siguen
 pendientes. No se ejecutan pruebas nuevas en esta sesión ni se avanza al
 punto 1.4; éste será el siguiente trabajo al retomar.
 
+En la continuación se completan los pendientes de `dad3eb2`: TypeScript,
+ESLint y build pasan. Se incorporan dos pruebas de navegador del diálogo
+(selección, cancelación, foco, Enter y error de guardado); las siete pruebas
+Playwright pasan con Chromium local e IPC simulado. Este resultado se añade
+a la conformidad general del usuario, sin atribuir nuevas comprobaciones
+manuales ni persistencia real.
+
 ## Fase 3 — Estabilidad y respuesta
 
 - [ ] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,
