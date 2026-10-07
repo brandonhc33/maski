@@ -8,10 +8,11 @@ fail='[X]'
 check_command() {
   local command="$1"
   local label="$2"
+  local missing="${3:-$fail}"
   if command -v "$command" >/dev/null 2>&1; then
     printf '%s %-22s %s\n' "$ok" "$label" "$(command -v "$command")"
   else
-    printf '%s %-22s no encontrado\n' "$fail" "$label"
+    printf '%s %-22s no encontrado\n' "$missing" "$label"
   fi
 }
 
@@ -24,7 +25,7 @@ check_command npm "npm"
 check_command rustc "Rust"
 check_command cargo "Cargo"
 check_command v4l2-ctl "v4l-utils"
-check_command ffmpeg "FFmpeg"
+check_command ffmpeg "FFmpeg (opcional)" "$warn"
 check_command nvidia-smi "NVIDIA"
 
 cuda_libraries="$(ldconfig -p 2>/dev/null || true)"

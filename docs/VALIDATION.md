@@ -215,3 +215,31 @@ causalidad por una optimización aislada, mejora visual ni el criterio de diez
 minutos en CPU. No se prueba vista previa nativa ni consumidor real; no se
 repite revisión manual ni frontend porque sólo cambian Rust y documentación.
 FFmpeg sigue siendo obligatorio, y 1.7–1.8 quedan pendientes.
+
+## FFmpeg opcional al iniciar (07-10-2026)
+
+El usuario autoriza quitar el requisito global de FFmpeg. `start` inicia sin
+buscar ese ejecutable; si la captura necesita el respaldo y éste falta, se
+muestra un error con la cámara y la instrucción de instalarlo. Se actualizan
+README, arquitectura, dependencias, distribución y el comprobador del sistema.
+
+Pasan `cargo fmt --all --check`, clippy estricto, `cargo test --workspace`
+(**46 aprobadas, cuatro ignoradas**) y `bash -n scripts/check-system.sh`.
+La prueba nueva aísla el PATH del comando hijo, comprueba el error por falta
+de FFmpeg y no abre nodos V4L2 ni modifica el entorno global.
+
+La prueba release de 40 s pasa con un PATH que sólo contiene `udevadm` y
+`v4l2-ctl`, comprobando que no resuelve FFmpeg: LifeCam MJPG 1280×720/30,
+FP32/CPU, Fluidez y salida `/dev/video10`, sin vista previa ni consumidor.
+Publica 30/30,0/30 FPS; inferencia 21,5/26,6 ms p50/p95, RSS final
+185 388 KiB y delta reportado +32 KiB. Cambia al mismo modelo a los 2 s.
+Se comprobó Maski cerrado y nodos libres antes y después, sin compilaciones
+concurrentes. Condiciones y alcance en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#ffmpeg-opcional--decisión-autorizada-07-10-2026).
+
+FFmpeg sigue instalado en el sistema; se excluyó del PATH del proceso de
+prueba. No se afirma mejora de rendimiento ni se prueban YUYV/H264 en
+hardware, vista previa nativa o consumidor real. No hay cambios frontend y
+no se repiten sus comprobaciones ni la revisión manual. El usuario aplaza
+explícitamente la prueba de diez minutos en CPU: el criterio sigue pendiente
+y se continuará con 1.7, CUDA IoBinding. La decisión sobre FFmpeg queda resuelta.

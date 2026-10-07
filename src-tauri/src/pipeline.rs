@@ -24,7 +24,6 @@ use serde::Serialize;
 use std::{
     collections::VecDeque,
     path::Path,
-    process::{Command, Stdio},
     sync::{
         Arc, Mutex, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -660,9 +659,6 @@ struct PreviewFramePayload {
 }
 
 pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
-    if !ffmpeg_available() {
-        return Err("FFmpeg no está instalado o no está en PATH".into());
-    }
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let (startup_tx, startup_rx) = mpsc::sync_channel(1);
@@ -1406,16 +1402,6 @@ mod tests {
             "el RSS creció más de 64 MiB durante la prueba"
         );
     }
-}
-
-fn ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
 }
 
 fn run_pipeline(

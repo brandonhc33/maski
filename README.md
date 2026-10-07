@@ -131,6 +131,10 @@ Un frame permanece intacto mientras inferencia o vista previa conserve su `Arc`;
 el tono usa un buffer persistente y los fondos uniformes se cachean por tamaño
 y color. Sin máscara, el compositor publica únicamente el fondo elegido.
 
+FFmpeg es opcional para iniciar: la captura MJPEG/YUYV y la salida usan V4L2
+directamente. Si la cámara necesita el respaldo, Maski avisa cuando FFmpeg no
+está instalado o no está en `PATH`.
+
 ## Comandos útiles
 
 ```bash

@@ -741,9 +741,17 @@ fn spawn_ffmpeg_capture(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("No se pudo abrir {camera_path} con FFmpeg: {error}"))
+        .stderr(Stdio::null());
+    spawn_capture_fallback(command, camera_path)
+}
+
+fn spawn_capture_fallback(mut command: Command, camera_path: &str) -> Result<Child, String> {
+    command.spawn().map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => format!(
+            "La captura de {camera_path} necesita FFmpeg como respaldo, pero no está instalado o no está en PATH. Instala FFmpeg para usar este respaldo."
+        ),
+        _ => format!("No se pudo abrir {camera_path} con FFmpeg: {error}"),
+    })
 }
 
 /// Formatos de pixel que la cámara anuncia para el modo pedido, del preferido
@@ -783,6 +791,30 @@ fn ffmpeg_input_format(pixel_format: &str) -> String {
 mod tests {
     use super::*;
     use image::RgbImage;
+
+    #[test]
+    fn missing_ffmpeg_is_reported_only_when_spawning_the_fallback() {
+        // PATH pertenece al proceso hijo; no se altera el entorno de las
+        // otras pruebas ni se abre ningún nodo V4L2.
+        let directory = std::env::temp_dir().join(format!(
+            "maski-empty-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let mut command = Command::new("ffmpeg");
+        command.env("PATH", &directory);
+        let result = spawn_capture_fallback(command, "/dev/video-test");
+        std::fs::remove_dir(directory).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.contains("/dev/video-test"));
+        assert!(error.contains("necesita FFmpeg como respaldo"));
+        assert!(error.contains("no está instalado o no está en PATH"));
+        assert!(error.contains("Instala FFmpeg"));
+    }
 
     #[test]
     fn fallback_capture_drops_full_queue_frames_without_overwriting_readers() {

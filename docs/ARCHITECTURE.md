@@ -116,8 +116,10 @@ suelta las salidas para volver a los ceros sin asignaciones. Se conserva
 
 La captura lee V4L2 por mmap con el crate `v4l` y decodifica MJPEG con
 `zune-jpeg` o YUYV con `yuvutils-rs`; FFmpeg queda como respaldo para formatos
-que no soportamos. La salida compuesta se convierte a YUYV BT.601 de rango
-limitado con `yuvutils-rs` y se escribe en `/dev/video10` con `write()`, que en
+que no soportamos o si falla el inicio de la captura directa. Es opcional:
+`start` no comprueba su presencia; sólo el lanzamiento del respaldo devuelve
+un error específico si falta el ejecutable. La salida compuesta se convierte
+a YUYV BT.601 de rango limitado con `yuvutils-rs` y se escribe en `/dev/video10` con `write()`, que en
 v4l2loopback publica cada frame en el acto. Rust mantiene colas acotadas,
 inferencia ONNX y composición paralela.
 

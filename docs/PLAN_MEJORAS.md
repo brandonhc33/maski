@@ -26,8 +26,9 @@ cada fase cierra con un criterio verificable. El estado del producto sigue en
 | `ort` | 2.0.0-rc.12 (actual) | `IoBinding`, hilos y nivel de optimización | — |
 | `pipewire` | 0.10 | Nodo de cámara virtual PipeWire (fase 5) | — |
 
-FFmpeg queda solo como respaldo para formatos poco comunes (H264) y para
-importar videos (fase 7).
+FFmpeg es opcional al iniciar: queda como respaldo si falla la captura directa
+o para formatos poco comunes (H264). La importación de videos que lo use
+corresponde a la fase 7.
 
 ---
 
@@ -520,6 +521,47 @@ Se comprobó de nuevo que los nodos quedaron libres después de las pruebas.
 su implementación ni la del refinador RVM. La medición de diez minutos en CPU
 y la decisión sobre FFmpeg siguen pendientes. FFmpeg continúa obligatorio
 al iniciar.
+
+### FFmpeg opcional — Decisión autorizada (07-10-2026)
+
+Tras cerrar 1.6, el usuario autoriza hacer FFmpeg opcional. `start` deja de
+exigir `ffmpeg -version`: la captura directa MJPEG/YUYV y la salida V4L2
+pueden iniciar sin ese ejecutable. Si se necesita el respaldo por otro
+formato o por un fallo de captura directa, su lanzamiento detecta
+`ErrorKind::NotFound` y devuelve un error con la cámara afectada y la
+instrucción de instalar FFmpeg. Los demás errores conservan su detalle.
+El flujo existente publica este error; no se modifica la interfaz.
+
+Se actualizan README, arquitectura, dependencias y distribución. El `.deb`
+continúa recomendando FFmpeg y los scripts de preparación lo instalan como
+respaldo conveniente; no se convierte en dependencia obligatoria. El
+comprobador del sistema lo etiqueta como opcional y marca su ausencia con
+`[--]` en vez de `[X]`.
+
+Validación: formato Rust, clippy estricto, `cargo test --workspace`
+(**46 aprobadas, cuatro ignoradas**) y `bash -n scripts/check-system.sh`
+pasan. Una prueba nueva lanza el respaldo con un PATH hijo vacío, sin cambiar
+el entorno global ni abrir V4L2, y comprueba el error y la instrucción de
+instalar FFmpeg.
+
+Se ejecuta el binario de pruebas release durante 40 s con un `PATH` aislado
+que sólo contiene `udevadm` y `v4l2-ctl`: se comprueba antes que FFmpeg no se
+puede resolver. Misma LifeCam `/dev/video0`, salida `/dev/video10`, MJPG
+1280×720/30, Fluidez, FP32/CPU, efectos por defecto y sin vista previa ni
+consumidor. Se confirma el cambio al mismo modelo a los 2 s.
+**30/30,0/30 FPS**, RSS final impreso 185 388 KiB y variación reportada
++32 KiB; inferencia p50/p95 21,5/26,6 ms. Son las ventanas móviles finales
+de 300 muestras, no percentiles de todos los frames. Se comprobaron Maski
+cerrado y nodos libres antes y después, sin compilaciones concurrentes.
+Este resultado verifica el inicio directo sin FFmpeg en PATH; no implica
+que se haya desinstalado del sistema, mejora de rendimiento, validación visual,
+YUYV/H264 en hardware, consumidor real ni diez minutos en CPU. No se repiten
+frontend, Chromium ni revisión manual porque no hay cambios de interfaz.
+
+La prueba de diez minutos en CPU se aplaza explícitamente por petición del
+usuario. El criterio sigue pendiente; no bloquea continuar con **1.7, CUDA
+IoBinding**, que queda para la siguiente continuación. La decisión sobre
+FFmpeg queda resuelta.
 
 ## Fase 2 — Interfaz compacta sin scroll
 

@@ -92,12 +92,18 @@ chmod +x Maski_*.AppImage
 Para desinstalarlo basta con eliminar ese archivo. Los datos de Maski se
 mantienen en los directorios XDG hasta que el usuario decida borrarlos.
 
-En ambos casos, la cámara virtual requiere FFmpeg, V4L2 y `v4l2loopback`. Los
-modelos no se incluyen en el paquete: la interfaz muestra el botón de descarga
-solamente cuando faltan y solicita aceptar la licencia correspondiente.
+En ambos casos, la cámara virtual requiere V4L2 y `v4l2loopback`. FFmpeg es
+opcional: la captura MJPEG/YUYV y la salida funcionan directamente en Rust.
+Si la captura directa no puede iniciarse o necesita otro formato, como H264,
+Maski intenta el respaldo y avisa si FFmpeg no está instalado o en `PATH`.
+Los modelos no se incluyen en el paquete: la interfaz muestra el botón de
+descarga solamente cuando faltan y solicita aceptar la licencia correspondiente.
 
 El `.deb` declara `ffmpeg`, `v4l-utils` y `v4l2loopback-dkms` como paquetes
 recomendados, por lo que los gestores APT suelen instalarlos junto con Maski.
+FFmpeg permanece recomendado para disponer del respaldo; su ausencia no
+impide iniciar una captura directa. Los scripts de preparación también lo
+instalan por conveniencia.
 El AppImage no puede instalar un módulo del kernel: en ese caso el usuario debe
 preparar `v4l2loopback` con el gestor de paquetes de su distribución.
 

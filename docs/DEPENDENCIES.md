@@ -12,7 +12,8 @@
 - `fast_image_resize` 6.1 para escalado SIMD de desenfoque, fondos, vista previa
   y preproceso de inferencia.
 - `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
-- FFmpeg como respaldo de captura para formatos distintos de MJPEG/YUYV.
+- FFmpeg opcional como respaldo si falla la captura directa o para formatos
+  distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.
 
 ## Dependencias del sistema en Linux
@@ -21,6 +22,6 @@
 - Toolchain de compilación C/C++.
 - `v4l2loopback` y headers del kernel.
 - `v4l-utils`.
-- FFmpeg como respaldo de captura.
+- FFmpeg (opcional) como respaldo de captura; no es requisito de inicio.
 - `jq` para administrar el registro de modelos.
 - Driver NVIDIA, CUDA Toolkit, cuBLAS y cuDNN sólo para aceleración GPU.
