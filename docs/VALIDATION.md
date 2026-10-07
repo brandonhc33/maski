@@ -69,6 +69,9 @@ pendientes.
 
 El usuario también detectó el aspecto incorrecto del diálogo de nuevo perfil
 en WebKitGTK. Se sustituye `window.prompt` por un diálogo modal con el tema de
-Maski, navegación por teclado y errores de guardado visibles. La compilación
-y la validación visual nativa de este cambio siguen pendientes; no se ejecutan
-nuevas pruebas automáticas durante esta revisión.
+Maski, navegación por teclado y errores de guardado visibles. El usuario da
+conformidad general a la revisión manual tras la corrección («las pruebas las
+veo bien»). No se detallaron comprobaciones individuales de teclado,
+dimensiones, persistencia ni salida con consumidor. TypeScript/ESLint y build
+posteriores a `dad3eb2` siguen pendientes; no se ejecutaron nuevas pruebas
+automáticas durante esta revisión.

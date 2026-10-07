@@ -294,10 +294,14 @@ guardado. El diálogo permanece abierto ante errores, muestra la causa y
 bloquea sus controles durante el guardado. Abrir o cancelar no crea un perfil;
 se mantiene el guardado de la configuración actual para la cámara seleccionada.
 
-La captura aportada acredita el problema anterior. La compilación, las
-comprobaciones automáticas y la revisión visual nativa de esta corrección
-están pendientes. No se ejecutan pruebas durante la revisión manual del
-usuario ni se avanza al punto 1.4.
+La captura aportada acredita el problema anterior. Tras la corrección, el
+usuario da conformidad general a la revisión manual («las pruebas las veo
+bien») y solicita un prompt para continuar las mejoras. Se registra esa
+conformidad, sin atribuir comprobaciones individuales de teclado, las tres
+dimensiones, persistencia o consumidor que no se detallaron. Las
+comprobaciones TypeScript/ESLint y build posteriores a `dad3eb2` siguen
+pendientes. No se ejecutan pruebas nuevas en esta sesión ni se avanza al
+punto 1.4; éste será el siguiente trabajo al retomar.
 
 ## Fase 3 — Estabilidad y respuesta
 
