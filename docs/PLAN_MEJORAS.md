@@ -121,14 +121,15 @@ captura, así que se empieza por ahí.
    fondos de color/transparente cacheados por tamaño y color. La salida ya
    reutilizaba sus buffers. No elimina las asignaciones internas de zune-jpeg,
    ni las de escalado/desenfoque (1.5) o inferencia (1.6–1.7).
-5. [ ] **`fast_image_resize`:** desenfoque, fondos, vista previa JPEG y
-   preproceso de inferencia (hoy vecino más cercano, con aliasing).
+5. [ ] **`fast_image_resize`:** desenfoque, fondos y vista previa JPEG migrados.
+   Falta el preproceso de inferencia (hoy vecino más cercano, con aliasing),
+   pendiente de autorización para cambiar a bilineal filtrado.
 6. [ ] **ONNX Runtime:** fijar `intra_threads` (hoy compite con rayon por todos
    los núcleos) y `GraphOptimizationLevel::Level3`; evitar clonar los estados
    recurrentes cada frame.
 7. [ ] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames.
 8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
-   al 256×144 actual con 1,0 (`pipeline.rs:328`). Adoptar sólo si mejora bordes
+   al 256×144 actual con 1,0 (`preprocess` y `RvmSegmenter::infer`). Adoptar sólo si mejora bordes
    sin perder FPS.
 
 Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
@@ -201,6 +202,85 @@ para el diálogo pendiente, sin repetirlas después de los cambios sólo Rust.
 El criterio de diez minutos en CPU continúa pendiente. FFmpeg sigue siendo
 obligatorio al iniciar, sin cambiar la decisión pendiente del usuario.
 El siguiente punto es **1.5, escalado SIMD**.
+
+### Avance de 1.5 — Escalado SIMD (07-10-2026)
+
+Se integra `fast_image_resize` 6.1, también optimizado en desarrollo. El
+desenfoque y la vista previa conservan Triangle mediante convolución bilineal,
+con fuentes prestadas, scratch persistente y buffers de destino reutilizados.
+Se conservan reducción e intensidad del desenfoque, actualización cada tres
+frames y ampliación bilineal integrada en la composición. La vista previa
+mantiene canal de capacidad uno, envío cada dos frames, máximo de 640 px,
+JPEG de calidad 72 y dimensiones originales en el evento.
+
+Los fondos de imagen mantienen Lanczos3 y el estiramiento actual; *cover*
+continúa en Fase 4. La comparación automatizada detectó diferencias de hasta
+29 niveles al ampliar un patrón de alto contraste con la ruta U8: ésta
+recorta valores intermedios. Se corrige con escalado SIMD F32 y conversión a
+U8 sólo al final, conservando los lóbulos negativos entre pasadas como
+`image::resize`. Ese scratch se libera tras actualizar la caché. Los canales
+se filtran por separado, sin premultiplicar alfa, como antes. La caché usa
+`Weak` para identificar la fuente sin retener sus píxeles ni confundir una
+dirección reutilizada por el asignador.
+
+Las cinco pruebas nuevas comparan reducción, ampliación y tamaño idéntico
+contra los filtros anteriores, incluido alfa no uniforme (tolerancia de dos
+niveles por canal); rechazan buffers inválidos; verifican reutilización y
+cadencia del desenfoque, actualización de la caché de imagen y geometría
+estirada; y decodifican JPEG para comprobar dimensiones, color y actualización
+del contenido reutilizado. Las pruebas existentes de privacidad y pools
+siguen aplicando. No se afirma cero asignaciones: el escalador puede preparar
+coeficientes, JPEG/base64 tienen asignaciones y ONNX sigue pendiente.
+
+El preproceso continúa a 256×144 con vecino más cercano. Se consultó al
+usuario antes de cambiarlo a convolución bilineal para reducir aliasing:
+puede cambiar los bordes de segmentación. Hasta resolver esa decisión, el
+punto **1.5 permanece abierto** y no se avanza a 1.6–1.8. FFmpeg mantiene
+su requisito de inicio.
+
+Validación: TypeScript/ESLint, build, formato Rust, clippy estricto y
+`cargo test --workspace` pasan (**42 aprobadas**, tres de hardware ignoradas).
+No se repite Chromium al no haber cambios de interfaz.
+
+Comparación corta release: antes `259e019`, después este avance de 1.5.
+Misma LifeCam `/dev/video0`, salida `/dev/video10`, RVM MobileNetV3 FP32/CUDA,
+MJPG 1280×720/30, Fluidez, desenfoque 48, brillo/contraste 100, sensibilidad
+65, bordes 42, temporal 65, sin espejos, vista previa ni consumidor. Ambas
+ejecuciones duran 40 s y cambian de modelo a los 2 s. Se identificaron los
+dispositivos y se comprobaron Maski cerrado y nodos libres antes de ejecutarlas.
+Se descartó una ejecución posterior que coincidió con una compilación Rust;
+la muestra de la tabla se repitió sin compilaciones concurrentes. Comando:
+
+```bash
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+```
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 2,5 / 2,9 | 2,4 / 2,7 |
+| Preproceso (sin cambio) | 0,2 / 0,3 | 0,2 / 0,2 |
+| Inferencia | 5,3 / 11,6 | 9,8 / 14,0 |
+| Posproceso | 0,4 / 0,8 | 0,4 / 0,5 |
+| Composición | 3,7 / 7,1 | 3,0 / 3,6 |
+| Conversión | 0,5 / 0,7 | 0,5 / 0,7 |
+| Escritura | 0,2 / 0,2 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max (muestras a 32 y 40 s) | 30 / 30,0 / 30 | 30 / 30,0 / 30 |
+| RSS final impreso | 1 187 612 KiB | 1 177 972 KiB |
+| Variación RSS reportada por la prueba | +64 KiB | +64 KiB |
+
+Las latencias resumen las ventanas móviles finales de 300 muestras por
+etapa, no todos los frames de los 40 s. El RSS impreso se consulta después de
+la muestra usada para calcular la variación. Ambas pruebas pasan y mantienen
+la cadencia; se observa menor latencia de composición y ≈9,4 MiB menos de RSS
+final. Una comparación corta no establece significación estadística ni
+atribuye a escalado la variación de inferencia o de RSS. Sólo ejercita el
+desenfoque en hardware: los fondos importados y JPEG se cubren con pruebas
+automatizadas, sin medir su rendimiento ni probar vista previa nativa o
+consumidor. El criterio de diez minutos en CPU continúa pendiente.
 
 ## Fase 2 — Interfaz compacta sin scroll
 
@@ -399,10 +479,10 @@ manuales ni persistencia real.
 ## Fase 4 — Biblioteca de fondos
 
 - [ ] Cachear la imagen decodificada por `background_id` en `AppState`. Hoy cada
-  ajuste de slider la relee del disco (`commands.rs:498-514`) y fuerza un
-  Lanczos3 a resolución completa en el hilo de tiempo real (`pipeline.rs:1797`).
+  ajuste de slider la relee del disco (`set_processing_options`) y fuerza un
+  Lanczos3 SIMD a resolución completa en el hilo de tiempo real (`Compositor::background`).
 - [ ] Recorte proporcional tipo *cover*: hoy las imágenes se estiran al tamaño
-  de salida (`pipeline.rs:1800`).
+  de salida (`Compositor::background`).
 - [ ] Miniaturas generadas al importar y servidas por protocolo de assets; hoy
   cada imagen completa (hasta 12 MB) viaja en base64.
 - [ ] Importación binaria por IPC (`tauri::ipc::Request`); hoy se envía como

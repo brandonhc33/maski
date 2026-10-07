@@ -116,7 +116,25 @@ recalcula la LUT sólo al cambiar brillo o contraste. La caché de fondos
 uniformes guarda un único color RGBA al tamaño fijo del compositor, incluido
 el negro del modo transparente. Al perder la máscara, sobrescribe el destino
 completo con el fondo. El decodificador JPEG y el escalado aún usan memoria
-temporal propia.
+temporal propia del algoritmo.
+
+El desenfoque y la vista previa usan `fast_image_resize` con convolución
+bilineal (el filtro Triangle anterior), fuentes RGBA prestadas y escaladores
+persistentes con scratch reutilizable. El fondo reducido del desenfoque se
+actualiza cada tres frames; sólo se modifica su `Arc` exclusivo una vez
+terminada la composición anterior. La ampliación bilineal de ese fondo sigue
+integrada en el compositor. La vista previa conserva buffers de RGBA reducido,
+RGB y JPEG, el límite de 640 px, calidad 72 y las dimensiones originales en
+el evento; base64 y el codificador JPEG todavía pueden asignar.
+
+Los fondos de imagen conservan Lanczos3 y el estiramiento al tamaño de salida.
+Su escalado SIMD usa F32 para evitar recortar los lóbulos negativos entre
+pasadas, como hacía `image::resize`; el scratch flotante se libera después de
+actualizar la caché. Los canales se filtran por separado, sin premultiplicar
+alfa. La caché identifica la fuente mediante `Weak`, sin retener sus píxeles ni
+confundir una dirección reutilizada por el asignador. El preproceso de
+inferencia continúa con vecino más cercano a 256×144, pendiente de decisión
+sobre bilineal.
 
 La salida virtual permanece abierta mientras el servicio está activo. Maski
 inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un

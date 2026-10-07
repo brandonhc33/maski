@@ -104,3 +104,37 @@ Se comprobó que Maski estaba cerrado y `/dev/video0` y `/dev/video10` libres
 antes de cada ejecución. No se ejecuta una revisión manual nueva ni una
 prueba con vista previa nativa o consumidor real. El criterio de diez minutos
 en CPU permanece pendiente.
+
+## Escalado SIMD, avance de Fase 1.5 (07-10-2026)
+
+Pasan `npm run check`, `npm run build`, `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: **42 pruebas aprobadas**, tres de hardware
+ignoradas en la suite normal. No se repite Chromium porque no hay cambios de
+interfaz.
+
+Las cinco pruebas nuevas comparan Triangle/bilineal y Lanczos3 con la
+implementación anterior al reducir y ampliar un patrón con alfa variable
+(tolerancia de dos niveles por canal), rechazan buffers inválidos y verifican
+reutilización/cadencia del desenfoque, identidad y geometría de la caché de
+fondos y decodificación del JPEG de vista previa con dimensiones y contenido
+actualizado. La diferencia inicial en Lanczos3 U8 se corrigió usando F32 antes
+de completar la validación. El evento Tauri, WebKitGTK y el aspecto nativo de
+la vista previa no se validan mediante estas pruebas.
+
+Comparación release de 40 s antes (`259e019`) y después, con la misma
+LifeCam, CUDA, 1280×720/30, Fluidez y desenfoque 48: ambas pasan con
+30/30,0/30 FPS. Composición 3,7/7,1 → 3,0/3,6 ms p50/p95; RSS final
+impreso 1 187 612 → 1 177 972 KiB, variación reportada +64 KiB en cada
+ejecución. Se repitió la muestra posterior sin compilaciones concurrentes y
+se comprobó Maski cerrado y nodos libres antes de cada ejecución. Las tablas,
+condiciones y límites están en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#avance-de-15--escalado-simd-07-10-2026).
+No se mide el rendimiento de fondos importados/JPEG ni se prueba vista previa
+nativa o salida con consumidor. Es una comparación corta, sin conclusión
+estadística ni atribución de cambios de inferencia al escalado.
+
+El preproceso sigue usando vecino más cercano: se espera la decisión del
+usuario sobre bilineal filtrado antes de cambiar los bordes de segmentación.
+La Fase 1.5 permanece abierta; tampoco se completó el criterio de diez
+minutos en CPU ni se cambió el requisito de FFmpeg.

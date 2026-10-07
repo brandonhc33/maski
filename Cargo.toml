@@ -36,5 +36,8 @@ opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+
 [profile.test.package.maski-app]
 opt-level = 2

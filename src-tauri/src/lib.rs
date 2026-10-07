@@ -5,6 +5,7 @@ mod models;
 mod output;
 mod pipeline;
 mod preferences;
+mod resize;
 mod state;
 mod tray;
 mod types;

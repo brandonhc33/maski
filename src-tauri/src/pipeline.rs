@@ -3,11 +3,13 @@ use crate::{
     frame_pool::FramePool,
     models::ModelDescriptor,
     output::VirtualCameraOutput,
+    resize::RgbaResizer,
     types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use fast_image_resize::FilterType;
 use half::f16;
-use image::{DynamicImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use image::{RgbaImage, codecs::jpeg::JpegEncoder};
 use maski_core::Mask;
 use ort::{
     ep,
@@ -21,7 +23,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
@@ -681,6 +683,96 @@ mod tests {
     use crate::models;
 
     #[test]
+    fn preview_preserves_dimensions_and_updates_reused_buffers() {
+        let mut encoder = PreviewEncoder::default();
+        for (width, height) in [(1280, 720), (320, 241), (801, 603)] {
+            for color in [[200, 30, 70, 255], [20, 180, 40, 0]] {
+                let source = color.repeat(width as usize * height as usize);
+                let payload = encoder.encode(&source, width, height).unwrap();
+                assert_eq!((payload.width, payload.height), (width, height));
+                let jpeg = BASE64
+                    .decode(
+                        payload
+                            .data_url
+                            .strip_prefix("data:image/jpeg;base64,")
+                            .unwrap(),
+                    )
+                    .unwrap();
+                let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+                let target_width = width.min(640);
+                assert_eq!(
+                    decoded.dimensions(),
+                    (
+                        target_width,
+                        (height as u64 * target_width as u64 / width as u64).max(1) as u32
+                    )
+                );
+                for pixel in decoded.pixels() {
+                    for (actual, expected) in pixel.0.iter().zip(&color[..3]) {
+                        assert!(actual.abs_diff(*expected) <= 3);
+                    }
+                }
+            }
+        }
+        assert!(encoder.encode(&[0; 3], 1, 1).is_err());
+        assert!(encoder.encode(&[], 0, 1).is_err());
+    }
+
+    #[test]
+    fn blur_reuses_pixels_and_refreshes_at_existing_cadence() {
+        let mut compositor = Compositor::new(128, 72);
+        let mut settings = NativeEffectSettings::default();
+        let red = [200, 0, 0, 255].repeat(128 * 72);
+        let blue = [0, 0, 200, 255].repeat(128 * 72);
+        let background = compositor.background(&red, &settings);
+        let pointer = background.pixels.as_ptr();
+        assert_eq!(&background.pixels[..4], &[200, 0, 0, 255]);
+        drop(background);
+        let background = compositor.background(&blue, &settings);
+        assert_eq!(&background.pixels[..4], &[200, 0, 0, 255]);
+        drop(background);
+        let background = compositor.background(&blue, &settings);
+        assert_eq!(background.pixels.as_ptr(), pointer);
+        assert_eq!(&background.pixels[..4], &[0, 0, 200, 255]);
+        drop(background);
+        settings.blur_strength = 10;
+        let background = compositor.background(&red, &settings);
+        assert_eq!((background.width, background.height), (51, 29));
+        assert_eq!(&background.pixels[..4], &[200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn background_image_cache_tracks_source_and_keeps_stretched_geometry() {
+        let mut compositor = Compositor::new(4, 2);
+        let first = Arc::new(RgbaImage::from_fn(1, 2, |_, y| {
+            image::Rgba([0, (y * 200) as u8, 0, 0])
+        }));
+        let mut settings = NativeEffectSettings {
+            background: BackgroundSource::Image(Arc::clone(&first)),
+            ..NativeEffectSettings::default()
+        };
+        let background = compositor.background(&[0; 32], &settings);
+        assert_eq!(
+            background.pixels.as_slice(),
+            [0, 0, 0, 0]
+                .repeat(4)
+                .into_iter()
+                .chain([0, 200, 0, 0].repeat(4))
+                .collect::<Vec<_>>()
+        );
+        let again = compositor.background(&[0; 32], &settings);
+        assert!(Arc::ptr_eq(&background.pixels, &again.pixels));
+        settings.background = BackgroundSource::Image(Arc::new(RgbaImage::from_pixel(
+            1,
+            2,
+            image::Rgba([90, 20, 10, 255]),
+        )));
+        let changed = compositor.background(&[0; 32], &settings);
+        assert_eq!(changed.pixels.as_slice(), [90, 20, 10, 255].repeat(8));
+        assert_eq!(background.pixels.as_slice(), again.pixels.as_slice());
+    }
+
+    #[test]
     fn loads_available_rvm_and_segments_a_frame() {
         let model_id = "rvm-mobilenetv3-fp32";
         let Ok(path) = models::model_path(model_id) else {
@@ -1216,12 +1308,13 @@ fn run_pipeline(
     let preview_height = config.height;
     let preview_thread = preview_app.map(|app| {
         thread::spawn(move || {
+            let mut encoder = PreviewEncoder::default();
             while !preview_stop.load(Ordering::Acquire) {
                 let Ok(frame) = preview_rx.recv_timeout(Duration::from_millis(100)) else {
                     continue;
                 };
                 if preview_enabled.load(Ordering::Acquire)
-                    && let Ok(payload) = encode_preview_frame(&frame, preview_width, preview_height)
+                    && let Ok(payload) = encoder.encode(&frame, preview_width, preview_height)
                 {
                     let _ = app.emit("native-preview-frame", payload);
                 }
@@ -1578,42 +1671,62 @@ fn emit_engine_status(app: Option<&AppHandle>, status: Option<EngineStatus>) {
     }
 }
 
-fn encode_preview_frame(
-    rgba: &[u8],
-    source_width: u32,
-    source_height: u32,
-) -> Result<PreviewFramePayload, String> {
-    let source = RgbaImage::from_raw(source_width, source_height, rgba.to_vec())
-        .ok_or_else(|| "El frame RGBA de vista previa tiene un tamaño inválido".to_string())?;
-    let target_width = source_width.min(640);
-    let target_height =
-        ((source_height as u64 * target_width as u64) / source_width as u64).max(1) as u32;
-    let resized = if target_width == source_width {
-        source
-    } else {
-        image::imageops::resize(&source, target_width, target_height, FilterType::Triangle)
-    };
-    let rgb = DynamicImage::ImageRgba8(resized).to_rgb8();
-    let mut encoded = Vec::new();
-    JpegEncoder::new_with_quality(&mut encoded, 72)
-        .encode(
-            rgb.as_raw(),
-            target_width,
-            target_height,
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|error| format!("No se pudo codificar la vista previa: {error}"))?;
-    Ok(PreviewFramePayload {
-        data_url: format!("data:image/jpeg;base64,{}", BASE64.encode(encoded)),
-        width: source_width,
-        height: source_height,
-    })
+#[derive(Default)]
+struct PreviewEncoder {
+    resizer: RgbaResizer,
+    rgba: Vec<u8>,
+    rgb: Vec<u8>,
+    encoded: Vec<u8>,
+}
+
+impl PreviewEncoder {
+    fn encode(
+        &mut self,
+        rgba: &[u8],
+        source_width: u32,
+        source_height: u32,
+    ) -> Result<PreviewFramePayload, String> {
+        if source_width == 0 || source_height == 0 {
+            return Err("La vista previa requiere dimensiones distintas de cero".into());
+        }
+        let target_width = source_width.min(640);
+        let target_height =
+            ((source_height as u64 * target_width as u64) / source_width as u64).max(1) as u32;
+        let pixel_count = target_width as usize * target_height as usize;
+        self.rgba.resize(pixel_count * 4, 0);
+        self.resizer.resize_into(
+            rgba,
+            (source_width, source_height),
+            &mut self.rgba,
+            (target_width, target_height),
+            FilterType::Bilinear,
+        )?;
+        self.rgb.resize(pixel_count * 3, 0);
+        for (source, target) in self.rgba.chunks_exact(4).zip(self.rgb.chunks_exact_mut(3)) {
+            target.copy_from_slice(&source[..3]);
+        }
+        self.encoded.clear();
+        JpegEncoder::new_with_quality(&mut self.encoded, 72)
+            .encode(
+                &self.rgb,
+                target_width,
+                target_height,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|error| format!("No se pudo codificar la vista previa: {error}"))?;
+        Ok(PreviewFramePayload {
+            data_url: format!("data:image/jpeg;base64,{}", BASE64.encode(&self.encoded)),
+            width: source_width,
+            height: source_height,
+        })
+    }
 }
 
 struct Compositor {
     width: u32,
     height: u32,
-    cached_image_key: usize,
+    resizer: RgbaResizer,
+    cached_image_source: Weak<RgbaImage>,
     cached_image: Option<Arc<Vec<u8>>>,
     cached_blur: Option<BackgroundFrame>,
     cached_flat: Option<([u8; 4], BackgroundFrame)>,
@@ -1641,7 +1754,8 @@ impl Compositor {
         Self {
             width,
             height,
-            cached_image_key: 0,
+            resizer: RgbaResizer::default(),
+            cached_image_source: Weak::new(),
             cached_image: None,
             cached_blur: None,
             cached_flat: None,
@@ -1791,38 +1905,58 @@ impl Compositor {
                 let reduction = 1.0 + settings.blur_strength as f32 / 100.0 * 15.0;
                 let small_width = ((self.width as f32 / reduction).round() as u32).max(48);
                 let small_height = ((self.height as f32 / reduction).round() as u32).max(27);
-                let source = RgbaImage::from_raw(self.width, self.height, frame.to_vec())
-                    .unwrap_or_else(|| RgbaImage::new(self.width, self.height));
-                let small = image::imageops::resize(
-                    &source,
-                    small_width,
-                    small_height,
-                    FilterType::Triangle,
-                );
-                let blurred = BackgroundFrame {
-                    pixels: Arc::new(small.into_raw()),
-                    width: small_width as usize,
-                    height: small_height as usize,
-                };
-                self.background_x = interpolation_map(self.width as usize, blurred.width);
-                self.background_y = interpolation_map(self.height as usize, blurred.height);
-                self.cached_blur = Some(blurred.clone());
+                let blurred = self.cached_blur.get_or_insert_with(|| BackgroundFrame {
+                    pixels: Arc::new(Vec::new()),
+                    width: 0,
+                    height: 0,
+                });
+                // Este fondo sólo vive en el compositor. La copia prestada por
+                // la composición anterior ya terminó antes de actualizarlo.
+                let pixels = Arc::get_mut(&mut blurred.pixels)
+                    .expect("el fondo desenfocado no tiene lectores entre composiciones");
+                pixels.resize(small_width as usize * small_height as usize * 4, 0);
+                self.resizer
+                    .resize_into(
+                        frame,
+                        (self.width, self.height),
+                        pixels,
+                        (small_width, small_height),
+                        FilterType::Bilinear,
+                    )
+                    .expect("las dimensiones del compositor y su frame son válidas");
+                if (blurred.width, blurred.height) != (small_width as usize, small_height as usize)
+                {
+                    blurred.width = small_width as usize;
+                    blurred.height = small_height as usize;
+                    self.background_x = interpolation_map(self.width as usize, blurred.width);
+                    self.background_y = interpolation_map(self.height as usize, blurred.height);
+                }
+                let blurred = blurred.clone();
                 self.cached_blur_strength = settings.blur_strength;
                 blurred
             }
             BackgroundSource::Image(image) => {
-                let key = Arc::as_ptr(image) as usize;
-                if self.cached_image_key != key {
-                    self.cached_image = Some(Arc::new(
-                        image::imageops::resize(
-                            image.as_ref(),
-                            self.width,
-                            self.height,
+                if !self
+                    .cached_image_source
+                    .upgrade()
+                    .is_some_and(|source| Arc::ptr_eq(&source, image))
+                {
+                    let mut pixels = vec![0; self.width as usize * self.height as usize * 4];
+                    // El scratch F32 sólo se necesita al cambiar de imagen;
+                    // liberarlo evita retener una copia flotante de un fondo grande.
+                    RgbaResizer::default()
+                        .resize_into(
+                            image.as_raw(),
+                            (image.width(), image.height()),
+                            &mut pixels,
+                            (self.width, self.height),
                             FilterType::Lanczos3,
                         )
-                        .into_raw(),
-                    ));
-                    self.cached_image_key = key;
+                        .expect("el fondo importado y el compositor tienen dimensiones válidas");
+                    self.cached_image = Some(Arc::new(pixels));
+                    // Weak impide confundir direcciones reutilizadas sin
+                    // mantener los píxeles originales al cambiar de modo.
+                    self.cached_image_source = Arc::downgrade(image);
                 }
                 BackgroundFrame {
                     pixels: self
