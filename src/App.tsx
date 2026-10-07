@@ -38,6 +38,7 @@ import type {
   BackgroundAsset,
   CameraProfile,
   EngineStatus,
+  StageLatencies,
   ModelDescriptor,
   SystemStatus,
   VideoDevice,
@@ -63,8 +64,7 @@ const initialEngine: EngineStatus = {
   cameraConnected: false,
   consumerConnected: false,
   fps: 0,
-  inferenceLatencyP50Ms: null,
-  inferenceLatencyP95Ms: null,
+  latency: { capture: null, preprocess: null, inference: null, postprocess: null, compose: null, write: null },
   backend: "NoopSegmenter",
   message: "Motor detenido",
 };
@@ -101,6 +101,21 @@ function cameraErrorMessage(error: unknown) {
 }
 
 type NativePreviewFrame = { dataUrl: string; width: number; height: number };
+
+const latencyStages: { key: keyof StageLatencies; label: string }[] = [
+  { key: "capture", label: "captura" },
+  { key: "preprocess", label: "preproceso" },
+  { key: "inference", label: "inferencia" },
+  { key: "postprocess", label: "posproceso" },
+  { key: "compose", label: "composición" },
+  { key: "write", label: "escritura" },
+];
+
+function formatLatency(latency: StageLatencies, percentile: "p50Ms" | "p95Ms") {
+  return latencyStages
+    .map(({ key, label }) => `${label} ${latency[key]?.[percentile].toFixed(1) ?? "—"}`)
+    .join(" · ");
+}
 
 function App() {
   const [system, setSystem] = useState<SystemStatus>(initialSystem);
@@ -770,9 +785,8 @@ function App() {
                   {segmentationState === "ready" && " · IA nativa → cámara virtual"}
                 </span>
                 {previewActive && (
-                  <span>
-                    {engine.fps || 0} FPS · inferencia p50 {engine.inferenceLatencyP50Ms?.toFixed(1) ?? "—"} ms
-                    {" · "}p95 {engine.inferenceLatencyP95Ms?.toFixed(1) ?? "—"} ms
+                  <span title={`p95 (ms): ${formatLatency(engine.latency, "p95Ms")}`}>
+                    {engine.fps || 0} FPS · p50 (ms): {formatLatency(engine.latency, "p50Ms")}
                   </span>
                 )}
                 {previewActive && <span className="background-service-note">Puedes cerrar esta ventana; Maski seguirá activo desde el tray.</span>}

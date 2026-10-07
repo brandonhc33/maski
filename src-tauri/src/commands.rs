@@ -3,7 +3,7 @@ use crate::{
     pipeline::{self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig},
     preferences::{self, CameraProfile, PreferencesStore},
     state::AppState,
-    types::{BackgroundAsset, EngineState, EngineStatus, SystemStatus},
+    types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
@@ -272,8 +272,7 @@ pub(crate) fn start_engine_impl(
         engine.camera_connected = false;
         engine.consumer_connected = false;
         engine.fps = 0;
-        engine.inference_latency_p50_ms = None;
-        engine.inference_latency_p95_ms = None;
+        engine.latency = StageLatencies::default();
         engine.message = format!("Cargando {}…", descriptor.name);
         engine.clone()
     };
@@ -374,8 +373,7 @@ pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<Engi
     engine.camera_connected = false;
     engine.consumer_connected = false;
     engine.fps = 0;
-    engine.inference_latency_p50_ms = None;
-    engine.inference_latency_p95_ms = None;
+    engine.latency = StageLatencies::default();
     engine.backend = "NoopSegmenter".to_string();
     engine.message = "Motor detenido".to_string();
     let status = engine.clone();

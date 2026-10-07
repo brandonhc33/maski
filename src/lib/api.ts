@@ -20,8 +20,7 @@ const mockEngine: EngineStatus = {
   cameraConnected: false,
   consumerConnected: false,
   fps: 0,
-  inferenceLatencyP50Ms: null,
-  inferenceLatencyP95Ms: null,
+  latency: { capture: null, preprocess: null, inference: null, postprocess: null, compose: null, write: null },
   backend: "NoopSegmenter",
   message: "Abre la aplicación con Tauri para acceder al hardware.",
 };

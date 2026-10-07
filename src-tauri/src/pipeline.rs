@@ -1,6 +1,6 @@
 use crate::{
     models::ModelDescriptor,
-    types::{EngineState, EngineStatus},
+    types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use half::f16;
@@ -64,6 +64,11 @@ impl LatencyWindow {
         self.samples_us.clear();
     }
 
+    fn summary(&self) -> Option<LatencySummary> {
+        self.percentiles_ms()
+            .map(|(p50_ms, p95_ms)| LatencySummary { p50_ms, p95_ms })
+    }
+
     fn percentiles_ms(&self) -> Option<(f64, f64)> {
         if self.samples_us.is_empty() {
             return None;
@@ -73,6 +78,66 @@ impl LatencyWindow {
         let p50 = nearest_rank(&sorted, 50) as f64 / 1_000.0;
         let p95 = nearest_rank(&sorted, 95) as f64 / 1_000.0;
         Some((round_tenth(p50), round_tenth(p95)))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Capture,
+    Preprocess,
+    Inference,
+    Postprocess,
+    Compose,
+    Write,
+}
+
+const MODEL_STAGES: [Stage; 3] = [Stage::Preprocess, Stage::Inference, Stage::Postprocess];
+
+/// Ventanas móviles compartidas por los hilos de captura, inferencia y salida.
+/// Cada hilo registra su propia etapa; el bucle principal las publica.
+struct StageMetrics {
+    windows: [LatencyWindow; 6],
+}
+
+impl StageMetrics {
+    fn new() -> Self {
+        Self {
+            windows: std::array::from_fn(|_| LatencyWindow::new(LATENCY_WINDOW_SAMPLES)),
+        }
+    }
+
+    fn record(&mut self, stage: Stage, elapsed: Duration) {
+        self.windows[stage as usize].record(elapsed);
+    }
+
+    fn clear(&mut self, stages: &[Stage]) {
+        for stage in stages {
+            self.windows[*stage as usize].clear();
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.windows.iter_mut().for_each(LatencyWindow::clear);
+    }
+
+    fn summary(&self) -> StageLatencies {
+        let stage = |stage: Stage| self.windows[stage as usize].summary();
+        StageLatencies {
+            capture: stage(Stage::Capture),
+            preprocess: stage(Stage::Preprocess),
+            inference: stage(Stage::Inference),
+            postprocess: stage(Stage::Postprocess),
+            compose: stage(Stage::Compose),
+            write: stage(Stage::Write),
+        }
+    }
+}
+
+type SharedStageMetrics = Arc<Mutex<StageMetrics>>;
+
+fn record_stage(metrics: &SharedStageMetrics, stage: Stage, elapsed: Duration) {
+    if let Ok(mut metrics) = metrics.lock() {
+        metrics.record(stage, elapsed);
     }
 }
 
@@ -239,28 +304,9 @@ impl RvmSegmenter {
         };
     }
 
-    fn process(
-        &mut self,
-        rgba: &[u8],
-        width: usize,
-        height: usize,
-        sensitivity: u8,
-        softness: u8,
-    ) -> Result<Mask, String> {
-        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
-        let mut source_f32 = vec![0.0_f32; pixel_count * 3];
-        for y in 0..INFERENCE_HEIGHT {
-            let source_y = y * height / INFERENCE_HEIGHT;
-            for x in 0..INFERENCE_WIDTH {
-                let source_x = x * width / INFERENCE_WIDTH;
-                let source_index = (source_y * width + source_x) * 4;
-                let target = y * INFERENCE_WIDTH + x;
-                source_f32[target] = rgba[source_index] as f32 / 255.0;
-                source_f32[pixel_count + target] = rgba[source_index + 1] as f32 / 255.0;
-                source_f32[pixel_count * 2 + target] = rgba[source_index + 2] as f32 / 255.0;
-            }
-        }
-
+    /// Ejecuta RVM sobre un tensor planar ya preparado por `preprocess` y
+    /// devuelve el alfa crudo del modelo.
+    fn infer(&mut self, source_f32: Vec<f32>) -> Result<Vec<f32>, String> {
         let (alpha, next_recurrent) = match &self.recurrent {
             RecurrentState::F32(recurrent) => {
                 let mut inputs: Vec<(String, DynValue)> = Vec::with_capacity(6);
@@ -343,8 +389,27 @@ impl RvmSegmenter {
             }
         };
         self.recurrent = next_recurrent;
-        Ok(process_alpha(alpha, sensitivity, softness))
+        Ok(alpha)
     }
+}
+
+/// Reduce el frame RGBA a la resolución de inferencia en formato planar RGB
+/// normalizado a 0..1.
+fn preprocess(rgba: &[u8], width: usize, height: usize) -> Vec<f32> {
+    let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
+    let mut source_f32 = vec![0.0_f32; pixel_count * 3];
+    for y in 0..INFERENCE_HEIGHT {
+        let source_y = y * height / INFERENCE_HEIGHT;
+        for x in 0..INFERENCE_WIDTH {
+            let source_x = x * width / INFERENCE_WIDTH;
+            let source_index = (source_y * width + source_x) * 4;
+            let target = y * INFERENCE_WIDTH + x;
+            source_f32[target] = rgba[source_index] as f32 / 255.0;
+            source_f32[pixel_count + target] = rgba[source_index + 1] as f32 / 255.0;
+            source_f32[pixel_count * 2 + target] = rgba[source_index + 2] as f32 / 255.0;
+        }
+    }
+    source_f32
 }
 
 fn ort_error(error: ort::Error) -> String {
@@ -605,10 +670,9 @@ mod tests {
         let descriptor = models::descriptor(model_id).unwrap();
         let mut loaded = LoadedModel::load(descriptor, &path, false).unwrap();
         let frame = vec![0_u8; INFERENCE_WIDTH * INFERENCE_HEIGHT * 4];
-        let mask = loaded
-            .segmenter
-            .process(&frame, INFERENCE_WIDTH, INFERENCE_HEIGHT, 65, 42)
-            .unwrap();
+        let source = preprocess(&frame, INFERENCE_WIDTH, INFERENCE_HEIGHT);
+        let alpha = loaded.segmenter.infer(source).unwrap();
+        let mask = process_alpha(alpha, 65, 42);
         assert_eq!(mask.alpha.len(), INFERENCE_WIDTH * INFERENCE_HEIGHT);
     }
 
@@ -622,6 +686,32 @@ mod tests {
 
         window.record(Duration::from_millis(50));
         assert_eq!(window.percentiles_ms(), Some((30.0, 50.0)));
+    }
+
+    #[test]
+    fn stage_metrics_report_only_recorded_stages() {
+        let mut metrics = StageMetrics::new();
+        metrics.record(Stage::Compose, Duration::from_millis(8));
+        metrics.record(Stage::Inference, Duration::from_millis(12));
+
+        let summary = metrics.summary();
+        assert_eq!(
+            summary.compose,
+            Some(LatencySummary {
+                p50_ms: 8.0,
+                p95_ms: 8.0
+            })
+        );
+        assert!(summary.inference.is_some());
+        assert_eq!(summary.capture, None);
+
+        metrics.clear(&MODEL_STAGES);
+        let summary = metrics.summary();
+        assert_eq!(summary.inference, None);
+        assert!(summary.compose.is_some());
+
+        metrics.clear_all();
+        assert_eq!(metrics.summary(), StageLatencies::default());
     }
 
     #[test]
@@ -716,9 +806,22 @@ mod tests {
     }
 
     #[test]
+    fn without_a_mask_publishes_only_the_background() {
+        let frame = vec![200, 10, 10, 255, 200, 10, 10, 255];
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Color([0, 0, 255]),
+            ..NativeEffectSettings::default()
+        };
+        let output = Compositor::new(2, 1).compose(&frame, None, &settings);
+        assert_eq!(output, vec![0, 0, 255, 255, 0, 0, 255, 255]);
+    }
+
+    #[test]
     fn applies_brightness_and_contrast_without_changing_alpha() {
         let frame = vec![64, 100, 200, 255];
-        let neutral = Compositor::new(1, 1).compose(&frame, None, &NativeEffectSettings::default());
+        let person = Mask::opaque(INFERENCE_WIDTH as u32, INFERENCE_HEIGHT as u32);
+        let mask = Some(&person);
+        let neutral = Compositor::new(1, 1).compose(&frame, mask, &NativeEffectSettings::default());
         assert_eq!(neutral, frame);
 
         let settings = NativeEffectSettings {
@@ -726,7 +829,7 @@ mod tests {
             contrast: 100,
             ..NativeEffectSettings::default()
         };
-        let brighter = Compositor::new(1, 1).compose(&frame, None, &settings);
+        let brighter = Compositor::new(1, 1).compose(&frame, mask, &settings);
         assert_eq!(brighter, vec![96, 150, 255, 255]);
 
         let settings = NativeEffectSettings {
@@ -734,7 +837,7 @@ mod tests {
             contrast: 150,
             ..NativeEffectSettings::default()
         };
-        let contrasted = Compositor::new(1, 1).compose(&frame, None, &settings);
+        let contrasted = Compositor::new(1, 1).compose(&frame, mask, &settings);
         assert_eq!(contrasted, vec![32, 86, 236, 255]);
     }
 
@@ -797,8 +900,7 @@ mod tests {
             camera_connected: true,
             consumer_connected: false,
             fps: 0,
-            inference_latency_p50_ms: None,
-            inference_latency_p95_ms: None,
+            latency: StageLatencies::default(),
             backend: descriptor.name,
             message: "Prueba de pipeline".into(),
         }));
@@ -838,6 +940,7 @@ mod tests {
         }
         assert!(engine.lock().unwrap().message.contains("Modelo cambiado"));
         let backend = engine.lock().unwrap().backend.clone();
+        let latency = engine.lock().unwrap().latency.clone();
         engine.lock().unwrap().state = EngineState::Stopping;
         handle.stop();
         let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
@@ -852,6 +955,7 @@ mod tests {
         eprintln!(
             "resultado soak: {backend}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; variación RSS {rss_delta_kib:+} KiB"
         );
+        eprintln!("latencias por etapa (ms): {latency:?}");
         assert!(
             min_fps >= 27,
             "el pipeline no sostuvo 30 FPS (tolerancia del 10%)"
@@ -880,12 +984,14 @@ fn run_pipeline(
     startup_tx: SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     let capture_target = CaptureTarget::new(&config.camera_path);
+    let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
     let mut capture = Some(CaptureSession::spawn(
         config.width,
         config.height,
         config.fps,
         &config.camera_path,
         Arc::clone(&stop),
+        Arc::clone(&metrics),
     )?);
     let mut output = spawn_output(&config)?;
     let mut output_stdin = output.stdin.take().ok_or("FFmpeg no aceptó la salida")?;
@@ -925,22 +1031,22 @@ fn run_pipeline(
     let inference_reset = Arc::clone(&reset_stream);
     let inference_settings = Arc::clone(&config.settings);
     let inference_mask = Arc::clone(&latest_mask);
+    let inference_metrics = Arc::clone(&metrics);
     let engine_for_inference = Arc::clone(&config.engine);
     let preview_app = config.app.clone();
-    let inference_status_app = config.app.clone();
     let status_app = config.app.clone();
     let width = config.width as usize;
     let height = config.height as usize;
     let inference_thread = thread::spawn(move || {
         let mut model = config.model;
         let mut temporal_smoother = TemporalMaskSmoother::default();
-        let mut latency_window = LatencyWindow::new(LATENCY_WINDOW_SAMPLES);
-        let mut latency_published = Instant::now();
         while !inference_stop.load(Ordering::Acquire) {
             if inference_reset.swap(false, Ordering::AcqRel) {
                 model.segmenter.reset();
                 temporal_smoother.clear();
-                latency_window.clear();
+                if let Ok(mut metrics) = inference_metrics.lock() {
+                    metrics.clear_all();
+                }
                 if let Ok(mut latest) = inference_mask.write() {
                     *latest = None;
                 }
@@ -950,12 +1056,12 @@ fn run_pipeline(
                     InferenceCommand::Swap(next) => {
                         model = next;
                         temporal_smoother.clear();
-                        latency_window.clear();
+                        if let Ok(mut metrics) = inference_metrics.lock() {
+                            metrics.clear(&MODEL_STAGES);
+                        }
                         if let Ok(mut engine) = engine_for_inference.lock() {
                             engine.backend =
                                 format!("{} · {}", model.descriptor.name, model.backend);
-                            engine.inference_latency_p50_ms = None;
-                            engine.inference_latency_p95_ms = None;
                             engine.message = "Modelo cambiado en vivo".into();
                         }
                     }
@@ -968,19 +1074,24 @@ fn run_pipeline(
                 .read()
                 .map(|value| value.clone())
                 .unwrap_or_default();
-            let inference_started = Instant::now();
-            let result = model.segmenter.process(
-                &frame,
-                width,
-                height,
-                settings.detection_sensitivity,
-                settings.edge_softness,
-            );
-            let inference_elapsed = inference_started.elapsed();
+            let started = Instant::now();
+            let source = preprocess(&frame, width, height);
+            let preprocessed = Instant::now();
+            let result = model.segmenter.infer(source);
+            let inferred = Instant::now();
             match result {
-                Ok(mask) => {
+                Ok(alpha) => {
+                    let mask = process_alpha(
+                        alpha,
+                        settings.detection_sensitivity,
+                        settings.edge_softness,
+                    );
                     let mask = temporal_smoother.smooth(mask, settings.temporal_smoothing);
-                    latency_window.record(inference_elapsed);
+                    if let Ok(mut metrics) = inference_metrics.lock() {
+                        metrics.record(Stage::Preprocess, preprocessed - started);
+                        metrics.record(Stage::Inference, inferred - preprocessed);
+                        metrics.record(Stage::Postprocess, inferred.elapsed());
+                    }
                     if let Ok(mut latest) = inference_mask.write() {
                         *latest = Some(mask);
                     }
@@ -990,18 +1101,6 @@ fn run_pipeline(
                         engine.message = format!("Error de inferencia: {error}");
                     }
                 }
-            }
-            if latency_published.elapsed() >= Duration::from_secs(1) {
-                let status = latency_window.percentiles_ms().and_then(|(p50, p95)| {
-                    let mut engine = engine_for_inference.lock().ok()?;
-                    engine.inference_latency_p50_ms = Some(p50);
-                    engine.inference_latency_p95_ms = Some(p95);
-                    Some(engine.clone())
-                });
-                if let (Some(app), Some(status)) = (inference_status_app.as_ref(), status) {
-                    let _ = app.emit("engine-status-changed", status);
-                }
-                latency_published = Instant::now();
             }
         }
     });
@@ -1051,6 +1150,7 @@ fn run_pipeline(
                         config.fps,
                         &path,
                         Arc::clone(&stop),
+                        Arc::clone(&metrics),
                     ) {
                         Ok(session) => {
                             current_camera_path = path;
@@ -1128,9 +1228,15 @@ fn run_pipeline(
             .read()
             .map(|value| value.clone())
             .unwrap_or_default();
+        let compose_started = Instant::now();
         let composed = compositor.compose(&frame, mask.as_ref(), &settings);
+        let write_started = Instant::now();
         if output_stdin.write_all(&composed).is_err() {
             break;
+        }
+        if let Ok(mut metrics) = metrics.lock() {
+            metrics.record(Stage::Compose, write_started - compose_started);
+            metrics.record(Stage::Write, write_started.elapsed());
         }
         if !startup_reported {
             let _ = startup_tx.send(Ok(()));
@@ -1141,9 +1247,16 @@ fn run_pipeline(
         }
         frames += 1;
         if fps_started.elapsed() >= Duration::from_secs(1) {
-            if let Ok(mut engine) = config.engine.lock() {
+            let latency = metrics
+                .lock()
+                .map(|metrics| metrics.summary())
+                .unwrap_or_default();
+            let status = config.engine.lock().ok().map(|mut engine| {
                 engine.fps = (frames as f64 / fps_started.elapsed().as_secs_f64()).round() as u32;
-            }
+                engine.latency = latency;
+                engine.clone()
+            });
+            emit_engine_status(config.app.as_ref(), status);
             frames = 0;
             fps_started = Instant::now();
         }
@@ -1241,17 +1354,24 @@ impl CaptureSession {
         fps: u32,
         camera_path: &str,
         stop: Arc<AtomicBool>,
+        metrics: SharedStageMetrics,
     ) -> Result<Self, String> {
         let mut child = spawn_capture(width, height, fps, camera_path)?;
         let mut stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
         let frame_bytes = width as usize * height as usize * 4;
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
         let join = thread::spawn(move || {
+            let mut previous_frame = None::<Instant>;
             while !stop.load(Ordering::Acquire) {
                 let mut frame = vec![0_u8; frame_bytes];
                 if stdout.read_exact(&mut frame).is_err() {
                     break;
                 }
+                let received = Instant::now();
+                if let Some(previous) = previous_frame {
+                    record_stage(&metrics, Stage::Capture, received - previous);
+                }
+                previous_frame = Some(received);
                 match frame_tx.try_send(Arc::new(frame)) {
                     Ok(()) | Err(TrySendError::Full(_)) => {}
                     Err(TrySendError::Disconnected(_)) => break,
@@ -1319,6 +1439,7 @@ fn update_runtime_connections(
             engine.camera_connected = connected;
             if !connected {
                 engine.fps = 0;
+                engine.latency = StageLatencies::default();
             }
         }
         if let Some(connected) = consumer_connected {
@@ -1496,6 +1617,7 @@ struct Compositor {
     mask_y: Vec<(usize, usize, u32)>,
     background_x: Vec<(usize, usize, u32)>,
     background_y: Vec<(usize, usize, u32)>,
+    hidden_mask: Mask,
 }
 
 #[derive(Clone)]
@@ -1519,6 +1641,11 @@ impl Compositor {
             mask_y: interpolation_map(height as usize, INFERENCE_HEIGHT),
             background_x: Vec::new(),
             background_y: Vec::new(),
+            hidden_mask: Mask {
+                width: INFERENCE_WIDTH as u32,
+                height: INFERENCE_HEIGHT as u32,
+                alpha: vec![0; INFERENCE_WIDTH * INFERENCE_HEIGHT],
+            },
         }
     }
 
@@ -1537,14 +1664,10 @@ impl Compositor {
             None
         };
         let foreground = adjusted_foreground.as_deref().unwrap_or(foreground);
-        let Some(mask) = mask else {
-            return if settings.mirror_camera {
-                mirror_rgba(foreground, self.width as usize)
-            } else {
-                foreground.to_vec()
-            };
-        };
         let background = self.background(foreground, settings);
+        // Sin máscara (al iniciar o tras reconectar la webcam) se publica sólo
+        // el fondo elegido: nunca la habitación real sin efecto.
+        let mask = mask.unwrap_or(&self.hidden_mask);
         let mut output = vec![0_u8; foreground.len()];
         let width = self.width as usize;
         output
@@ -1713,21 +1836,6 @@ fn apply_tone(frame: &mut [u8], tone: &[u8; 256]) {
             *channel = tone[*channel as usize];
         }
     });
-}
-
-fn mirror_rgba(frame: &[u8], width: usize) -> Vec<u8> {
-    let row_bytes = width * 4;
-    let mut mirrored = vec![0_u8; frame.len()];
-    mirrored
-        .par_chunks_mut(row_bytes)
-        .zip(frame.par_chunks(row_bytes))
-        .for_each(|(target, source)| {
-            for x in 0..width {
-                let source_index = (width - 1 - x) * 4;
-                target[x * 4..x * 4 + 4].copy_from_slice(&source[source_index..source_index + 4]);
-            }
-        });
-    mirrored
 }
 
 fn interpolation_map(output_size: usize, mask_size: usize) -> Vec<(usize, usize, u32)> {

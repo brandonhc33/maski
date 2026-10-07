@@ -1,0 +1,219 @@
+# Plan de mejoras
+
+Revisión del 07-10-2026 sobre `f515234`. Ordena todo lo pendiente por fases;
+cada fase cierra con un criterio verificable. El estado del producto sigue en
+[`ROADMAP.md`](ROADMAP.md).
+
+| Fase | Tema | Prioridad |
+| --- | --- | --- |
+| 0 | Arreglos críticos, métricas y CI | Inmediata (corta) |
+| 1 | Pipeline nativo con crates | Inmediata |
+| 2 | Interfaz compacta sin scroll | Alta (paralelizable con 1) |
+| 3 | Estabilidad y respuesta | Alta |
+| 4 | Biblioteca de fondos | Media |
+| 5 | Cámara virtual (v4l2loopback + PipeWire) | Media |
+| 6 | Modelos | Media |
+| 7 | Fondo de video | Al final |
+
+## Crates nuevos
+
+| Crate | Versión | Uso | Reemplaza |
+| --- | --- | --- | --- |
+| `v4l` | 0.14 | Captura mmap y salida a v4l2loopback (`Output` + `OutputStream`) | Los dos procesos FFmpeg |
+| `zune-jpeg` | 0.5 | Decodificar MJPG (ya llega como dependencia de `image`) | Decodificación en FFmpeg |
+| `yuvutils-rs` | 0.8 | YUYV ↔ RGBA con SIMD | `format=` de FFmpeg/swscale |
+| `fast_image_resize` | 6.1 | Escalado SIMD: blur, fondos, vista previa, preproceso | `image::imageops::resize` |
+| `ort` | 2.0.0-rc.12 (actual) | `IoBinding`, hilos y nivel de optimización | — |
+| `pipewire` | 0.10 | Nodo de cámara virtual PipeWire (fase 5) | — |
+
+FFmpeg queda solo como respaldo para formatos poco comunes (H264) y para
+importar videos (fase 7).
+
+---
+
+## Fase 0 — Arreglos críticos, métricas y CI
+
+- [x] **Privacidad:** no publicar la cámara sin máscara. Con `mask == None` el
+  compositor devolvía el frame original al iniciar y tras
+  cada reconexión. Publicar el fondo elegido a pantalla completa hasta la primera
+  máscara.
+- [x] **Métricas por etapa:** captura (intervalo entre frames), preproceso,
+  inferencia, posproceso, composición y escritura (p50/p95). La conversión a
+  YUYV ocurre dentro de FFmpeg y queda incluida en escritura hasta la fase 1.
+- [x] **CI completo:** `check.yml` solo prueba `maski-core`. Agregar
+  `cargo test --workspace` y `cargo clippy --workspace --all-targets` con las
+  dependencias de WebKit que ya instala `release.yml`.
+
+Criterio: ningún frame sin efecto llega a `/dev/video10`; CI corre los 22 tests.
+
+### Línea base (07-10-2026)
+
+`--release`, 1280×720/30, RVM MobileNetV3 FP32 en CUDA, LifeCam HD-3000 (MJPG),
+40 s: **23–25 FPS**, RSS estable.
+
+| Etapa | p50 ms | p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 2,7 | 127,4 |
+| Preproceso | 0,3 | 0,7 |
+| Inferencia | 7,8 | 14,5 |
+| Posproceso | 0,5 | 0,9 |
+| Composición | 5,0 | 10,4 |
+| Escritura | 1,6 | 3,6 |
+
+Con CUDA el procesamiento cabe de sobra en 33 ms. **El límite es la entrega de
+frames:** llegan en ráfagas (p50 2,7 ms) con huecos de hasta 127 ms. Puede ser
+el buffering de FFmpeg o la cámara, que usa exposición automática
+(`auto_exposure` = Aperture Priority) y baja FPS con poca luz. Falta repetir la
+medición en CPU.
+
+## Fase 1 — Pipeline nativo con crates
+
+Objetivo pendiente del Hito 1: 720p/30 sostenido. La línea base apunta a la
+captura, así que se empieza por ahí.
+
+1. [ ] **Captura directa con `v4l`:** mmap con 4 buffers, MJPG con `zune-jpeg`
+   y YUYV con `yuvutils-rs`. Usar el timestamp del driver para separar la
+   cadencia real de la cámara del buffering. Fallback a FFmpeg si el formato no
+   se soporta.
+2. [ ] **Exposición:** si la cámara es la que baja FPS, ofrecer la opción de
+   priorizar la tasa de frames (`auto_exposure`, `exposure_dynamic_framerate`
+   según el modelo).
+3. [ ] **Salida directa con `v4l`:** RGBA → YUYV con `yuvutils-rs` y escritura
+   mmap en `/dev/video10`. Elimina el FFmpeg de salida, su stderr sin leer
+   (riesgo de bloqueo) y el zombie de `output.kill()` sin `wait()`.
+4. [ ] **Buffers reutilizables:** sin asignaciones por frame en captura
+   (`1366`), tono (`1660`), salida (`1671`) ni fondos de color/transparente
+   (`1741-1758`); estos últimos se cachean por tamaño y color.
+5. [ ] **`fast_image_resize`:** desenfoque, fondos, vista previa JPEG y
+   preproceso de inferencia (hoy vecino más cercano, con aliasing).
+6. [ ] **ONNX Runtime:** fijar `intra_threads` (hoy compite con rayon por todos
+   los núcleos) y `GraphOptimizationLevel::Level3`; evitar clonar los estados
+   recurrentes cada frame.
+7. [ ] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames.
+8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
+   al 256×144 actual con 1,0 (`pipeline.rs:328`). Adoptar sólo si mejora bordes
+   sin perder FPS.
+
+Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
+y sin procesos FFmpeg en el camino normal.
+
+## Fase 2 — Interfaz compacta sin scroll
+
+Hoy la ventana exige `minHeight: 1000` y toda la página hace scroll vertical;
+en 1280×1000 las miniaturas de fondo ya quedan cortadas.
+
+Distribución propuesta:
+
+```text
+┌ Maski · [Perfil ▾] [+][🗑]                          [↻] [_ □ ✕] ┐  barra 48 px
+├───────────────────────────────────────────┬─────────────────────┤
+│                                           │ [Fondo][Recorte][Cámara]
+│              Vista previa 16:9            │  contenido de la    │
+│          (ocupa el alto disponible)       │  pestaña activa     │
+│                                           │  (scroll interno    │
+├───────────────────────────────────────────┤   sólo si falta)    │
+│ Cámara ▾ · 1280×720 ▾ · 30 ▾ · Espejo  [▶ Iniciar]             │
+├───────────────────────────────────────────┴─────────────────────┤
+│ ● CUDA ● loopback ● modelo ● webcam ● consumidor · 30 FPS · p50 │  estado 28 px
+└─────────────────────────────────────────────────────────────────┘
+```
+
+- [ ] Layout en grid `auto 1fr auto` con `min-height: 0`; `.app-shell` sin
+  `overflow-y: auto`. La ventana nunca hace scroll: sólo el panel lateral.
+- [ ] Panel lateral con pestañas: **Fondo** (modos, color, blur, biblioteca),
+  **Recorte** (modelo, sensibilidad, bordes, temporal), **Cámara** (brillo,
+  contraste).
+- [ ] Perfil en la barra superior; título grande reemplazado por el logotipo.
+- [ ] Vista previa que se adapta al alto (`object-fit: contain`), sin silueta de
+  275×410 fija.
+- [ ] Biblioteca de fondos en 3 columnas con scroll propio y scrollbar fina.
+- [ ] `tauri.conf.json`: 1280×800 por defecto, mínimo 960×640.
+- [ ] Mostrar "Sin modelo cargado" en lugar de `NoopSegmenter`.
+- [ ] Separar `App.tsx` (957 líneas, ~40 `useState`) en `useEngine`,
+  `useProfiles`, `useBackgrounds` y un componente por pestaña; un único
+  constructor de `ProcessingOptions` (hoy repetido en las líneas 194, 305 y 465).
+- [ ] ESLint con `react-hooks` (hay efectos con dependencias incompletas).
+
+Criterio: sin scroll de ventana en 1280×720 y 1366×768; en 960×640 sólo hace
+scroll el panel lateral.
+
+## Fase 3 — Estabilidad y respuesta
+
+- [ ] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,
+  `select_model`, `list_background_images`, `get_system_status`. Hoy corren en
+  el hilo principal y congelan la ventana (carga ONNX, espera de hasta 15 s).
+- [ ] Leer el stderr de los FFmpeg que queden (respaldo) en un buffer circular y
+  mostrar el último error en la UI.
+- [ ] Cachear `cuda_available()` en un `OnceLock` (≈5 llamadas por inicio).
+- [ ] Reemplazar el sondeo de cámaras cada 5 s (un `udevadm` por nodo) por
+  `VIDIOC_QUERYCAP` con `v4l` y avisos de inotify sobre `/dev`.
+- [ ] Descarga de modelos con progreso (evento Tauri) en lugar de `curl`
+  bloqueante.
+- [ ] Diagnóstico exportable: sistema, métricas por etapa y últimos errores.
+
+## Fase 4 — Biblioteca de fondos
+
+- [ ] Cachear la imagen decodificada por `background_id` en `AppState`. Hoy cada
+  ajuste de slider la relee del disco (`commands.rs:498-514`) y fuerza un
+  Lanczos3 a resolución completa en el hilo de tiempo real (`pipeline.rs:1797`).
+- [ ] Recorte proporcional tipo *cover*: hoy las imágenes se estiran al tamaño
+  de salida (`pipeline.rs:1800`).
+- [ ] Miniaturas generadas al importar y servidas por protocolo de assets; hoy
+  cada imagen completa (hasta 12 MB) viaja en base64.
+- [ ] Importación binaria por IPC (`tauri::ipc::Request`); hoy se envía como
+  `Array.from(bytes)` en JSON.
+- [ ] Definir una CSP mínima (`csp: null` actualmente).
+
+## Fase 5 — Cámara virtual
+
+- [ ] Detectar la salida por nombre exacto `Maski Virtual Camera`; hoy cualquier
+  loopback cuyo nombre contenga "loopback" puede elegirse como salida.
+- [ ] Verificar `exclusive_caps=1` y explicarlo en la UI si falta.
+- [ ] Segunda salida opcional como nodo PipeWire (`pipewire` 0.10). Firefox ya
+  consume cámaras PipeWire y Chrome lo integra vía WebRTC; Zoom, Discord y
+  aplicaciones V4L2 siguen necesitando v4l2loopback, así que no lo reemplaza.
+- [ ] Seguir la propuesta de un *virtual camera driver* en el kernel (discusión
+  en LKML, 2026) como posible reemplazo futuro de v4l2loopback.
+- [ ] Ejecutar la matriz de `TEST_PLAN.md`: Chrome, Firefox, Meet, Discord, Zoom
+  y OBS (pendiente en el Hito 4).
+
+## Fase 6 — Modelos
+
+Revisión de alternativas a octubre de 2026:
+
+| Modelo | Licencia | Tiempo real | Decisión |
+| --- | --- | --- | --- |
+| RVM MobileNetV3 (actual) | GPL-3.0 | Sí, con memoria temporal | Mantener por defecto |
+| MediaPipe Selfie Segmentation | Apache-2.0 | Sí, 5–10 ms en CPU | **Agregar** como modo bajo consumo |
+| MediaPipe Selfie Multiclass (cabello, cara, cuerpo, ropa; 256×256, ~16 MB) | Apache-2.0 | Sí | **Evaluar** para mejorar cabello |
+| MODNet | Revisar pesos | Sí | Evaluar sólo con licencia clara |
+| MatAnyone 2 (CVPR 2026) | NTU S-Lab (restrictiva) | No: requiere máscara inicial, sólo PyTorch | Descartado; seguir |
+| SAM2Matting / BiRefNet | Varias | No en webcam | Descartado para video en vivo |
+
+- [ ] Hacer que `RvmSegmenter` implemente `SegmentationEngine` de `maski-core`;
+  hoy esa abstracción no se usa.
+- [ ] Describir entradas y salidas por familia en `models/registry.json`.
+- [ ] Integrar MediaPipe Selfie (ONNX con procedencia verificada y SHA-256).
+  Además de bajo consumo, ofrece una opción sin GPL para distribuir.
+
+Fuentes: [MediaPipe Selfie (Qualcomm AI Hub)](https://huggingface.co/qualcomm/MediaPipe-Selfie-Segmentation),
+[rendimiento MediaPipe](https://www.forasoft.com/learn/ai-for-video-engineering/articles-ai/mediapipe-selfie-segmentation-webgpu-background-blur),
+[MatAnyone 2](https://github.com/pq-yang/MatAnyone2),
+[SAM2Matting](https://arxiv.org/pdf/2606.27339),
+[PipeWire como v4l2loopback](https://ideasonboard.com/news/pipewire-is-the-new-v4l2loopback),
+[RFC virtual camera driver](https://lkml.iu.edu/2604.0/07897.html).
+
+## Fase 7 — Fondo de video
+
+Depende de las fases 1 (buffers y escalado) y 4 (caché y *cover*).
+
+- [ ] `BackgroundSource::Video` con hilo decodificador que publica el último
+  frame; el compositor nunca espera al video.
+- [ ] Normalizar al importar con FFmpeg: resolución de salida, sin audio, límite
+  de duración y tamaño.
+- [ ] Decodificación por hardware (VAAPI/NVDEC) cuando exista.
+- [ ] Pausar la decodificación sin consumidor (`consumer_connected`).
+- [ ] Miniatura con el primer frame; admitir GIF y WebP animados con el mismo
+  mecanismo.
+
+Criterio: fondo de video 720p sin bajar los FPS medidos en la fase 1.

@@ -81,6 +81,17 @@ export type PreferencesStore = {
 
 export type EngineState = "idle" | "starting" | "running" | "stopping" | "error";
 
+export type LatencySummary = { p50Ms: number; p95Ms: number };
+
+export type StageLatencies = {
+  capture: LatencySummary | null;
+  preprocess: LatencySummary | null;
+  inference: LatencySummary | null;
+  postprocess: LatencySummary | null;
+  compose: LatencySummary | null;
+  write: LatencySummary | null;
+};
+
 export type EngineStatus = {
   state: EngineState;
   selectedCamera: string | null;
@@ -88,8 +99,7 @@ export type EngineStatus = {
   cameraConnected: boolean;
   consumerConnected: boolean;
   fps: number;
-  inferenceLatencyP50Ms: number | null;
-  inferenceLatencyP95Ms: number | null;
+  latency: StageLatencies;
   backend: string;
   message: string;
 };

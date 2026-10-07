@@ -29,10 +29,29 @@ pub struct EngineStatus {
     pub camera_connected: bool,
     pub consumer_connected: bool,
     pub fps: u32,
-    pub inference_latency_p50_ms: Option<f64>,
-    pub inference_latency_p95_ms: Option<f64>,
+    pub latency: StageLatencies,
     pub backend: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatencySummary {
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+}
+
+/// Latencias p50/p95 por etapa del pipeline. `capture` mide el intervalo entre
+/// frames entregados por la webcam; el resto, el tiempo de trabajo de cada etapa.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageLatencies {
+    pub capture: Option<LatencySummary>,
+    pub preprocess: Option<LatencySummary>,
+    pub inference: Option<LatencySummary>,
+    pub postprocess: Option<LatencySummary>,
+    pub compose: Option<LatencySummary>,
+    pub write: Option<LatencySummary>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -55,8 +74,7 @@ impl Default for EngineStatus {
             camera_connected: false,
             consumer_connected: false,
             fps: 0,
-            inference_latency_p50_ms: None,
-            inference_latency_p95_ms: None,
+            latency: StageLatencies::default(),
             backend: "NoopSegmenter".to_string(),
             message: "Motor detenido".to_string(),
         }
