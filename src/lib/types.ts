@@ -48,6 +48,9 @@ export type ModelDescriptor = {
   unavailableReason: string | null;
 };
 
+/** Entrada del modelo: automática, 256×144 o 640×360 con refinador. */
+export type SegmentationQuality = "auto" | "performance" | "detail";
+
 export type ProcessingOptions = {
   mode: "transparent" | "blur" | "color" | "image";
   color: string;
@@ -61,6 +64,7 @@ export type ProcessingOptions = {
   mirrorCamera: boolean;
   mirrorBackground: boolean;
   prioritizeFrameRate: boolean;
+  segmentationQuality: SegmentationQuality;
 };
 
 export type CameraProfile = ProcessingOptions & {

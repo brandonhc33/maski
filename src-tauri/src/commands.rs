@@ -1,9 +1,10 @@
 use crate::{
     models::{self, ModelDescriptor},
     pipeline::{
-        self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig, RvmInputPolicy,
+        self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig, RvmInput,
+        RvmInputPolicy,
     },
-    preferences::{self, CameraProfile, PreferencesStore},
+    preferences::{self, CameraProfile, PreferencesStore, SegmentationQuality},
     state::AppState,
     types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
 };
@@ -304,7 +305,6 @@ pub(crate) fn start_engine_impl(
         height,
         fps,
         model: loaded,
-        rvm_input: RvmInputPolicy::Automatic,
         settings: Arc::clone(&state.settings),
         engine: Arc::clone(&state.engine),
         preview_enabled: Arc::clone(&state.preview_enabled),
@@ -440,6 +440,8 @@ pub struct ProcessingOptionsRequest {
     mirror_background: bool,
     #[serde(default)]
     prioritize_frame_rate: bool,
+    #[serde(default)]
+    segmentation_quality: SegmentationQuality,
 }
 
 impl From<&CameraProfile> for ProcessingOptionsRequest {
@@ -457,6 +459,7 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
             mirror_camera: profile.mirror_camera,
             mirror_background: profile.mirror_background,
             prioritize_frame_rate: profile.prioritize_frame_rate,
+            segmentation_quality: profile.segmentation_quality,
         }
     }
 }
@@ -467,6 +470,14 @@ fn default_tone() -> u8 {
 
 fn default_temporal_smoothing() -> u8 {
     65
+}
+
+fn rvm_input_policy(quality: SegmentationQuality) -> RvmInputPolicy {
+    match quality {
+        SegmentationQuality::Auto => RvmInputPolicy::Automatic,
+        SegmentationQuality::Performance => RvmInputPolicy::Fixed(RvmInput::BASE),
+        SegmentationQuality::Detail => RvmInputPolicy::Fixed(RvmInput::REFINED),
+    }
 }
 
 fn parse_color(value: &str) -> Result<[u8; 3], String> {
@@ -533,6 +544,7 @@ fn apply_processing_options(
         mirror_camera: options.mirror_camera,
         mirror_background: options.mirror_background,
         prioritize_frame_rate: options.prioritize_frame_rate,
+        rvm_input: rvm_input_policy(options.segmentation_quality),
     };
     Ok(())
 }
@@ -577,4 +589,36 @@ fn publish_engine_status(app: &AppHandle, state: &AppState, status: &EngineStatu
 #[tauri::command]
 pub fn get_virtual_camera_command() -> String {
     "sudo ./scripts/load-virtual-camera.sh".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segmentation_quality_selects_the_rvm_input() {
+        assert_eq!(
+            rvm_input_policy(SegmentationQuality::Auto),
+            RvmInputPolicy::Automatic
+        );
+        assert_eq!(
+            rvm_input_policy(SegmentationQuality::Performance),
+            RvmInputPolicy::Fixed(RvmInput::BASE)
+        );
+        assert_eq!(
+            rvm_input_policy(SegmentationQuality::Detail),
+            RvmInputPolicy::Fixed(RvmInput::REFINED)
+        );
+        // Una petición anterior, sin el campo, conserva la elección automática.
+        let request: ProcessingOptionsRequest = serde_json::from_value(serde_json::json!({
+            "mode": "blur",
+            "color": "#000000",
+            "blurStrength": 40,
+            "detectionSensitivity": 65,
+            "edgeSoftness": 40,
+            "backgroundId": null
+        }))
+        .unwrap();
+        assert_eq!(request.segmentation_quality, SegmentationQuality::Auto);
+    }
 }

@@ -361,3 +361,19 @@ La captura del usuario muestra además poca luz, la silla y fondo oscuro como
 primer plano; se registra como punto 1.9 sin atribuirlo a la resolución. La
 prueba de diez minutos en CPU sigue aplazada y el criterio de Fase 1,
 pendiente. No hay cambios frontend.
+
+## Selector de calidad del recorte (07-10-2026)
+
+El usuario autoriza elegir la calidad en la pestaña Recorte: Automática,
+Rendimiento (256×144) o Detalle (640×360). Se guarda por perfil, los perfiles
+anteriores reciben Automática y el cambio se aplica en vivo.
+
+Pasan `npm run check`, `npm run build`, `npm run test:ui` (siete pruebas
+Chromium con IPC simulado), `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace` (**53 aprobadas y seis ignoradas**). Dos soaks
+release de 40 s cambian la calidad en vivo: FP32/CUDA Automática →
+Rendimiento termina en 256×144 y FP32/CPU Automática → Detalle en 640×360,
+ambos con 30 FPS y 29,9–30,1 máscaras/s. Tabla en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#selector-de-calidad-del-recorte-07-10-2026).
+No se valida el selector en WebKitGTK ni con revisión manual.

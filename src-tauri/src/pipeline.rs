@@ -62,12 +62,12 @@ impl RvmInput {
     };
 }
 
-/// Elección de la entrada RVM. Se resuelve al iniciar y al cambiar de modelo
-/// en vivo, porque el nuevo modelo puede usar otro backend.
+/// Elección de la entrada RVM según la calidad del perfil. Se resuelve en
+/// cada frame: el usuario puede cambiarla en vivo y un modelo nuevo puede
+/// usar otro backend.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RvmInputPolicy {
     Automatic,
-    #[cfg_attr(not(test), allow(dead_code))]
     Fixed(RvmInput),
 }
 
@@ -269,6 +269,7 @@ pub struct NativeEffectSettings {
     pub mirror_background: bool,
     /// Fija la exposición para que la cámara no baje los FPS con poca luz.
     pub prioritize_frame_rate: bool,
+    pub rvm_input: RvmInputPolicy,
 }
 
 impl Default for NativeEffectSettings {
@@ -284,6 +285,7 @@ impl Default for NativeEffectSettings {
             mirror_camera: false,
             mirror_background: false,
             prioritize_frame_rate: false,
+            rvm_input: RvmInputPolicy::Automatic,
         }
     }
 }
@@ -978,7 +980,6 @@ pub struct PipelineConfig {
     pub height: u32,
     pub fps: u32,
     pub model: LoadedModel,
-    pub rvm_input: RvmInputPolicy,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub preview_enabled: Arc<AtomicBool>,
@@ -2072,6 +2073,17 @@ mod tests {
             Ok("0") => RvmInputPolicy::Fixed(RvmInput::BASE),
             _ => RvmInputPolicy::Automatic,
         };
+        // Cambio de calidad en vivo, simultáneo al cambio de modelo.
+        let swapped_input = match std::env::var("MASKI_SOAK_SWAP_REFINER").as_deref() {
+            Ok("1") => RvmInputPolicy::Fixed(RvmInput::REFINED),
+            Ok("0") => RvmInputPolicy::Fixed(RvmInput::BASE),
+            _ => rvm_input,
+        };
+        let settings = Arc::new(RwLock::new(NativeEffectSettings {
+            prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
+            rvm_input,
+            ..NativeEffectSettings::default()
+        }));
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
             selected_camera: Some(physical.path.clone()),
@@ -2091,11 +2103,7 @@ mod tests {
             height: 720,
             fps: 30,
             model: loaded,
-            rvm_input,
-            settings: Arc::new(RwLock::new(NativeEffectSettings {
-                prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
-                ..NativeEffectSettings::default()
-            })),
+            settings: Arc::clone(&settings),
             engine: Arc::clone(&engine),
             preview_enabled: Arc::new(AtomicBool::new(false)),
             app: None,
@@ -2103,6 +2111,7 @@ mod tests {
         .unwrap();
         thread::sleep(Duration::from_secs(2));
         handle.swap_model(swap_loaded).unwrap();
+        settings.write().unwrap().rvm_input = swapped_input;
         let mut fps_samples = Vec::new();
         let mut rss_samples = Vec::new();
         let mut mask_samples = Vec::new();
@@ -2145,18 +2154,16 @@ mod tests {
             .filter(|(first, last)| last.0 > first.0)
             .map(|(first, last)| (last.1 - first.1) as f64 / (last.0 - first.0).as_secs_f64());
         eprintln!(
-            "resultado soak: {backend}; entrada RVM {rvm_input:?}, ancho final {rvm_width}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
+            "resultado soak: {backend}; entrada RVM {rvm_input:?} → {swapped_input:?}, ancho final {rvm_width}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
             mask_rate.map_or_else(|| "sin muestras".into(), |rate| format!("{rate:.1}"))
         );
         eprintln!("latencias por etapa (ms): {latency:?}");
-        if rvm_input == RvmInputPolicy::Automatic {
-            let expected = if backend.ends_with("CUDA") {
-                RvmInput::REFINED
-            } else {
-                RvmInput::BASE
-            };
-            assert_eq!(rvm_width, expected.width);
-        }
+        let expected = match swapped_input {
+            RvmInputPolicy::Fixed(input) => input,
+            RvmInputPolicy::Automatic if backend.ends_with("CUDA") => RvmInput::REFINED,
+            RvmInputPolicy::Automatic => RvmInput::BASE,
+        };
+        assert_eq!(rvm_width, expected.width);
         assert!(
             min_fps >= 27,
             "el pipeline no sostuvo 30 FPS (tolerancia del 10%)"
@@ -2344,12 +2351,10 @@ fn run_pipeline(
     let status_app = config.app.clone();
     let width = config.width as usize;
     let height = config.height as usize;
-    let rvm_policy = config.rvm_input;
     let inference_thread = thread::spawn(move || {
         let mut model = config.model;
-        let mut rvm_input = rvm_policy.resolve(model.uses_cuda(), width as u32, height as u32);
-        report.rvm_width.store(rvm_input.width, Ordering::Release);
-        let mut preprocessor = InferencePreprocessor::new(rvm_input);
+        // Se resuelve con los ajustes de cada frame, empezando por el primero.
+        let mut active_input = None::<(RvmInput, InferencePreprocessor)>;
         let mut temporal_smoother = TemporalMaskSmoother::default();
         while !inference_stop.load(Ordering::Acquire) {
             if inference_reset.swap(false, Ordering::AcqRel) {
@@ -2366,15 +2371,6 @@ fn run_pipeline(
                 match command {
                     InferenceCommand::Swap(next) => {
                         model = next;
-                        // Otro backend puede cambiar la entrada. El modelo nuevo
-                        // empieza con sus estados en cero y el historial se limpia.
-                        let next_input =
-                            rvm_policy.resolve(model.uses_cuda(), width as u32, height as u32);
-                        if next_input != rvm_input {
-                            rvm_input = next_input;
-                            preprocessor = InferencePreprocessor::new(rvm_input);
-                            report.rvm_width.store(rvm_input.width, Ordering::Release);
-                        }
                         temporal_smoother.clear();
                         if let Ok(mut metrics) = inference_metrics.lock() {
                             metrics.clear(&MODEL_STAGES);
@@ -2394,6 +2390,29 @@ fn run_pipeline(
                 .read()
                 .map(|value| value.clone())
                 .unwrap_or_default();
+            // La calidad puede cambiar en vivo y otro modelo puede usar otro
+            // backend. Al cambiar la entrada, estados e historial vuelven a
+            // empezar; el compositor se adapta al tamaño de la nueva máscara.
+            let next_input =
+                settings
+                    .rvm_input
+                    .resolve(model.uses_cuda(), width as u32, height as u32);
+            if active_input
+                .as_ref()
+                .is_none_or(|(input, _)| *input != next_input)
+            {
+                if active_input.is_some() {
+                    model.segmenter.reset();
+                    temporal_smoother.clear();
+                    if let Ok(mut metrics) = inference_metrics.lock() {
+                        metrics.clear(&MODEL_STAGES);
+                    }
+                }
+                active_input = Some((next_input, InferencePreprocessor::new(next_input)));
+                report.rvm_width.store(next_input.width, Ordering::Release);
+            }
+            let (rvm_input, preprocessor) = active_input.as_mut().expect("entrada resuelta");
+            let rvm_input = *rvm_input;
             let started = Instant::now();
             let source = preprocessor.preprocess(&frame, width as u32, height as u32);
             let preprocessed = Instant::now();

@@ -17,6 +17,19 @@ fn default_temporal_smoothing() -> u8 {
     65
 }
 
+/// Entrada RVM elegida por el usuario. `Auto` usa el refinador sólo con CUDA y
+/// capturas de al menos 640×360; los perfiles anteriores la reciben por defecto.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SegmentationQuality {
+    #[default]
+    Auto,
+    /// 256×144 con ratio 1,0.
+    Performance,
+    /// 640×360 con ratio 0,4, también en CPU o con capturas menores.
+    Detail,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraProfile {
@@ -46,6 +59,8 @@ pub struct CameraProfile {
     pub mirror_background: bool,
     #[serde(default)]
     pub prioritize_frame_rate: bool,
+    #[serde(default)]
+    pub segmentation_quality: SegmentationQuality,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +257,7 @@ mod tests {
             mirror_camera: false,
             mirror_background: false,
             prioritize_frame_rate: false,
+            segmentation_quality: SegmentationQuality::Auto,
         };
         assert!(validate(&profile).is_err());
     }
@@ -268,5 +284,22 @@ mod tests {
         .unwrap();
 
         assert_eq!(profile.temporal_smoothing, 65);
+        assert_eq!(profile.segmentation_quality, SegmentationQuality::Auto);
+    }
+
+    #[test]
+    fn segmentation_quality_round_trips_with_lowercase_names() {
+        for (quality, name) in [
+            (SegmentationQuality::Auto, "auto"),
+            (SegmentationQuality::Performance, "performance"),
+            (SegmentationQuality::Detail, "detail"),
+        ] {
+            assert_eq!(serde_json::to_value(quality).unwrap(), name);
+            assert_eq!(
+                serde_json::from_value::<SegmentationQuality>(name.into()).unwrap(),
+                quality
+            );
+        }
+        assert!(serde_json::from_value::<SegmentationQuality>("ultra".into()).is_err());
     }
 }

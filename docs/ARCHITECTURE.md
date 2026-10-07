@@ -183,9 +183,12 @@ trabaja a `src × ratio` (256×144 en ambos) y los estados recurrentes tienen
 la misma forma; el refinador devuelve `pha` al tamaño de `src`.
 `RvmInputPolicy::Automatic` elige REFINED sólo si el modelo corre realmente en
 CUDA y la captura mide al menos 640×360; en CPU el margen del hilo de
-inferencia es insuficiente y ampliar capturas menores no añade detalle. Se
-resuelve al iniciar y en cada cambio de modelo en vivo, recreando el
-preprocesador si cambia la entrada.
+inferencia es insuficiente y ampliar capturas menores no añade detalle.
+`RvmInputPolicy::Fixed` corresponde a las calidades Rendimiento y Detalle
+del perfil (`segmentationQuality`). La política forma parte de
+`NativeEffectSettings` y el hilo de inferencia la resuelve en cada frame con
+el backend real; si la entrada cambia, recrea el preprocesador y reinicia
+estados recurrentes, historial temporal y métricas del modelo.
 
 `InferencePreprocessor` pertenece al hilo de inferencia y reduce el frame
 prestado al tamaño de `src` mediante convolución bilineal, con filtrado al

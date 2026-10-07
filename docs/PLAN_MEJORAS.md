@@ -133,7 +133,8 @@ captura, así que se empieza por ahí.
 8. [x] **Refinador RVM:** `src` 640×360 con `downsample_ratio` 0,4 frente al
    256×144 con 1,0. El usuario confirma bordes mejores en su webcam; se adopta
    automáticamente con CUDA y capturas de al menos 640×360. CPU y capturas
-   menores conservan 256×144; se reevalúa al cambiar de modelo en vivo.
+   menores conservan 256×144; se reevalúa al cambiar de modelo en vivo. El
+   perfil permite elegir Automática, Rendimiento (256×144) o Detalle (640×360).
 9. [ ] **Brillo con poca luz:** a 30 FPS la LifeCam no admite más exposición
    que 15,6 ms y no tiene ganancia; RVM recibe el frame sin el tono de Maski.
    Evaluar, a petición del usuario, un brillo automático que mida a la persona
@@ -920,6 +921,47 @@ vista previa nativa, consumidor real ni desconexión física.
 
 **1.8 completada.** La prueba de diez minutos en CPU sigue aplazada y el
 criterio de Fase 1, pendiente. El siguiente trabajo propuesto es 1.9.
+
+### Selector de calidad del recorte (07-10-2026)
+
+El usuario autoriza un selector manual en la pestaña Recorte. «Calidad del
+recorte» ofrece **Automática** (predeterminada), **Rendimiento · 256×144** y
+**Detalle · 640×360**, con una ayuda que explica cada opción y avisa que
+Detalle puede no alcanzar 30 máscaras por segundo en CPU. Se guarda en el
+perfil como `segmentationQuality` (`auto`, `performance`, `detail`); los
+perfiles y peticiones anteriores reciben `auto`, y un valor desconocido se
+normaliza a `auto` en el frontend y se rechaza en Rust.
+
+La calidad viaja con `set_processing_options` como el resto de ajustes y se
+aplica en vivo: `NativeEffectSettings::rvm_input` contiene la política y el
+hilo de inferencia la resuelve en cada frame con el backend real. Si la
+entrada cambia, por calidad o por backend, recrea el preprocesador, reinicia
+estados recurrentes, historial temporal y métricas del modelo, y el
+compositor se adapta al nuevo tamaño de máscara. `PipelineConfig` ya no
+recibe la entrada. Detalle se respeta también en CPU o con capturas menores
+(se amplían), por ser una elección explícita.
+
+Pasan `npm run check`, `npm run build`, las **siete pruebas Chromium** (la
+de coherencia elige Detalle y comprueba ayuda, perfil guardado, opciones
+aplicadas e inicio), formato Rust, clippy estricto y `cargo test --workspace`
+(**53 aprobadas y seis ignoradas**: correspondencia calidad → política,
+nombres serializados y compatibilidad con perfiles y peticiones anteriores).
+Las pruebas Chromium usan IPC simulado; no acreditan WebKitGTK.
+
+Dos soaks release de 40 s cambian la calidad en vivo a los 2 s junto con el
+cambio al mismo modelo (`MASKI_SOAK_SWAP_REFINER=0|1`), en las mismas
+condiciones de captura y efectos y con nodos libres antes y después:
+
+| Cambio | Entrada final | FPS | Máscaras/s | Inferencia p50/p95 ms | Posproceso p50/p95 ms |
+| --- | --- | --- | --- | --- | --- |
+| FP32/CUDA, Automática → Rendimiento | 256×144 | 30/30,0/30 | 29,9 | 9,4 / 12,0 | 0,2 / 0,3 |
+| FP32/CPU, Automática → Detalle | 640×360 | 30/30,0/30 | 30,1 | 21,2 / 26,3 | 1,6 / 2,1 |
+
+Detalle en CPU sostuvo esta muestra (suma p95 del hilo de inferencia
+2,7 + 26,3 + 2,1 = 31,1 ms), pero el margen sigue siendo escaso y depende
+del equipo; por eso Automática no lo elige en CPU. RSS final impreso
+1 176 340 y 205 776 KiB. No se muestra en la interfaz qué resolución eligió
+Automática; la ayuda describe la regla.
 
 ## Fase 2 — Interfaz compacta sin scroll
 

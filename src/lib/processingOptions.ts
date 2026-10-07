@@ -1,4 +1,6 @@
-import type { ProcessingOptions } from "./types";
+import type { ProcessingOptions, SegmentationQuality } from "./types";
+
+const segmentationQualities: SegmentationQuality[] = ["auto", "performance", "detail"];
 
 function percentage(value: number, min = 0, max = 100) {
   return Math.min(max, Math.max(min, Math.round(value / 5) * 5));
@@ -19,5 +21,8 @@ export function createProcessingOptions(source: Partial<ProcessingOptions> = {})
     mirrorCamera: source.mirrorCamera ?? false,
     mirrorBackground: source.mirrorBackground ?? false,
     prioritizeFrameRate: source.prioritizeFrameRate ?? false,
+    segmentationQuality: segmentationQualities.includes(source.segmentationQuality as SegmentationQuality)
+      ? source.segmentationQuality as SegmentationQuality
+      : "auto",
   };
 }
