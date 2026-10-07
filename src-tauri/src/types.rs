@@ -42,11 +42,13 @@ pub struct LatencySummary {
 }
 
 /// Latencias p50/p95 por etapa del pipeline. `capture` mide el intervalo entre
-/// frames entregados por la webcam; el resto, el tiempo de trabajo de cada etapa.
+/// frames entregados por la webcam (según el driver si la captura es directa);
+/// el resto, el tiempo de trabajo de cada etapa.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StageLatencies {
     pub capture: Option<LatencySummary>,
+    pub decode: Option<LatencySummary>,
     pub preprocess: Option<LatencySummary>,
     pub inference: Option<LatencySummary>,
     pub postprocess: Option<LatencySummary>,

@@ -61,23 +61,34 @@ Criterio: ningún frame sin efecto llega a `/dev/video10`; CI corre los 22 tests
 | Escritura | 1,6 | 3,6 |
 
 Con CUDA el procesamiento cabe de sobra en 33 ms. **El límite es la entrega de
-frames:** llegan en ráfagas (p50 2,7 ms) con huecos de hasta 127 ms. Puede ser
-el buffering de FFmpeg o la cámara, que usa exposición automática
-(`auto_exposure` = Aperture Priority) y baja FPS con poca luz. Falta repetir la
-medición en CPU.
+frames.** Confirmado en la fase 1: es la cámara. Con exposición automática
+(`auto_exposure` = Aperture Priority) y poca luz, la LifeCam baja a 7,5 FPS
+tanto con FFmpeg como con `v4l` o `v4l2-ctl`. Con exposición manual de 15,6 ms
+entrega 30 FPS y el pipeline los sostiene. Falta repetir la medición en CPU.
+
+### Captura FFmpeg frente a `v4l` (exposición manual, 30 s)
+
+| | FPS | Captura p50/p95 | Decodificación | Composición | Procesos FFmpeg |
+| --- | --- | --- | --- | --- | --- |
+| FFmpeg (`fa8f428`) | 30/30/30 | 30,6 / 40,7 ms | dentro de FFmpeg | 4,2 ms | 2 |
+| `v4l` directo | 30/30/30 | 32,0 / 36,0 ms | 3,2 ms | 3,8 ms | 1 (salida) |
+
+El intervalo de captura con `v4l` sale del timestamp del driver y casi no tiene
+variación; con FFmpeg medía cuándo llegaba cada frame por el pipe.
 
 ## Fase 1 — Pipeline nativo con crates
 
 Objetivo pendiente del Hito 1: 720p/30 sostenido. La línea base apunta a la
 captura, así que se empieza por ahí.
 
-1. [ ] **Captura directa con `v4l`:** mmap con 4 buffers, MJPG con `zune-jpeg`
-   y YUYV con `yuvutils-rs`. Usar el timestamp del driver para separar la
-   cadencia real de la cámara del buffering. Fallback a FFmpeg si el formato no
-   se soporta.
-2. [ ] **Exposición:** si la cámara es la que baja FPS, ofrecer la opción de
-   priorizar la tasa de frames (`auto_exposure`, `exposure_dynamic_framerate`
-   según el modelo).
+1. [x] **Captura directa con `v4l`** (`capture.rs`): mmap con 4 buffers, MJPG
+   con `zune-jpeg` y YUYV con `yuvutils-rs`. Inserta las tablas Huffman
+   estándar cuando la cámara las omite (LifeCam) y vuelve a FFmpeg si los
+   primeros frames no se pueden decodificar o el formato no se soporta.
+2. [ ] **Exposición:** la cámara baja a 7,5 FPS con poca luz. Ofrecer
+   "Priorizar fluidez": exposición manual limitada a la duración de un frame,
+   compensada con el brillo digital; restaurar los valores de la cámara al
+   detener.
 3. [ ] **Salida directa con `v4l`:** RGBA → YUYV con `yuvutils-rs` y escritura
    mmap en `/dev/video10`. Elimina el FFmpeg de salida, su stderr sin leer
    (riesgo de bloqueo) y el zombie de `output.kill()` sin `wait()`.

@@ -85,6 +85,7 @@ export type LatencySummary = { p50Ms: number; p95Ms: number };
 
 export type StageLatencies = {
   capture: LatencySummary | null;
+  decode: LatencySummary | null;
   preprocess: LatencySummary | null;
   inference: LatencySummary | null;
   postprocess: LatencySummary | null;

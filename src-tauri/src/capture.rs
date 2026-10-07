@@ -1,0 +1,648 @@
+//! Captura de la webcam. La ruta normal lee V4L2 por mmap y decodifica MJPG o
+//! YUYV en Rust; FFmpeg queda como respaldo para formatos que no soportamos.
+
+use crate::pipeline::{SharedStageMetrics, Stage, record_stage};
+use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use std::{
+    io::{self, Read},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use v4l::{
+    Device, FourCC,
+    buffer::{Flags, Type},
+    io::{mmap::Stream as MmapStream, traits::CaptureStream},
+    video::{Capture, capture::Parameters},
+};
+use yuvutils_rs::{YuvPackedImage, YuvRange, YuvStandardMatrix, yuyv422_to_rgba};
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+};
+
+const V4L_BUFFERS: u32 = 4;
+// Corto para que detener la sesión no espere a la cámara. v4l no permite
+// reintentar `next()` tras un timeout, así que el stream se recrea.
+const V4L_POLL_TIMEOUT: Duration = Duration::from_millis(500);
+// Tiempo máximo para que la captura directa entregue su primer frame válido
+// antes de recurrir a FFmpeg.
+const DIRECT_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+// Frames consecutivos sin decodificar que delatan un formato incompatible.
+const DIRECT_STARTUP_MAX_FAILURES: u32 = 5;
+
+/// Ubica de nuevo la webcam tras una reconexión, aunque cambie `/dev/videoN`.
+pub(crate) struct CaptureTarget {
+    original_path: String,
+    identity: Option<String>,
+    name: Option<String>,
+}
+
+impl CaptureTarget {
+    pub(crate) fn new(path: &str) -> Self {
+        let name = maski_linux::list_video_devices()
+            .into_iter()
+            .find(|device| device.path == path)
+            .map(|device| device.name);
+        Self {
+            original_path: path.to_string(),
+            identity: maski_linux::video_device_identity(path),
+            name,
+        }
+    }
+
+    pub(crate) fn resolve(&self) -> Option<String> {
+        let physical: Vec<_> = maski_linux::list_video_devices()
+            .into_iter()
+            .filter(|device| !device.is_virtual)
+            .collect();
+        if let Some(identity) = self.identity.as_deref()
+            && let Some(device) = physical.iter().find(|device| {
+                maski_linux::video_device_identity(&device.path).as_deref() == Some(identity)
+            })
+        {
+            return Some(device.path.clone());
+        }
+        if let Some(device) = physical.iter().find(|device| {
+            device.path == self.original_path
+                && self.name.as_deref().is_none_or(|name| device.name == name)
+        }) {
+            return Some(device.path.clone());
+        }
+        let mut matching_names = physical
+            .iter()
+            .filter(|device| self.name.as_deref().is_some_and(|name| device.name == name));
+        let candidate = matching_names.next()?;
+        matching_names
+            .next()
+            .is_none()
+            .then(|| candidate.path.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectFormat {
+    Mjpeg,
+    Yuyv,
+}
+
+impl DirectFormat {
+    fn fourcc(self) -> FourCC {
+        match self {
+            Self::Mjpeg => FourCC::new(b"MJPG"),
+            Self::Yuyv => FourCC::new(b"YUYV"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DirectLayout {
+    format: DirectFormat,
+    width: u32,
+    height: u32,
+    /// Bytes por fila que reporta el driver; puede incluir relleno en YUYV.
+    stride: u32,
+}
+
+enum CaptureBackend {
+    Direct,
+    Ffmpeg(Child),
+}
+
+pub(crate) struct CaptureSession {
+    backend: CaptureBackend,
+    session_stop: Arc<AtomicBool>,
+    pub(crate) frame_rx: Receiver<Arc<Vec<u8>>>,
+    join: JoinHandle<()>,
+}
+
+impl CaptureSession {
+    pub(crate) fn spawn(
+        width: u32,
+        height: u32,
+        fps: u32,
+        camera_path: &str,
+        stop: Arc<AtomicBool>,
+        metrics: SharedStageMetrics,
+    ) -> Result<Self, String> {
+        let session_stop = Arc::new(AtomicBool::new(false));
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
+        let candidates = capture_candidates(width, height, fps, camera_path);
+        let direct_format = candidates.iter().find_map(|format| match format.as_str() {
+            "MJPG" | "JPEG" => Some(DirectFormat::Mjpeg),
+            "YUYV" => Some(DirectFormat::Yuyv),
+            _ => None,
+        });
+        // Sin formatos anunciados se intenta MJPG, el modo habitual a 720p.
+        let direct_format = match (direct_format, candidates.is_empty()) {
+            (Some(format), _) => Some(format),
+            (None, true) => Some(DirectFormat::Mjpeg),
+            (None, false) => None,
+        };
+        if let Some(format) = direct_format {
+            match open_direct(camera_path, width, height, fps, format) {
+                Ok((device, stride)) => {
+                    let layout = DirectLayout {
+                        format,
+                        width,
+                        height,
+                        stride,
+                    };
+                    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+                    let thread_stop = Arc::clone(&session_stop);
+                    let thread_global_stop = Arc::clone(&stop);
+                    let thread_metrics = Arc::clone(&metrics);
+                    let thread_frame_tx = frame_tx.clone();
+                    let join = thread::spawn(move || {
+                        let stopped = || {
+                            thread_global_stop.load(Ordering::Acquire)
+                                || thread_stop.load(Ordering::Acquire)
+                        };
+                        run_direct_capture(
+                            device,
+                            layout,
+                            thread_frame_tx,
+                            ready_tx,
+                            stopped,
+                            thread_metrics,
+                        );
+                    });
+                    let ready = ready_rx
+                        .recv_timeout(DIRECT_STARTUP_TIMEOUT)
+                        .unwrap_or_else(|_| Err("sin frames de la cámara".into()));
+                    match ready {
+                        Ok(()) => {
+                            return Ok(Self {
+                                backend: CaptureBackend::Direct,
+                                session_stop,
+                                frame_rx,
+                                join,
+                            });
+                        }
+                        Err(error) => {
+                            session_stop.store(true, Ordering::Release);
+                            let _ = join.join();
+                            session_stop.store(false, Ordering::Release);
+                            eprintln!("maski: captura V4L2 directa falló ({error}); uso FFmpeg");
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("maski: captura V4L2 directa no disponible ({error}); uso FFmpeg");
+                }
+            }
+        }
+
+        let input_format = candidates.first().map(|format| ffmpeg_input_format(format));
+        let mut child = spawn_ffmpeg_capture(width, height, fps, camera_path, input_format)?;
+        let stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
+        let join = thread::spawn(move || {
+            run_ffmpeg_capture(stdout, width, height, frame_tx, stop, metrics);
+        });
+        Ok(Self {
+            backend: CaptureBackend::Ffmpeg(child),
+            session_stop,
+            frame_rx,
+            join,
+        })
+    }
+
+    /// Indica si la fuente terminó por sí sola (cámara desconectada o FFmpeg caído).
+    pub(crate) fn has_exited(&mut self) -> bool {
+        match &mut self.backend {
+            CaptureBackend::Direct => self.join.is_finished(),
+            CaptureBackend::Ffmpeg(child) => child.try_wait().ok().flatten().is_some(),
+        }
+    }
+
+    pub(crate) fn stop(mut self) {
+        self.session_stop.store(true, Ordering::Release);
+        if let CaptureBackend::Ffmpeg(child) = &mut self.backend {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = self.join.join();
+    }
+}
+
+fn open_direct(
+    camera_path: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    format: DirectFormat,
+) -> io::Result<(Device, u32)> {
+    let device = Device::with_path(camera_path)?;
+    let mut requested = device.format()?;
+    requested.width = width;
+    requested.height = height;
+    requested.fourcc = format.fourcc();
+    let actual = device.set_format(&requested)?;
+    if actual.width != width || actual.height != height || actual.fourcc != format.fourcc() {
+        return Err(io::Error::other(format!(
+            "la cámara entregó {}x{} {} en lugar de {width}x{height} {}",
+            actual.width,
+            actual.height,
+            actual.fourcc,
+            format.fourcc()
+        )));
+    }
+    // Algunas cámaras no aceptan fijar FPS; se conserva su valor por defecto.
+    let _ = device.set_params(&Parameters::with_fps(fps));
+    Ok((device, actual.stride))
+}
+
+fn run_direct_capture(
+    device: Device,
+    layout: DirectLayout,
+    frame_tx: SyncSender<Arc<Vec<u8>>>,
+    ready_tx: SyncSender<Result<(), String>>,
+    stopped: impl Fn() -> bool,
+    metrics: SharedStageMetrics,
+) {
+    let DirectLayout {
+        format,
+        width,
+        height,
+        stride,
+    } = layout;
+    let frame_bytes = width as usize * height as usize * 4;
+    let mut previous_timestamp = None::<Duration>;
+    let mut jpeg_scratch = Vec::new();
+    // Hasta el primer frame válido, el hilo informa a `spawn` si la captura
+    // directa sirve; después los errores sólo descartan frames.
+    let mut ready_tx = Some(ready_tx);
+    let mut startup_failures = 0;
+    'session: while !stopped() {
+        let mut stream = match MmapStream::with_buffers(&device, Type::VideoCapture, V4L_BUFFERS) {
+            Ok(stream) => stream,
+            Err(error) => {
+                if let Some(ready_tx) = ready_tx.take() {
+                    let _ = ready_tx.send(Err(error.to_string()));
+                }
+                break;
+            }
+        };
+        stream.set_timeout(V4L_POLL_TIMEOUT);
+        loop {
+            if stopped() {
+                break 'session;
+            }
+            let (buffer, meta) = match stream.next() {
+                Ok(next) => next,
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue 'session,
+                Err(error) => {
+                    if let Some(ready_tx) = ready_tx.take() {
+                        let _ = ready_tx.send(Err(error.to_string()));
+                    }
+                    break 'session;
+                }
+            };
+            if meta.flags.contains(Flags::ERROR) {
+                continue;
+            }
+            // El timestamp del driver separa la cadencia real de la cámara del
+            // tiempo que tardamos en leerla.
+            let timestamp = Duration::from_secs(meta.timestamp.sec as u64)
+                + Duration::from_micros(meta.timestamp.usec as u64);
+            if let Some(previous) = previous_timestamp
+                && let Some(interval) = timestamp.checked_sub(previous)
+            {
+                record_stage(&metrics, Stage::Capture, interval);
+            }
+            previous_timestamp = Some(timestamp);
+
+            let used = (meta.bytesused as usize).min(buffer.len());
+            let decode_started = Instant::now();
+            let mut frame = vec![0_u8; frame_bytes];
+            let decoded = match format {
+                DirectFormat::Mjpeg => {
+                    let jpeg = with_huffman_tables(&buffer[..used], &mut jpeg_scratch);
+                    decode_mjpeg(jpeg, width, height, &mut frame)
+                }
+                DirectFormat::Yuyv => {
+                    decode_yuyv(&buffer[..used], width, height, stride, &mut frame)
+                }
+            };
+            // Frames MJPG corruptos aparecen ocasionalmente en USB; se descartan.
+            if let Err(error) = decoded {
+                if ready_tx.is_some() {
+                    startup_failures += 1;
+                    if startup_failures >= DIRECT_STARTUP_MAX_FAILURES {
+                        let _ = ready_tx.take().map(|ready| ready.send(Err(error)));
+                        break 'session;
+                    }
+                }
+                continue;
+            }
+            if let Some(ready_tx) = ready_tx.take() {
+                let _ = ready_tx.send(Ok(()));
+            }
+            record_stage(&metrics, Stage::Decode, decode_started.elapsed());
+            match frame_tx.try_send(Arc::new(frame)) {
+                Ok(()) | Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Disconnected(_)) => break 'session,
+            }
+        }
+    }
+}
+
+/// Muchas webcams omiten las tablas Huffman en MJPG porque el estándar
+/// (OpenDML) fija las del Anexo K.3. Si el frame no trae DHT, se insertan antes
+/// del SOS, como hace FFmpeg.
+fn with_huffman_tables<'a>(jpeg: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+    let segments = jpeg_segments(jpeg);
+    if segments.iter().any(|(marker, _)| *marker == 0xC4) {
+        return jpeg;
+    }
+    let Some(&(_, start_of_scan)) = segments.iter().find(|(marker, _)| *marker == 0xDA) else {
+        return jpeg;
+    };
+    scratch.clear();
+    scratch.extend_from_slice(&jpeg[..start_of_scan]);
+    scratch.extend_from_slice(standard_huffman_tables());
+    scratch.extend_from_slice(&jpeg[start_of_scan..]);
+    scratch
+}
+
+/// Marcadores y posiciones de los segmentos de cabecera, hasta el SOS incluido.
+fn jpeg_segments(jpeg: &[u8]) -> Vec<(u8, usize)> {
+    let mut segments = Vec::new();
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return segments;
+    }
+    let mut position = 2;
+    while position + 4 <= jpeg.len() && jpeg[position] == 0xFF {
+        let marker = jpeg[position + 1];
+        if marker == 0xFF {
+            position += 1;
+            continue;
+        }
+        segments.push((marker, position));
+        if marker == 0xDA {
+            break;
+        }
+        let length = u16::from_be_bytes([jpeg[position + 2], jpeg[position + 3]]) as usize;
+        position += 2 + length;
+    }
+    segments
+}
+
+/// Segmentos DHT del Anexo K.3, tomados del codificador de `image`, que usa
+/// exactamente esas tablas.
+fn standard_huffman_tables() -> &'static [u8] {
+    static TABLES: OnceLock<Vec<u8>> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut jpeg = Vec::new();
+        let _ = JpegEncoder::new(&mut jpeg).encode(&[0; 8 * 8 * 3], 8, 8, ExtendedColorType::Rgb8);
+        let segments = jpeg_segments(&jpeg);
+        segments
+            .iter()
+            .filter(|(marker, _)| *marker == 0xC4)
+            .flat_map(|&(_, start)| {
+                let length = u16::from_be_bytes([jpeg[start + 2], jpeg[start + 3]]) as usize;
+                jpeg[start..start + 2 + length].to_vec()
+            })
+            .collect()
+    })
+}
+
+fn decode_mjpeg(jpeg: &[u8], width: u32, height: u32, rgba: &mut [u8]) -> Result<(), String> {
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(width as usize)
+        .set_max_height(height as usize);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    decoder
+        .decode_headers()
+        .map_err(|error| error.to_string())?;
+    let dimensions = decoder.dimensions().ok_or("JPEG sin dimensiones")?;
+    if dimensions != (width as usize, height as usize) {
+        return Err(format!(
+            "JPEG de {dimensions:?}, se esperaba {width}x{height}"
+        ));
+    }
+    decoder.decode_into(rgba).map_err(|error| error.to_string())
+}
+
+fn decode_yuyv(
+    yuyv: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    rgba: &mut [u8],
+) -> Result<(), String> {
+    let stride = stride.max(width * 2);
+    if yuyv.len() < (stride * height) as usize {
+        return Err("frame YUYV incompleto".into());
+    }
+    let image = YuvPackedImage {
+        yuy: yuyv,
+        yuy_stride: stride,
+        width,
+        height,
+    };
+    yuyv422_to_rgba(
+        &image,
+        rgba,
+        width * 4,
+        YuvRange::Limited,
+        YuvStandardMatrix::Bt601,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn run_ffmpeg_capture(
+    mut stdout: impl Read,
+    width: u32,
+    height: u32,
+    frame_tx: SyncSender<Arc<Vec<u8>>>,
+    stop: Arc<AtomicBool>,
+    metrics: SharedStageMetrics,
+) {
+    let frame_bytes = width as usize * height as usize * 4;
+    let mut previous_frame = None::<Instant>;
+    while !stop.load(Ordering::Acquire) {
+        let mut frame = vec![0_u8; frame_bytes];
+        if stdout.read_exact(&mut frame).is_err() {
+            break;
+        }
+        let received = Instant::now();
+        if let Some(previous) = previous_frame {
+            record_stage(&metrics, Stage::Capture, received - previous);
+        }
+        previous_frame = Some(received);
+        match frame_tx.try_send(Arc::new(frame)) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => break,
+        }
+    }
+}
+
+fn spawn_ffmpeg_capture(
+    width: u32,
+    height: u32,
+    fps: u32,
+    camera_path: &str,
+    input_format: Option<String>,
+) -> Result<Child, String> {
+    let size = format!("{width}x{height}");
+    let fps_string = fps.to_string();
+    let mut command = Command::new("ffmpeg");
+    command.args(["-hide_banner", "-loglevel", "error", "-f", "v4l2"]);
+    if let Some(input_format) = input_format.as_deref() {
+        command.args(["-input_format", input_format]);
+    }
+    command
+        .args([
+            "-framerate",
+            &fps_string,
+            "-video_size",
+            &size,
+            "-i",
+            camera_path,
+            "-an",
+            "-vf",
+            "format=rgba",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("No se pudo abrir {camera_path} con FFmpeg: {error}"))
+}
+
+/// Formatos de pixel que la cámara anuncia para el modo pedido, del preferido
+/// (MJPG) al menos conveniente.
+fn capture_candidates(width: u32, height: u32, fps: u32, camera_path: &str) -> Vec<String> {
+    let Ok(formats) = maski_linux::list_video_formats(camera_path) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<_> = formats
+        .into_iter()
+        .filter(|format| {
+            format.width == width
+                && format.height == height
+                && (format.frame_rates.is_empty() || format.frame_rates.contains(&fps))
+        })
+        .map(|format| format.pixel_format)
+        .collect();
+    candidates.sort_by_key(|format| match format.as_str() {
+        "MJPG" | "JPEG" => 0,
+        "YUYV" => 1,
+        _ => 2,
+    });
+    candidates.dedup();
+    candidates
+}
+
+fn ffmpeg_input_format(pixel_format: &str) -> String {
+    match pixel_format {
+        "MJPG" | "JPEG" => "mjpeg".to_string(),
+        "YUYV" => "yuyv422".to_string(),
+        "H264" => "h264".to_string(),
+        value => value.to_ascii_lowercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbImage;
+
+    fn encode_jpeg(image: &RgbImage) -> Vec<u8> {
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(image)
+            .unwrap();
+        jpeg
+    }
+
+    /// Simula una webcam que omite las tablas Huffman (LifeCam HD-3000).
+    fn strip_huffman_tables(jpeg: &[u8]) -> Vec<u8> {
+        let segments = jpeg_segments(jpeg);
+        let mut stripped = jpeg.to_vec();
+        for &(_, start) in segments.iter().rev().filter(|(marker, _)| *marker == 0xC4) {
+            let length = u16::from_be_bytes([jpeg[start + 2], jpeg[start + 3]]) as usize;
+            stripped.drain(start..start + 2 + length);
+        }
+        stripped
+    }
+
+    #[test]
+    fn decodes_mjpeg_frames_without_huffman_tables() {
+        let jpeg = encode_jpeg(&RgbImage::from_pixel(16, 8, image::Rgb([30, 160, 220])));
+        let stripped = strip_huffman_tables(&jpeg);
+        assert!(
+            !jpeg_segments(&stripped)
+                .iter()
+                .any(|(marker, _)| *marker == 0xC4)
+        );
+
+        let mut scratch = Vec::new();
+        let mut rgba = vec![0; 16 * 8 * 4];
+        decode_mjpeg(
+            with_huffman_tables(&stripped, &mut scratch),
+            16,
+            8,
+            &mut rgba,
+        )
+        .unwrap();
+        assert!(rgba[0].abs_diff(30) <= 4 && rgba[1].abs_diff(160) <= 4);
+    }
+
+    #[test]
+    fn keeps_jpeg_frames_that_already_have_huffman_tables() {
+        let jpeg = encode_jpeg(&RgbImage::new(8, 8));
+        let mut scratch = Vec::new();
+        assert_eq!(with_huffman_tables(&jpeg, &mut scratch), jpeg.as_slice());
+    }
+
+    #[test]
+    fn decodes_mjpeg_frames_to_rgba() {
+        let jpeg = encode_jpeg(&RgbImage::from_pixel(16, 8, image::Rgb([200, 40, 40])));
+        let mut rgba = vec![0; 16 * 8 * 4];
+        decode_mjpeg(&jpeg, 16, 8, &mut rgba).unwrap();
+        let pixel = &rgba[..4];
+        assert!(pixel[0].abs_diff(200) <= 4 && pixel[1].abs_diff(40) <= 4);
+        assert_eq!(pixel[3], 255);
+    }
+
+    #[test]
+    fn rejects_mjpeg_frames_with_unexpected_size() {
+        let jpeg = encode_jpeg(&RgbImage::new(16, 8));
+        let mut rgba = vec![0; 32 * 8 * 4];
+        assert!(decode_mjpeg(&jpeg, 32, 8, &mut rgba).is_err());
+    }
+
+    #[test]
+    fn decodes_yuyv_gray_to_rgba() {
+        // Y=126, U=V=128 es gris medio en rango limitado BT.601.
+        let yuyv = [126, 128, 126, 128].repeat(4);
+        let mut rgba = vec![0; 4 * 2 * 4];
+        decode_yuyv(&yuyv, 4, 2, 8, &mut rgba).unwrap();
+        for pixel in rgba.chunks_exact(4) {
+            assert!(pixel[0].abs_diff(128) <= 3);
+            assert_eq!(pixel[0], pixel[1]);
+            assert_eq!(pixel[1], pixel[2]);
+            assert_eq!(pixel[3], 255);
+        }
+    }
+
+    #[test]
+    fn prefers_mjpeg_for_ffmpeg_fallback_names() {
+        assert_eq!(ffmpeg_input_format("MJPG"), "mjpeg");
+        assert_eq!(ffmpeg_input_format("YUYV"), "yuyv422");
+        assert_eq!(ffmpeg_input_format("NV12"), "nv12");
+    }
+}

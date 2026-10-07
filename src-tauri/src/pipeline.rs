@@ -1,4 +1,5 @@
 use crate::{
+    capture::{CaptureSession, CaptureTarget},
     models::ModelDescriptor,
     types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
 };
@@ -15,13 +16,13 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::{
     collections::VecDeque,
-    io::{Read, Write},
+    io::Write,
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -82,8 +83,9 @@ impl LatencyWindow {
 }
 
 #[derive(Clone, Copy)]
-enum Stage {
+pub(crate) enum Stage {
     Capture,
+    Decode,
     Preprocess,
     Inference,
     Postprocess,
@@ -95,8 +97,8 @@ const MODEL_STAGES: [Stage; 3] = [Stage::Preprocess, Stage::Inference, Stage::Po
 
 /// Ventanas móviles compartidas por los hilos de captura, inferencia y salida.
 /// Cada hilo registra su propia etapa; el bucle principal las publica.
-struct StageMetrics {
-    windows: [LatencyWindow; 6],
+pub(crate) struct StageMetrics {
+    windows: [LatencyWindow; 7],
 }
 
 impl StageMetrics {
@@ -124,6 +126,7 @@ impl StageMetrics {
         let stage = |stage: Stage| self.windows[stage as usize].summary();
         StageLatencies {
             capture: stage(Stage::Capture),
+            decode: stage(Stage::Decode),
             preprocess: stage(Stage::Preprocess),
             inference: stage(Stage::Inference),
             postprocess: stage(Stage::Postprocess),
@@ -133,9 +136,9 @@ impl StageMetrics {
     }
 }
 
-type SharedStageMetrics = Arc<Mutex<StageMetrics>>;
+pub(crate) type SharedStageMetrics = Arc<Mutex<StageMetrics>>;
 
-fn record_stage(metrics: &SharedStageMetrics, stage: Stage, elapsed: Duration) {
+pub(crate) fn record_stage(metrics: &SharedStageMetrics, stage: Stage, elapsed: Duration) {
     if let Ok(mut metrics) = metrics.lock() {
         metrics.record(stage, elapsed);
     }
@@ -1176,10 +1179,7 @@ fn run_pipeline(
         let frame = match received {
             Ok(frame) => frame,
             Err(RecvTimeoutError::Timeout) => {
-                let exited = capture
-                    .as_mut()
-                    .and_then(|session| session.child.try_wait().ok().flatten())
-                    .is_some();
+                let exited = capture.as_mut().is_some_and(CaptureSession::has_exited);
                 if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
                     continue;
                 }
@@ -1291,105 +1291,6 @@ fn run_pipeline(
         let _ = app.emit("engine-status-changed", status);
     }
     Ok(())
-}
-
-struct CaptureTarget {
-    original_path: String,
-    identity: Option<String>,
-    name: Option<String>,
-}
-
-impl CaptureTarget {
-    fn new(path: &str) -> Self {
-        let name = maski_linux::list_video_devices()
-            .into_iter()
-            .find(|device| device.path == path)
-            .map(|device| device.name);
-        Self {
-            original_path: path.to_string(),
-            identity: maski_linux::video_device_identity(path),
-            name,
-        }
-    }
-
-    fn resolve(&self) -> Option<String> {
-        let physical: Vec<_> = maski_linux::list_video_devices()
-            .into_iter()
-            .filter(|device| !device.is_virtual)
-            .collect();
-        if let Some(identity) = self.identity.as_deref()
-            && let Some(device) = physical.iter().find(|device| {
-                maski_linux::video_device_identity(&device.path).as_deref() == Some(identity)
-            })
-        {
-            return Some(device.path.clone());
-        }
-        if let Some(device) = physical.iter().find(|device| {
-            device.path == self.original_path
-                && self.name.as_deref().is_none_or(|name| device.name == name)
-        }) {
-            return Some(device.path.clone());
-        }
-        let mut matching_names = physical
-            .iter()
-            .filter(|device| self.name.as_deref().is_some_and(|name| device.name == name));
-        let candidate = matching_names.next()?;
-        matching_names
-            .next()
-            .is_none()
-            .then(|| candidate.path.clone())
-    }
-}
-
-struct CaptureSession {
-    child: Child,
-    frame_rx: Receiver<Arc<Vec<u8>>>,
-    join: JoinHandle<()>,
-}
-
-impl CaptureSession {
-    fn spawn(
-        width: u32,
-        height: u32,
-        fps: u32,
-        camera_path: &str,
-        stop: Arc<AtomicBool>,
-        metrics: SharedStageMetrics,
-    ) -> Result<Self, String> {
-        let mut child = spawn_capture(width, height, fps, camera_path)?;
-        let mut stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
-        let frame_bytes = width as usize * height as usize * 4;
-        let (frame_tx, frame_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
-        let join = thread::spawn(move || {
-            let mut previous_frame = None::<Instant>;
-            while !stop.load(Ordering::Acquire) {
-                let mut frame = vec![0_u8; frame_bytes];
-                if stdout.read_exact(&mut frame).is_err() {
-                    break;
-                }
-                let received = Instant::now();
-                if let Some(previous) = previous_frame {
-                    record_stage(&metrics, Stage::Capture, received - previous);
-                }
-                previous_frame = Some(received);
-                match frame_tx.try_send(Arc::new(frame)) {
-                    Ok(()) | Err(TrySendError::Full(_)) => {}
-                    Err(TrySendError::Disconnected(_)) => break,
-                }
-            }
-        });
-        Ok(Self {
-            child,
-            frame_rx,
-            join,
-        })
-    }
-
-    fn stop(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = self.join.join();
-    }
 }
 
 fn disconnect_capture(
@@ -1506,64 +1407,6 @@ fn encode_preview_frame(
         width: source_width,
         height: source_height,
     })
-}
-
-fn spawn_capture(width: u32, height: u32, fps: u32, camera_path: &str) -> Result<Child, String> {
-    let size = format!("{width}x{height}");
-    let fps_string = fps.to_string();
-    let input_format = capture_input_format(width, height, fps, camera_path);
-    let mut command = Command::new("ffmpeg");
-    command.args(["-hide_banner", "-loglevel", "error", "-f", "v4l2"]);
-    if let Some(input_format) = input_format.as_deref() {
-        command.args(["-input_format", input_format]);
-    }
-    command
-        .args([
-            "-framerate",
-            &fps_string,
-            "-video_size",
-            &size,
-            "-i",
-            camera_path,
-            "-an",
-            "-vf",
-            "format=rgba",
-            "-pix_fmt",
-            "rgba",
-            "-f",
-            "rawvideo",
-            "-",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("No se pudo abrir {} con FFmpeg: {error}", camera_path))
-}
-
-fn capture_input_format(width: u32, height: u32, fps: u32, camera_path: &str) -> Option<String> {
-    let mut candidates: Vec<_> = maski_linux::list_video_formats(camera_path)
-        .ok()?
-        .into_iter()
-        .filter(|format| {
-            format.width == width
-                && format.height == height
-                && (format.frame_rates.is_empty() || format.frame_rates.contains(&fps))
-        })
-        .collect();
-    candidates.sort_by_key(|format| match format.pixel_format.as_str() {
-        "MJPG" | "JPEG" => 0,
-        "YUYV" => 1,
-        _ => 2,
-    });
-    candidates
-        .first()
-        .map(|format| match format.pixel_format.as_str() {
-            "MJPG" | "JPEG" => "mjpeg".to_string(),
-            "YUYV" => "yuyv422".to_string(),
-            "H264" => "h264".to_string(),
-            value => value.to_ascii_lowercase(),
-        })
 }
 
 fn spawn_output(config: &PipelineConfig) -> Result<Child, String> {
