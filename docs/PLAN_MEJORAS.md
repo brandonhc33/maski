@@ -133,6 +133,9 @@ captura, así que se empieza por ahí.
 8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
    al 256×144 actual con 1,0 (`InferencePreprocessor::preprocess` y
    `RvmSegmenter::infer`). Adoptar sólo si mejora bordes sin perder FPS.
+   Candidato implementado y medido (`RvmInput::REFINED`, sólo seleccionable en
+   pruebas); sostiene 30 FPS y ~30 máscaras/s. **Falta evidencia visual y la
+   decisión del usuario**: el predeterminado sigue siendo 256×144 con 1,0.
 
 Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
 y sin procesos FFmpeg en el camino normal.
@@ -720,6 +723,150 @@ La prueba de diez minutos en CPU sigue explícitamente aplazada por el usuario:
 el criterio de Fase 1 permanece pendiente y no bloqueó este punto. No se
 ejecuta esa prueba ni se implementa 1.8, el refinador u otras fases. FFmpeg
 continúa opcional. No se realiza push.
+
+### Evaluación de 1.8 — Refinador RVM (07-10-2026)
+
+**Formas reales.** Se inspeccionaron los dos modelos instalados (hashes
+iguales al registro) con el mismo `ort` 2.0.0-rc.12, en FP32/CPU, FP32/CUDA y
+FP16/CUDA. Todas las dimensiones espaciales son simbólicas. Con `src` 256×144
+y ratio 1,0, `pha` mide 144×256. Con `src` 640×360 y ratio 0,4, **`pha` mide
+360×640**: el refinador devuelve el alfa al tamaño de `src`. Los estados no
+cambian entre ambas (C×H×W: `r1o` 16×72×128, `r2o` 20×36×64, `r3o`
+40×18×32, `r4o` 64×9×16) porque la red base trabaja a 256×144 internos.
+`fgr` también sale a 640×360; CUDA no lo solicita y CPU lo descarta.
+
+**Usos de la resolución revisados.** `INFERENCE_WIDTH/HEIGHT` se usaban en el
+tensor `src`, el preproceso, `process_alpha` (morfología, feather y tamaño de
+la máscara) y los mapas de interpolación del `Compositor`, además de pruebas.
+El compositor construía `mask_x/mask_y` para 256×144 pero indexaba con
+`mask.width`: con una máscara de 640 px no habría fallado, sino que habría
+muestreado sólo su esquina superior izquierda. No se cambió la constante
+globalmente; se sustituyó por `RvmInput { width, height, downsample_ratio }`:
+
+- `RvmInput::BASE` (256×144, 1,0) es el predeterminado del producto
+  (`start_engine` lo pasa en `PipelineConfig`). `RvmInput::REFINED` (640×360,
+  0,4) es el candidato; sólo lo selecciona `MASKI_SOAK_REFINER=1` en pruebas.
+  La entrada pertenece al pipeline y se conserva al cambiar de modelo.
+- `InferencePreprocessor` reduce al tamaño de `src` con el mismo bilineal
+  filtrado y RGB planar NCHW normalizado, ignorando alfa.
+- `infer_rvm` construye `src` y el ratio desde la entrada. `take_rvm_outputs`
+  toma las dimensiones de la forma de `pha` (exige `[1, 1, alto, ancho]`) y
+  devuelve `RvmAlpha`; no supone el tamaño anterior. El resto del contrato
+  ONNX de 1.6–1.7 no cambia: hilos, `Level3`, ceros y salidas propietarias,
+  `Session::run` en CPU, binding CUDA con `r1o..r4o` en GPU y `pha` en CPU,
+  sincronizaciones, limpieza y conservación de estados ante errores.
+- `process_alpha` usa las dimensiones del alfa. Umbral y transición no son
+  espaciales y no cambian; los radios de morfología y feather se escalan por
+  `ancho / 256` para cubrir la misma fracción del frame (factor 1 en BASE).
+- `TemporalMaskSmoother` ya reiniciaba el historial al cambiar de tamaño;
+  se añade una prueba. Reconexión y cambio de modelo siguen reiniciando
+  estados e historial.
+- El `Compositor` reconstruye sus mapas cuando cambia el tamaño de la
+  máscara; la máscara oculta pasa a ser de 1×1, totalmente transparente.
+
+**Problema nuevo corregido.** La primera medición del candidato mostró el
+posproceso en 4,5–5,4 ms p50 (0,4–0,5 en BASE): morfología y desenfoque de
+caja eran O(n·r) y el candidato tiene 6,25 veces más píxeles y radios
+2,5 veces mayores. En una microprueba release llegaba a 9,5–12,9 ms con
+sensibilidad o bordes no predeterminados. Se reescriben en O(n): suma
+deslizante y van Herk/Gil-Werman, recorriendo filas contiguas también en la
+pasada vertical. La morfología da resultados idénticos a la anterior y el
+desenfoque difiere como mucho 1e-5 (la implementación anterior queda como
+oráculo en pruebas). Microprueba orientativa, 200 iteraciones:
+
+| `process_alpha` | 256×144 antes → después | 640×360 antes → después |
+| --- | --- | --- |
+| Sensibilidad 65, bordes 42 | 0,52 → 0,23 ms | 5,07 → 1,93 ms |
+| Sensibilidad 100, bordes 42 | 0,90 → 0,47 ms | 9,48 → 3,17 ms |
+| Sensibilidad 30, bordes 100 | 1,03 → 0,48 ms | 12,87 → 3,23 ms |
+
+**Pruebas.** Los preprocesos y el ciclo recurrente FP32/CPU, FP32/CUDA y
+FP16/CUDA se ejecutan con ambas entradas: paridad con el oráculo de copias
+(mismo tamaño y ratio, tolerancia 1e-5), dimensiones de `pha`, residencia
+GPU, outputs retenidos sin modificar, error de entrada y de rank en el
+binding, recuperación, reinicio y propiedad. Las pruebas nuevas cubren el
+tamaño y los radios escalados del posproceso, máscaras de ambos tamaños y
+su ausencia en el compositor, el reinicio temporal al cambiar de tamaño y
+la equivalencia de los filtros deslizantes. El soak informa máscaras nuevas
+por segundo mediante un contador interno de `PipelineHandle`: los FPS
+publicados no esperan a la inferencia y no revelarían una máscara más lenta.
+
+**Comparación.** Mismo binario release para cada par, cambiando sólo
+`MASKI_SOAK_REFINER`. LifeCam `/dev/video0`, salida `/dev/video10`, MJPG
+1280×720/30, Fluidez, efectos por defecto (desenfoque 48, sensibilidad 65,
+bordes 42, temporal 65), sin espejos, vista previa ni consumidor; 40 s y
+cambio al mismo modelo a los 2 s. Se identificaron los dispositivos y se
+comprobaron Maski cerrado y nodos libres antes de cada muestra, sin
+compilaciones concurrentes. La GPU también atendía el escritorio.
+
+```bash
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+# candidato: añadir MASKI_SOAK_REFINER=1
+# FP32/CPU: MASKI_SOAK_CPU=1 · FP16/CUDA: MASKI_SOAK_MODEL=rvm-mobilenetv3-fp16
+```
+
+| Etapa p50/p95 ms | CPU BASE | CPU REFINED | FP32/CUDA BASE | FP32/CUDA REFINED | FP16/CUDA BASE | FP16/CUDA REFINED |
+| --- | --- | --- | --- | --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 | 32,0 / 36,0 | 32,0 / 36,0 | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 3,9 / 6,2 | 4,0 / 6,9 | 2,6 / 2,9 | 2,6 / 2,9 | 2,6 / 3,0 | 2,6 / 2,9 |
+| Preproceso | 0,7 / 1,4 | 1,6 / 2,9 | 0,5 / 0,8 | 1,2 / 1,7 | 0,5 / 0,7 | 1,2 / 1,8 |
+| Inferencia | 20,9 / 25,6 | 21,6 / 27,5 | 5,2 / 12,5 | 5,8 / 14,5 | 7,3 / 10,9 | 9,9 / 12,6 |
+| Posproceso | 0,3 / 0,4 | 1,6 / 2,3 | 0,2 / 0,3 | 1,3 / 1,6 | 0,2 / 0,2 | 1,3 / 1,6 |
+| Composición | 5,1 / 7,3 | 5,1 / 7,6 | 3,2 / 3,9 | 3,3 / 4,2 | 3,2 / 4,2 | 3,3 / 4,0 |
+| Conversión | 0,7 / 1,1 | 0,6 / 1,1 | 0,4 / 0,7 | 0,4 / 0,7 | 0,4 / 0,6 | 0,5 / 0,7 |
+| Escritura | 0,3 / 0,4 | 0,2 / 0,4 | 0,2 / 0,3 | 0,2 / 0,3 | 0,2 / 0,3 | 0,2 / 0,3 |
+
+| Resultado | CPU BASE | CPU REFINED | FP32/CUDA BASE | FP32/CUDA REFINED | FP16/CUDA BASE | FP16/CUDA REFINED |
+| --- | --- | --- | --- | --- | --- | --- |
+| FPS min/prom/max | 30/30,0/30 | 30/30,0/30 | 30/30,0/30 | 30/30,0/30 | 30/30,0/30 | 30/30,0/30 |
+| Máscaras/s (32→40 s) | 30,0 | 29,8 | 29,9 | 29,9 | 29,9 | 30,1 |
+| RSS a 32 / 40 s, KiB | 189 012 / 189 016 | 193 704 / 193 708 | 1 170 340 / 1 170 344 | 1 180 388 / 1 180 392 | 1 573 504 / 1 572 492 | 1 582 592 / 1 582 596 |
+| Variación RSS reportada | +68 KiB | +68 KiB | +68 KiB | +36 KiB | −948 KiB | +40 KiB |
+
+Las seis muestras pasan con 30 FPS publicados y sin perder máscaras. El
+candidato añade 0,6–1,1 ms p50 de preproceso y 1,1–1,3 ms de posproceso. La
+inferencia sube 0,7 ms p50 en CPU, 0,6 en FP32/CUDA y 2,6 en FP16/CUDA; esta
+última incluye convertir a `f16` una fuente 6,25 veces mayor. En CPU, la suma
+de p95 del hilo de inferencia (2,9 + 27,5 + 2,3 = 32,7 ms) queda muy cerca de
+un frame de 33,3 ms: el margen es escaso aunque la muestra mantuviera 29,8
+máscaras/s. El RSS final es 4,6–9,8 MiB mayor con el candidato y estable
+dentro de cada muestra; no se mide VRAM. La mejora del posproceso también
+se aplica a BASE.
+
+Dos soaks adicionales con el candidato cambian en vivo entre precisiones a
+los 2 s. Pasan con backend CUDA final, mensaje de modelo cambiado y 30 FPS:
+
+| Cambio con REFINED | Máscaras/s | Inferencia final p50/p95 ms | RSS a 32 / 40 s, KiB | Delta |
+| --- | --- | --- | --- | --- |
+| FP32→FP16 | 30,0 | 10,7 / 13,7 | 1 714 804 / 1 714 812 | +72 KiB |
+| FP16→FP32 | 29,9 | 6,1 / 15,0 | 1 727 892 / 1 727 900 | +72 KiB |
+
+Una serie previa, con los filtros O(n·r), dio el mismo resultado de FPS y
+máscaras/s y es la que detectó el coste del posproceso; no se mezcla con
+estas tablas. Los percentiles son ventanas móviles finales de 300 muestras,
+y las máscaras/s se calculan entre las muestras de 32 y 40 s. Las consultas
+de RSS impresas son posteriores a las usadas para el delta.
+
+**Límites y decisión pendiente.** Estas mediciones sólo establecen que el
+candidato cabe en el presupuesto de 30 FPS en este equipo. **No hay evidencia
+visual**: no se atribuye mejora de bordes a las pruebas sintéticas ni a las
+latencias, y no se capturaron imágenes de la cámara del usuario. Para la
+comparación visual queda una prueba ignorada que procesa los mismos frames
+de la webcam con ambas entradas (modelo, preproceso e historial temporal
+propios) y guarda `camara.png`, `mascara-<tamaño>.png` y
+`composicion-<tamaño>.png` sobre fondo verde:
+
+```bash
+MASKI_REFINER_COMPARISON_DIR=/tmp/maski-refinador cargo test --release -p maski-app exports_refiner_comparison -- --ignored --nocapture
+# opcionales: MASKI_SOAK_MODEL, MASKI_SOAK_CPU=1, MASKI_REFINER_COMPARISON_FRAMES (90)
+```
+
+Antes de adoptarlo deben decidirse además: si aplicar el refinador también
+con capturas menores que 640×360 (hoy se ampliarían), y el margen en CPU.
+No se ejecutó la prueba de diez minutos en CPU, aplazada por el usuario: el
+criterio de Fase 1 sigue pendiente. No se prueba vista previa nativa,
+consumidor real ni desconexión física. **1.8 queda abierta** hasta la
+evidencia visual y la decisión del usuario. No se adelantan otras fases.
 
 ## Fase 2 — Interfaz compacta sin scroll
 

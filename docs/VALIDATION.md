@@ -303,3 +303,39 @@ y ambos nodos libres al finalizar. **1.7 queda completada**; la prueba de
 diez minutos en CPU sigue aplazada por el usuario y el criterio de Fase 1
 permanece pendiente. No se implementan 1.8 ni otras fases. FFmpeg continúa
 opcional al iniciar.
+
+## Refinador RVM, evaluación de Fase 1.8 (07-10-2026)
+
+Con los dos modelos instalados, en FP32/CPU, FP32/CUDA y FP16/CUDA, `src`
+640×360 con ratio 0,4 produce `pha` de **640×360**; con 256×144 y 1,0, de
+256×144. Los cuatro estados recurrentes tienen la misma forma en ambas. Se
+implementa el candidato `RvmInput::REFINED` sin cambiar el predeterminado
+(`RvmInput::BASE`): dimensiones de máscara tomadas de `pha`, radios del
+posproceso escalados por ancho, mapas del compositor por tamaño de máscara
+y morfología/desenfoque O(n). El contrato ONNX de 1.6–1.7 se conserva.
+
+Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: **50 aprobadas y seis ignoradas**. Las pruebas
+release FP32/CUDA y FP16/CUDA de ciclo recurrente, ahora con ambas
+entradas, pasan ejecutadas explícitamente y en secuencia. No hay cambios
+frontend; no se repiten check, build ni Chromium.
+
+Los soaks release de 40 s comparan BASE y REFINED con el mismo binario y
+condiciones (LifeCam MJPG 1280×720/30, Fluidez, efectos por defecto, sin
+vista previa ni consumidor, sin compilaciones concurrentes). Los seis pasan
+con 30/30,0/30 FPS y 29,8–30,1 máscaras nuevas por segundo. El candidato
+añade ≈1 ms de preproceso, ≈1,2 ms de posproceso e inferencia +0,7 (CPU),
++0,6 (FP32/CUDA) y +2,6 ms p50 (FP16/CUDA). En CPU el p95 sumado del hilo de
+inferencia queda en 32,7 ms, cerca del presupuesto de 33,3 ms. Los cambios
+en vivo FP32↔FP16 con el candidato pasan con CUDA y 30 FPS. Una serie previa
+detectó un posproceso de 4,5–5,4 ms con los filtros O(n·r) y se corrigió
+antes de esta medición. Tablas en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#evaluación-de-18--refinador-rvm-07-10-2026).
+Se comprobó Maski detenido y nodos libres antes y después.
+
+No hay evidencia visual: no se atribuye mejora de bordes a pruebas
+sintéticas ni a latencias, y no se capturaron imágenes de la cámara. La
+prueba ignorada `exports_refiner_comparison` permite generarla. **1.8 sigue
+abierta** hasta esa revisión y la decisión del usuario. La prueba de diez
+minutos en CPU sigue aplazada y el criterio de Fase 1, pendiente.

@@ -27,7 +27,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -35,10 +35,42 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
-// 256×144 conserva una carga razonable en CPU, pero entrega 2,56 veces más
-// detalle que el antiguo 160×90 en bordes, cabello y objetos cercanos.
-const INFERENCE_WIDTH: usize = 256;
-const INFERENCE_HEIGHT: usize = 144;
+/// Tamaño de `src` y `downsample_ratio` que recibe RVM. La red base trabaja a
+/// `src × ratio` y el refinador devuelve `pha` al tamaño de `src`; los estados
+/// recurrentes dependen sólo de la resolución interna.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RvmInput {
+    pub width: usize,
+    pub height: usize,
+    pub downsample_ratio: f32,
+}
+
+impl RvmInput {
+    // 256×144 conserva una carga razonable en CPU, pero entrega 2,56 veces más
+    // detalle que el antiguo 160×90 en bordes, cabello y objetos cercanos.
+    pub const BASE: Self = Self {
+        width: 256,
+        height: 144,
+        downsample_ratio: 1.0,
+    };
+    /// Candidato de la fase 1.8: misma resolución interna (256×144) y alfa
+    /// refinado a 640×360. No es el predeterminado hasta validarlo.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const REFINED: Self = Self {
+        width: 640,
+        height: 360,
+        downsample_ratio: 0.4,
+    };
+}
+
+impl Default for RvmInput {
+    fn default() -> Self {
+        Self::BASE
+    }
+}
+
+/// Ancho con el que se calibraron los radios de sensibilidad y bordes.
+const MASK_REFERENCE_WIDTH: usize = 256;
 const LATENCY_WINDOW_SAMPLES: usize = 300;
 const CAPTURE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const CAPTURE_STALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -297,7 +329,7 @@ impl CudaBinding {
         ratio: &Tensor<f32>,
         recurrent: &[Tensor<T>; 4],
         to_f32: fn(T) -> f32,
-    ) -> Result<(Vec<f32>, [Tensor<T>; 4]), String> {
+    ) -> Result<(RvmAlpha, [Tensor<T>; 4]), String> {
         let mut result = (|| {
             // MemoryInfo no implementa Send en rc.12. Se crea localmente:
             // LoadedModel y el IoBinding sí pueden viajar al hilo de inferencia.
@@ -462,29 +494,39 @@ impl RvmSegmenter {
         }
     }
 
-    /// Ejecuta RVM sobre RGB planar y devuelve el alfa crudo del modelo.
-    fn infer(&mut self, source_f32: Vec<f32>) -> Result<Vec<f32>, String> {
+    /// Ejecuta RVM sobre RGB planar y devuelve el alfa crudo del modelo con
+    /// las dimensiones que entregó `pha`.
+    fn infer(&mut self, source_f32: Vec<f32>, input: RvmInput) -> Result<RvmAlpha, String> {
         match &mut self.recurrent {
             RecurrentState::F32(state) => {
-                infer_rvm(&mut self.session, state, source_f32, |value| value)
+                infer_rvm(&mut self.session, state, source_f32, input, |value| value)
             }
             RecurrentState::F16(state) => {
                 let source = source_f32.into_iter().map(f16::from_f32).collect();
-                infer_rvm(&mut self.session, state, source, |value| value.to_f32())
+                infer_rvm(&mut self.session, state, source, input, |value| {
+                    value.to_f32()
+                })
             }
         }
     }
+}
+
+/// Alfa crudo de RVM. Sus dimensiones salen de la forma real de `pha`.
+struct RvmAlpha {
+    values: Vec<f32>,
+    width: usize,
+    height: usize,
 }
 
 fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
     session: &mut Session,
     state: &mut RecurrentTensors<T>,
     source: Vec<T>,
+    input: RvmInput,
     to_f32: fn(T) -> f32,
-) -> Result<Vec<f32>, String> {
-    let src = Tensor::from_array(([1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source))
-        .map_err(ort_error)?;
-    let ratio = Tensor::from_array(([1], vec![1.0_f32])).map_err(ort_error)?;
+) -> Result<RvmAlpha, String> {
+    let src = Tensor::from_array(([1, 3, input.height, input.width], source)).map_err(ort_error)?;
+    let ratio = Tensor::from_array(([1], vec![input.downsample_ratio])).map_err(ort_error)?;
     let (alpha, next) = if let Some(cuda) = &mut state.cuda {
         cuda.infer(
             session,
@@ -516,17 +558,23 @@ fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + 
     mut outputs: SessionOutputs<'_>,
     to_f32: fn(T) -> f32,
     recurrent_device: AllocationDevice,
-) -> Result<(Vec<f32>, [Tensor<T>; 4]), String> {
-    let alpha = outputs
+) -> Result<(RvmAlpha, [Tensor<T>; 4]), String> {
+    let (shape, values) = outputs
         .get("pha")
         .ok_or_else(|| "RVM no entregó pha".to_string())?
         .try_extract_tensor::<T>()
-        .map_err(ort_error)?
-        .1
-        .iter()
-        .copied()
-        .map(to_f32)
-        .collect();
+        .map_err(ort_error)?;
+    // El refinador devuelve pha al tamaño de src: no se supone el tamaño
+    // anterior de la máscara, se toma de la salida.
+    let (width, height) = match shape.as_ref() {
+        [1, 1, height, width] if *height > 0 && *width > 0 => (*width as usize, *height as usize),
+        other => return Err(format!("RVM entregó pha con forma inesperada {other:?}")),
+    };
+    let alpha = RvmAlpha {
+        values: values.iter().copied().map(to_f32).collect(),
+        width,
+        height,
+    };
     let mut take = |name| {
         let tensor = outputs
             .remove(name)
@@ -543,29 +591,31 @@ fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + 
 }
 
 struct InferencePreprocessor {
+    input: RvmInput,
     resizer: RgbaResizer,
     reduced_rgba: Vec<u8>,
 }
 
 impl InferencePreprocessor {
-    fn new() -> Self {
+    fn new(input: RvmInput) -> Self {
         Self {
+            input,
             resizer: RgbaResizer::default(),
-            reduced_rgba: vec![0; INFERENCE_WIDTH * INFERENCE_HEIGHT * 4],
+            reduced_rgba: vec![0; input.width * input.height * 4],
         }
     }
 
-    /// Filtra al reducir a 256×144 para evitar tomar píxeles aislados. El
-    /// escalador y el destino RGBA pertenecen al hilo de inferencia.
+    /// Filtra al reducir al tamaño de `src` para evitar tomar píxeles
+    /// aislados. El escalador y el destino RGBA pertenecen al hilo de inferencia.
     fn preprocess(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<f32>, String> {
         self.resizer.resize_into(
             rgba,
             (width, height),
             &mut self.reduced_rgba,
-            (INFERENCE_WIDTH as u32, INFERENCE_HEIGHT as u32),
+            (self.input.width as u32, self.input.height as u32),
             FilterType::Bilinear,
         )?;
-        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
+        let pixel_count = self.input.width * self.input.height;
         // ONNX todavía consume este Vec por frame; su reutilización pertenece
         // a los puntos posteriores de inferencia, no al escalado.
         let mut source_f32 = vec![0.0_f32; pixel_count * 3];
@@ -582,7 +632,15 @@ fn ort_error(error: ort::Error) -> String {
     error.to_string()
 }
 
-fn process_alpha(alpha: Vec<f32>, sensitivity: u8, softness: u8) -> Mask {
+fn process_alpha(alpha: RvmAlpha, sensitivity: u8, softness: u8) -> Mask {
+    let RvmAlpha {
+        values: alpha,
+        width,
+        height,
+    } = alpha;
+    // Los radios se calibraron en máscaras de 256 px de ancho; al recibir un
+    // alfa refinado se escalan para cubrir la misma fracción del frame.
+    let radius_scale = width as f32 / MASK_REFERENCE_WIDTH as f32;
     let sensitivity = sensitivity as f32 / 100.0;
     let softness = softness as f32 / 100.0;
     // 65 % es el punto neutral de la UI. Antes producía un umbral de 0,40 y
@@ -600,25 +658,19 @@ fn process_alpha(alpha: Vec<f32>, sensitivity: u8, softness: u8) -> Mask {
         .collect();
 
     let delta = sensitivity - 0.65;
-    let radius = (delta.abs() * 5.0).round() as usize;
-    adjusted = morph_mask(
-        &adjusted,
-        INFERENCE_WIDTH,
-        INFERENCE_HEIGHT,
-        radius,
-        delta > 0.0,
-    );
+    let radius = (delta.abs() * 5.0 * radius_scale).round() as usize;
+    adjusted = morph_mask(&adjusted, width, height, radius, delta > 0.0);
     if softness > 0.0 {
-        let radius = (softness * 3.0).ceil().max(1.0) as usize;
-        let softened = box_blur_mask(&adjusted, INFERENCE_WIDTH, INFERENCE_HEIGHT, radius);
+        let radius = (softness * 3.0 * radius_scale).ceil().max(1.0) as usize;
+        let softened = box_blur_mask(&adjusted, width, height, radius);
         for (value, softened_value) in adjusted.iter_mut().zip(softened) {
             *value += (softened_value - *value) * softness;
         }
     }
 
     Mask {
-        width: INFERENCE_WIDTH as u32,
-        height: INFERENCE_HEIGHT as u32,
+        width: width as u32,
+        height: height as u32,
         alpha: adjusted
             .into_iter()
             .map(|value| (value * 255.0).round() as u8)
@@ -660,6 +712,42 @@ impl TemporalMaskSmoother {
     }
 }
 
+/// Recorre `lanes` líneas de `length` muestras: la muestra `position` de la
+/// línea `lane` está en `position * step + lane * lane_stride`. Las pasadas
+/// avanzan por posición y recorren todas las líneas, así la vertical lee
+/// filas contiguas en lugar de saltar por columnas.
+#[derive(Clone, Copy)]
+struct MaskLines {
+    length: usize,
+    lanes: usize,
+    step: usize,
+    lane_stride: usize,
+}
+
+impl MaskLines {
+    fn horizontal(width: usize, height: usize) -> Self {
+        Self {
+            length: width,
+            lanes: height,
+            step: 1,
+            lane_stride: width,
+        }
+    }
+
+    fn vertical(width: usize, height: usize) -> Self {
+        Self {
+            length: height,
+            lanes: width,
+            step: width,
+            lane_stride: 1,
+        }
+    }
+
+    fn index(&self, position: usize, lane: usize) -> usize {
+        position * self.step + lane * self.lane_stride
+    }
+}
+
 fn morph_mask(
     source: &[f32],
     width: usize,
@@ -670,64 +758,137 @@ fn morph_mask(
     if radius == 0 {
         return source.to_vec();
     }
+    // Cada variante se monomorfiza: sin ramas ni llamadas indirectas por muestra.
+    if expand {
+        morph_passes(source, width, height, radius, f32::max)
+    } else {
+        morph_passes(source, width, height, radius, f32::min)
+    }
+}
+
+fn morph_passes(
+    source: &[f32],
+    width: usize,
+    height: usize,
+    radius: usize,
+    pick: impl Fn(f32, f32) -> f32 + Copy,
+) -> Vec<f32> {
     let mut horizontal = vec![0.0; source.len()];
     let mut result = vec![0.0; source.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut selected: f32 = if expand { 0.0 } else { 1.0 };
-            for offset in 0..=radius * 2 {
-                let sample_x = (x + offset).saturating_sub(radius).min(width - 1);
-                selected = if expand {
-                    selected.max(source[y * width + sample_x])
-                } else {
-                    selected.min(source[y * width + sample_x])
-                };
-            }
-            horizontal[y * width + x] = selected;
-        }
-    }
-    for y in 0..height {
-        for x in 0..width {
-            let mut selected: f32 = if expand { 0.0 } else { 1.0 };
-            for offset in 0..=radius * 2 {
-                let sample_y = (y + offset).saturating_sub(radius).min(height - 1);
-                selected = if expand {
-                    selected.max(horizontal[sample_y * width + x])
-                } else {
-                    selected.min(horizontal[sample_y * width + x])
-                };
-            }
-            result[y * width + x] = selected;
-        }
-    }
+    morph_lines(
+        source,
+        MaskLines::horizontal(width, height),
+        radius,
+        pick,
+        &mut horizontal,
+    );
+    morph_lines(
+        &horizontal,
+        MaskLines::vertical(width, height),
+        radius,
+        pick,
+        &mut result,
+    );
     result
+}
+
+/// Máximo o mínimo de una ventana de `2 · radius + 1` con bordes replicados.
+/// Van Herk/Gil-Werman lo resuelve en O(n) sin depender del radio: el
+/// refinador entrega 6,25 veces más píxeles y radios 2,5 veces mayores.
+fn morph_lines(
+    source: &[f32],
+    lines: MaskLines,
+    radius: usize,
+    pick: impl Fn(f32, f32) -> f32,
+    output: &mut [f32],
+) {
+    let window = radius * 2 + 1;
+    let padded = lines.length + radius * 2;
+    let last = lines.length - 1;
+    let lanes = lines.lanes;
+    let sample = |position: usize, lane: usize| {
+        source[lines.index(position.saturating_sub(radius).min(last), lane)]
+    };
+    // Extremos acumulados dentro de bloques de `window` muestras, desde el
+    // inicio (prefix) y desde el final (suffix) de cada bloque. Cada fila de
+    // estos buffers contiene la misma posición de todas las líneas.
+    let mut prefix = vec![0.0; padded * lanes];
+    let mut suffix = vec![0.0; padded * lanes];
+    for position in 0..padded {
+        let (done, rest) = prefix.split_at_mut(position * lanes);
+        let current = &mut rest[..lanes];
+        if position % window == 0 {
+            for (lane, target) in current.iter_mut().enumerate() {
+                *target = sample(position, lane);
+            }
+        } else {
+            let previous = &done[(position - 1) * lanes..];
+            for (lane, (target, previous)) in current.iter_mut().zip(previous).enumerate() {
+                *target = pick(*previous, sample(position, lane));
+            }
+        }
+    }
+    for position in (0..padded).rev() {
+        let (head, tail) = suffix.split_at_mut((position + 1) * lanes);
+        let current = &mut head[position * lanes..];
+        if position % window == window - 1 || position == padded - 1 {
+            for (lane, target) in current.iter_mut().enumerate() {
+                *target = sample(position, lane);
+            }
+        } else {
+            for (lane, (target, next)) in current.iter_mut().zip(&tail[..lanes]).enumerate() {
+                *target = pick(*next, sample(position, lane));
+            }
+        }
+    }
+    // La ventana [p, p + window - 1] abarca como mucho dos bloques.
+    for position in 0..lines.length {
+        let starts = &suffix[position * lanes..][..lanes];
+        let ends = &prefix[(position + window - 1) * lanes..][..lanes];
+        for (lane, (start, end)) in starts.iter().zip(ends).enumerate() {
+            output[lines.index(position, lane)] = pick(*start, *end);
+        }
+    }
 }
 
 fn box_blur_mask(source: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     let mut horizontal = vec![0.0; source.len()];
     let mut result = vec![0.0; source.len()];
-    let divisor = (radius * 2 + 1) as f32;
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = 0.0;
-            for offset in 0..=radius * 2 {
-                let sample_x = (x + offset).saturating_sub(radius).min(width - 1);
-                sum += source[y * width + sample_x];
-            }
-            horizontal[y * width + x] = sum / divisor;
-        }
-    }
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = 0.0;
-            for offset in 0..=radius * 2 {
-                let sample_y = (y + offset).saturating_sub(radius).min(height - 1);
-                sum += horizontal[sample_y * width + x];
-            }
-            result[y * width + x] = sum / divisor;
-        }
-    }
+    box_blur_lines(
+        source,
+        MaskLines::horizontal(width, height),
+        radius,
+        &mut horizontal,
+    );
+    box_blur_lines(
+        &horizontal,
+        MaskLines::vertical(width, height),
+        radius,
+        &mut result,
+    );
     result
+}
+
+/// Media de una ventana de `2 · radius + 1` con bordes replicados, mediante
+/// una suma deslizante por línea: O(n) sin depender del radio.
+fn box_blur_lines(source: &[f32], lines: MaskLines, radius: usize, output: &mut [f32]) {
+    let divisor = (radius * 2 + 1) as f32;
+    let last = lines.length - 1;
+    let mut sums = vec![0.0_f32; lines.lanes];
+    for offset in 0..=radius * 2 {
+        let position = offset.saturating_sub(radius).min(last);
+        for (lane, sum) in sums.iter_mut().enumerate() {
+            *sum += source[lines.index(position, lane)];
+        }
+    }
+    for position in 0..lines.length {
+        let entering = (position + radius + 1).min(last);
+        let leaving = position.saturating_sub(radius);
+        for (lane, sum) in sums.iter_mut().enumerate() {
+            output[lines.index(position, lane)] = *sum / divisor;
+            *sum += source[lines.index(entering, lane)] - source[lines.index(leaving, lane)];
+        }
+    }
 }
 
 enum InferenceCommand {
@@ -738,6 +899,10 @@ pub struct PipelineHandle {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     command_tx: mpsc::Sender<InferenceCommand>,
+    // Los FPS publicados no esperan a la inferencia: este contador permite
+    // medir cuántas máscaras nuevas llegan realmente al compositor.
+    #[cfg_attr(not(test), allow(dead_code))]
+    published_masks: Arc<AtomicU64>,
 }
 
 impl PipelineHandle {
@@ -745,6 +910,11 @@ impl PipelineHandle {
         self.command_tx
             .send(InferenceCommand::Swap(model))
             .map_err(|_| "El pipeline dejó de aceptar modelos".to_string())
+    }
+
+    #[cfg(test)]
+    fn published_masks(&self) -> u64 {
+        self.published_masks.load(Ordering::Acquire)
     }
 
     pub fn stop(mut self) {
@@ -771,6 +941,8 @@ pub struct PipelineConfig {
     pub height: u32,
     pub fps: u32,
     pub model: LoadedModel,
+    /// Se conserva al cambiar de modelo en vivo.
+    pub rvm_input: RvmInput,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub preview_enabled: Arc<AtomicBool>,
@@ -790,10 +962,18 @@ pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
     let thread_stop = Arc::clone(&stop);
     let (startup_tx, startup_rx) = mpsc::sync_channel(1);
     let (command_tx, command_rx) = mpsc::channel();
+    let published_masks = Arc::new(AtomicU64::new(0));
+    let thread_masks = Arc::clone(&published_masks);
     let join = thread::Builder::new()
         .name("maski-pipeline".into())
         .spawn(move || {
-            let result = run_pipeline(config, thread_stop, command_rx, startup_tx.clone());
+            let result = run_pipeline(
+                config,
+                thread_stop,
+                command_rx,
+                startup_tx.clone(),
+                thread_masks,
+            );
             if let Err(error) = result {
                 let _ = startup_tx.try_send(Err(error.clone()));
             }
@@ -805,6 +985,7 @@ pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
             stop,
             join: Some(join),
             command_tx,
+            published_masks,
         }),
         Ok(Err(error)) => {
             stop.store(true, Ordering::Release);
@@ -824,42 +1005,57 @@ mod tests {
     use super::*;
     use crate::models;
 
+    const INFERENCE_WIDTH: usize = RvmInput::BASE.width;
+    const INFERENCE_HEIGHT: usize = RvmInput::BASE.height;
+    const RVM_INPUTS: [RvmInput; 2] = [RvmInput::BASE, RvmInput::REFINED];
+
+    fn raw_alpha(value: f32, width: usize, height: usize) -> RvmAlpha {
+        RvmAlpha {
+            values: vec![value; width * height],
+            width,
+            height,
+        }
+    }
+
     #[test]
     fn inference_preprocess_filters_high_frequency_detail_before_reducing() {
-        let mut preprocessor = InferencePreprocessor::new();
-        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
-        let mut results = Vec::new();
-        for phase in 0..2 {
-            let source = RgbaImage::from_fn(1280, 720, |x, y| {
-                let bright = (x + y + phase) % 2 == 0;
-                image::Rgba(if bright {
-                    [255, 0, 180, 0]
-                } else {
-                    [0, 255, 60, 255]
-                })
-            });
-            let tensor = preprocessor.preprocess(source.as_raw(), 1280, 720).unwrap();
-            assert_eq!(tensor.len(), pixel_count * 3);
-            for y in 2..INFERENCE_HEIGHT - 2 {
-                for x in 2..INFERENCE_WIDTH - 2 {
-                    let pixel = y * INFERENCE_WIDTH + x;
-                    for (channel, mean) in [127.5, 127.5, 120.0].into_iter().enumerate() {
-                        assert!(
-                            (tensor[channel * pixel_count + pixel] * 255.0 - mean).abs() <= 2.0
-                        );
+        for input in RVM_INPUTS {
+            let (width, height) = (input.width, input.height);
+            let mut preprocessor = InferencePreprocessor::new(input);
+            let pixel_count = width * height;
+            let mut results = Vec::new();
+            for phase in 0..2 {
+                let source = RgbaImage::from_fn(1280, 720, |x, y| {
+                    let bright = (x + y + phase) % 2 == 0;
+                    image::Rgba(if bright {
+                        [255, 0, 180, 0]
+                    } else {
+                        [0, 255, 60, 255]
+                    })
+                });
+                let tensor = preprocessor.preprocess(source.as_raw(), 1280, 720).unwrap();
+                assert_eq!(tensor.len(), pixel_count * 3);
+                for y in 2..height - 2 {
+                    for x in 2..width - 2 {
+                        let pixel = y * width + x;
+                        for (channel, mean) in [127.5, 127.5, 120.0].into_iter().enumerate() {
+                            assert!(
+                                (tensor[channel * pixel_count + pixel] * 255.0 - mean).abs() <= 2.0
+                            );
+                        }
                     }
                 }
+                results.push(tensor);
             }
-            results.push(tensor);
-        }
-        // Un desplazamiento de un píxel invierte este patrón: con vecino más
-        // cercano alternaría extremos; el filtrado conserva el valor medio.
-        for y in 2..INFERENCE_HEIGHT - 2 {
-            for x in 2..INFERENCE_WIDTH - 2 {
-                let pixel = y * INFERENCE_WIDTH + x;
-                for channel in 0..3 {
-                    let index = channel * pixel_count + pixel;
-                    assert!((results[0][index] - results[1][index]).abs() <= 2.0 / 255.0);
+            // Un desplazamiento de un píxel invierte este patrón: con vecino más
+            // cercano alternaría extremos; el filtrado conserva el valor medio.
+            for y in 2..height - 2 {
+                for x in 2..width - 2 {
+                    let pixel = y * width + x;
+                    for channel in 0..3 {
+                        let index = channel * pixel_count + pixel;
+                        assert!((results[0][index] - results[1][index]).abs() <= 2.0 / 255.0);
+                    }
                 }
             }
         }
@@ -867,31 +1063,34 @@ mod tests {
 
     #[test]
     fn inference_preprocess_keeps_planar_rgb_and_reuses_scratch_after_errors() {
-        let mut preprocessor = InferencePreprocessor::new();
-        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
-        let pointer = preprocessor.reduced_rgba.as_ptr();
-        for (width, height, color) in [
-            (640, 480, [10, 130, 240, 0]),
-            (256, 144, [220, 70, 40, 255]),
-        ] {
-            assert!(preprocessor.preprocess(&[0; 3], 1, 1).is_err());
-            assert!(preprocessor.preprocess(&[], 0, 0).is_err());
-            let source = Arc::new(color.repeat(width as usize * height as usize));
-            let retained = Arc::clone(&source);
-            let tensor = preprocessor.preprocess(&source, width, height).unwrap();
-            assert_eq!(tensor.len(), pixel_count * 3);
-            for (plane, expected) in tensor.chunks_exact(pixel_count).zip(&color[..3]) {
-                assert!(
-                    plane
-                        .iter()
-                        .all(|value| (*value - *expected as f32 / 255.0).abs() < 1e-6)
+        for input in RVM_INPUTS {
+            let mut preprocessor = InferencePreprocessor::new(input);
+            let pixel_count = input.width * input.height;
+            let pointer = preprocessor.reduced_rgba.as_ptr();
+            for (width, height, color) in [
+                (640, 480, [10, 130, 240, 0]),
+                (256, 144, [220, 70, 40, 255]),
+                (1280, 720, [90, 5, 160, 0]),
+            ] {
+                assert!(preprocessor.preprocess(&[0; 3], 1, 1).is_err());
+                assert!(preprocessor.preprocess(&[], 0, 0).is_err());
+                let source = Arc::new(color.repeat(width as usize * height as usize));
+                let retained = Arc::clone(&source);
+                let tensor = preprocessor.preprocess(&source, width, height).unwrap();
+                assert_eq!(tensor.len(), pixel_count * 3);
+                for (plane, expected) in tensor.chunks_exact(pixel_count).zip(&color[..3]) {
+                    assert!(
+                        plane
+                            .iter()
+                            .all(|value| (*value - *expected as f32 / 255.0).abs() < 1e-6)
+                    );
+                }
+                assert_eq!(preprocessor.reduced_rgba.as_ptr(), pointer);
+                assert_eq!(
+                    retained.as_slice(),
+                    color.repeat(width as usize * height as usize)
                 );
             }
-            assert_eq!(preprocessor.reduced_rgba.as_ptr(), pointer);
-            assert_eq!(
-                retained.as_slice(),
-                color.repeat(width as usize * height as usize)
-            );
         }
     }
 
@@ -990,11 +1189,12 @@ mod tests {
         session: &mut Session,
         recurrent: &mut Vec<(Vec<i64>, Vec<T>)>,
         source: Vec<T>,
+        input: RvmInput,
         to_f32: fn(T) -> f32,
     ) -> Vec<f32> {
         let mut inputs = vec![(
             "src".to_string(),
-            Tensor::from_array(([1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source))
+            Tensor::from_array(([1, 3, input.height, input.width], source))
                 .unwrap()
                 .into_dyn(),
         )];
@@ -1008,7 +1208,9 @@ mod tests {
         }
         inputs.push((
             "downsample_ratio".into(),
-            Tensor::from_array(([1], vec![1.0_f32])).unwrap().into_dyn(),
+            Tensor::from_array(([1], vec![input.downsample_ratio]))
+                .unwrap()
+                .into_dyn(),
         ));
         let outputs = session.run(inputs).unwrap();
         let alpha = outputs["pha"]
@@ -1100,6 +1302,7 @@ mod tests {
     >(
         model_id: &str,
         cuda: bool,
+        input: RvmInput,
         from_f32: fn(f32) -> T,
         to_f32: fn(T) -> f32,
     ) {
@@ -1130,7 +1333,7 @@ mod tests {
         let mut copied = (0..4)
             .map(|_| (vec![1, 1, 1, 1], vec![T::default()]))
             .collect();
-        let first_source: Vec<f32> = (0..INFERENCE_WIDTH * INFERENCE_HEIGHT * 3)
+        let first_source: Vec<f32> = (0..input.width * input.height * 3)
             .map(|index| (index % 251) as f32 / 250.0)
             .collect();
         let mut first_alpha = Vec::new();
@@ -1145,10 +1348,14 @@ mod tests {
                 &mut reference.segmenter.session,
                 &mut copied,
                 source.iter().copied().map(from_f32).collect(),
+                input,
                 to_f32,
             );
-            let alpha = loaded.segmenter.infer(source).unwrap();
-            assert_eq!(alpha.len(), INFERENCE_WIDTH * INFERENCE_HEIGHT);
+            let alpha = loaded.segmenter.infer(source, input).unwrap();
+            // Con ratio < 1 el refinador devuelve pha al tamaño de src.
+            assert_eq!((alpha.width, alpha.height), (input.width, input.height));
+            let alpha = alpha.values;
+            assert_eq!(alpha.len(), input.width * input.height);
             assert!(alpha.iter().all(|value| value.is_finite()));
             assert!(
                 alpha
@@ -1176,7 +1383,7 @@ mod tests {
         // Un error de entrada no avanza ni pierde los estados anteriores.
         let before_error = recurrent_views::<T>(&loaded.segmenter);
         let before_snapshots: Vec<_> = before_error.iter().map(tensor_snapshot).collect();
-        assert!(loaded.segmenter.infer(vec![0.0; 1]).is_err());
+        assert!(loaded.segmenter.infer(vec![0.0; 1], input).is_err());
         if cuda {
             assert_bound_run_error(&mut loaded.segmenter);
         }
@@ -1190,11 +1397,13 @@ mod tests {
             &mut reference.segmenter.session,
             &mut copied,
             first_source.iter().copied().map(from_f32).collect(),
+            input,
             to_f32,
         );
-        let actual = loaded.segmenter.infer(first_source.clone()).unwrap();
+        let actual = loaded.segmenter.infer(first_source.clone(), input).unwrap();
         assert!(
             actual
+                .values
                 .iter()
                 .zip(expected)
                 .all(|(a, b)| (a - b).abs() <= 1e-5)
@@ -1204,9 +1413,10 @@ mod tests {
             assert_eq!(tensor.data_ptr(), zero.data_ptr());
             assert_eq!(tensor_snapshot(tensor).1, [T::default()]);
         }
-        let reset_alpha = loaded.segmenter.infer(first_source).unwrap();
+        let reset_alpha = loaded.segmenter.infer(first_source, input).unwrap();
         assert!(
             reset_alpha
+                .values
                 .iter()
                 .zip(first_alpha)
                 .all(|(a, b)| (a - b).abs() <= 1e-5)
@@ -1225,7 +1435,15 @@ mod tests {
     #[test]
     #[ignore = "requiere los pesos FP32 y CUDA, cuBLAS y cuDNN"]
     fn fp32_cuda_preserves_recurrent_outputs_and_reset() {
-        checks_recurrent_lifecycle("rvm-mobilenetv3-fp32", true, |value| value, |value| value);
+        for input in RVM_INPUTS {
+            checks_recurrent_lifecycle(
+                "rvm-mobilenetv3-fp32",
+                true,
+                input,
+                |value| value,
+                |value| value,
+            );
+        }
     }
 
     #[test]
@@ -1233,15 +1451,29 @@ mod tests {
         if models::model_path("rvm-mobilenetv3-fp32").is_err() {
             return;
         }
-        checks_recurrent_lifecycle("rvm-mobilenetv3-fp32", false, |value| value, |value| value);
+        for input in RVM_INPUTS {
+            checks_recurrent_lifecycle(
+                "rvm-mobilenetv3-fp32",
+                false,
+                input,
+                |value| value,
+                |value| value,
+            );
+        }
     }
 
     #[test]
     #[ignore = "requiere los pesos FP16 y CUDA, cuBLAS y cuDNN"]
     fn fp16_cuda_preserves_recurrent_outputs_and_reset() {
-        checks_recurrent_lifecycle("rvm-mobilenetv3-fp16", true, f16::from_f32, |value| {
-            value.to_f32()
-        });
+        for input in RVM_INPUTS {
+            checks_recurrent_lifecycle(
+                "rvm-mobilenetv3-fp16",
+                true,
+                input,
+                f16::from_f32,
+                |value| value.to_f32(),
+            );
+        }
     }
 
     #[test]
@@ -1319,16 +1551,234 @@ mod tests {
 
     #[test]
     fn neutral_sensitivity_rejects_weak_false_positives() {
-        let weak = process_alpha(vec![0.45; INFERENCE_WIDTH * INFERENCE_HEIGHT], 65, 0);
-        let strong = process_alpha(vec![0.85; INFERENCE_WIDTH * INFERENCE_HEIGHT], 65, 0);
+        let weak = process_alpha(raw_alpha(0.45, INFERENCE_WIDTH, INFERENCE_HEIGHT), 65, 0);
+        let strong = process_alpha(raw_alpha(0.85, INFERENCE_WIDTH, INFERENCE_HEIGHT), 65, 0);
         assert!(weak.alpha.iter().all(|value| *value == 0));
         assert!(strong.alpha.iter().all(|value| *value == 255));
     }
 
     #[test]
     fn maximum_sensitivity_can_recover_weak_details() {
-        let mask = process_alpha(vec![0.45; INFERENCE_WIDTH * INFERENCE_HEIGHT], 100, 0);
+        let mask = process_alpha(raw_alpha(0.45, INFERENCE_WIDTH, INFERENCE_HEIGHT), 100, 0);
         assert!(mask.alpha.iter().all(|value| *value == 255));
+    }
+
+    // Implementación anterior, O(n·r): oráculo de las pasadas deslizantes.
+    fn naive_morph_mask(
+        source: &[f32],
+        width: usize,
+        height: usize,
+        radius: usize,
+        expand: bool,
+    ) -> Vec<f32> {
+        if radius == 0 {
+            return source.to_vec();
+        }
+        let mut horizontal = vec![0.0; source.len()];
+        let mut result = vec![0.0; source.len()];
+        for y in 0..height {
+            for x in 0..width {
+                let mut selected: f32 = if expand { 0.0 } else { 1.0 };
+                for offset in 0..=radius * 2 {
+                    let sample_x = (x + offset).saturating_sub(radius).min(width - 1);
+                    selected = if expand {
+                        selected.max(source[y * width + sample_x])
+                    } else {
+                        selected.min(source[y * width + sample_x])
+                    };
+                }
+                horizontal[y * width + x] = selected;
+            }
+        }
+        for y in 0..height {
+            for x in 0..width {
+                let mut selected: f32 = if expand { 0.0 } else { 1.0 };
+                for offset in 0..=radius * 2 {
+                    let sample_y = (y + offset).saturating_sub(radius).min(height - 1);
+                    selected = if expand {
+                        selected.max(horizontal[sample_y * width + x])
+                    } else {
+                        selected.min(horizontal[sample_y * width + x])
+                    };
+                }
+                result[y * width + x] = selected;
+            }
+        }
+        result
+    }
+
+    fn naive_box_blur_mask(source: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
+        let mut horizontal = vec![0.0; source.len()];
+        let mut result = vec![0.0; source.len()];
+        let divisor = (radius * 2 + 1) as f32;
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = 0.0;
+                for offset in 0..=radius * 2 {
+                    let sample_x = (x + offset).saturating_sub(radius).min(width - 1);
+                    sum += source[y * width + sample_x];
+                }
+                horizontal[y * width + x] = sum / divisor;
+            }
+        }
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = 0.0;
+                for offset in 0..=radius * 2 {
+                    let sample_y = (y + offset).saturating_sub(radius).min(height - 1);
+                    sum += horizontal[sample_y * width + x];
+                }
+                result[y * width + x] = sum / divisor;
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn sliding_mask_filters_match_the_previous_implementation() {
+        let mut seed = 0x2545_f491_u32;
+        for (width, height) in [
+            (1, 1),
+            (1, 7),
+            (9, 1),
+            (5, 3),
+            (37, 21),
+            (256, 144),
+            (640, 360),
+        ] {
+            let source: Vec<f32> = (0..width * height)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed % 1001) as f32 / 1000.0
+                })
+                .collect();
+            for radius in [0, 1, 2, 4, 5, 8, 40] {
+                for expand in [false, true] {
+                    // Máximo y mínimo son exactos: el resultado no cambia.
+                    assert_eq!(
+                        morph_mask(&source, width, height, radius, expand),
+                        naive_morph_mask(&source, width, height, radius, expand)
+                    );
+                }
+                if radius > 0 {
+                    let fast = box_blur_mask(&source, width, height, radius);
+                    let naive = naive_box_blur_mask(&source, width, height, radius);
+                    assert!(
+                        fast.iter()
+                            .zip(&naive)
+                            .all(|(fast, naive)| (fast - naive).abs() <= 1e-5)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refined_alpha_keeps_its_size_and_scales_edge_radii() {
+        // Borde vertical en la mitad: la máxima sensibilidad expande la persona
+        // con un radio proporcional al ancho, no en píxeles fijos de 256×144.
+        let edge_fraction = |input: RvmInput| {
+            let (width, height) = (input.width, input.height);
+            let mut alpha = raw_alpha(0.1, width, height);
+            for row in alpha.values.chunks_exact_mut(width) {
+                row[..width / 2].fill(0.9);
+            }
+            let mask = process_alpha(alpha, 100, 0);
+            assert_eq!((mask.width as usize, mask.height as usize), (width, height));
+            assert_eq!(mask.alpha.len(), width * height);
+            let row = &mask.alpha[height / 2 * width..][..width];
+            let opaque = row.iter().take_while(|value| **value == 255).count();
+            assert!(row[opaque..].iter().all(|value| *value == 0));
+            opaque as f32 / width as f32
+        };
+        let base = edge_fraction(RvmInput::BASE);
+        let refined = edge_fraction(RvmInput::REFINED);
+        assert!(base > 0.5 && refined > 0.5);
+        assert!((base - refined).abs() <= 1.0 / RvmInput::BASE.width as f32);
+
+        // El feather también cubre una fracción similar del frame.
+        let transition_fraction = |input: RvmInput| {
+            let (width, height) = (input.width, input.height);
+            let mut alpha = raw_alpha(0.0, width, height);
+            for row in alpha.values.chunks_exact_mut(width) {
+                row[..width / 2].fill(1.0);
+            }
+            let mask = process_alpha(alpha, 65, 100);
+            let row = &mask.alpha[height / 2 * width..][..width];
+            row.iter()
+                .filter(|value| **value != 0 && **value != 255)
+                .count() as f32
+                / width as f32
+        };
+        let base = transition_fraction(RvmInput::BASE);
+        let refined = transition_fraction(RvmInput::REFINED);
+        assert!(base > 0.0 && refined > 0.0);
+        assert!((base - refined).abs() <= 2.0 / RvmInput::BASE.width as f32);
+    }
+
+    #[test]
+    fn compositor_samples_masks_of_any_size_over_the_whole_frame() {
+        let (width, height) = (64, 36);
+        let frame = [250, 250, 250, 255].repeat(width * height);
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Color([0, 0, 0]),
+            ..NativeEffectSettings::default()
+        };
+        let left_half = |input: RvmInput| {
+            let mut alpha = vec![0; input.width * input.height];
+            for row in alpha.chunks_exact_mut(input.width) {
+                row[..input.width / 2].fill(255);
+            }
+            Mask {
+                width: input.width as u32,
+                height: input.height as u32,
+                alpha,
+            }
+        };
+        let base = left_half(RvmInput::BASE);
+        let refined = left_half(RvmInput::REFINED);
+        let mut compositor = Compositor::new(width as u32, height as u32);
+        // Mapas fijos de 256 px muestrearían sólo la esquina izquierda de una
+        // máscara de 640 px y dejarían la persona en todo el frame.
+        for mask in [
+            Some(&base),
+            Some(&refined),
+            None,
+            Some(&refined),
+            Some(&base),
+        ] {
+            let output = compositor.compose(&frame, mask, &settings);
+            for y in 0..height {
+                for x in [0, width / 4, width * 3 / 4, width - 1] {
+                    let person = mask.is_some() && x < width / 2;
+                    let expected = if person {
+                        [250, 250, 250, 255]
+                    } else {
+                        [0, 0, 0, 255]
+                    };
+                    assert_eq!(output[(y * width + x) * 4..][..4], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn temporal_smoothing_restarts_when_mask_size_changes() {
+        let mut smoother = TemporalMaskSmoother::default();
+        smoother.smooth(Mask::opaque(2, 1), 100);
+        let resized = smoother.smooth(
+            Mask {
+                width: 1,
+                height: 2,
+                alpha: vec![0, 0],
+            },
+            100,
+        );
+        assert_eq!(resized.alpha, vec![0, 0]);
+        let next = smoother.smooth(Mask::opaque(1, 2), 100);
+        assert_eq!(next.alpha, vec![26, 26]);
     }
 
     #[test]
@@ -1548,6 +1998,12 @@ mod tests {
         let swap_path = models::model_path(&swap_id).unwrap();
         let swap_descriptor = models::descriptor(&swap_id).unwrap();
         let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, prefer_cuda).unwrap();
+        // Candidato de 1.8 sólo en pruebas; el producto conserva BASE.
+        let rvm_input = if std::env::var_os("MASKI_SOAK_REFINER").is_some() {
+            RvmInput::REFINED
+        } else {
+            RvmInput::BASE
+        };
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
             selected_camera: Some(physical.path.clone()),
@@ -1567,6 +2023,7 @@ mod tests {
             height: 720,
             fps: 30,
             model: loaded,
+            rvm_input,
             settings: Arc::new(RwLock::new(NativeEffectSettings {
                 prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
                 ..NativeEffectSettings::default()
@@ -1580,12 +2037,14 @@ mod tests {
         handle.swap_model(swap_loaded).unwrap();
         let mut fps_samples = Vec::new();
         let mut rss_samples = Vec::new();
+        let mut mask_samples = Vec::new();
         while started.elapsed() < Duration::from_secs(duration_seconds) {
             let remaining = Duration::from_secs(duration_seconds).saturating_sub(started.elapsed());
             thread::sleep(remaining.min(Duration::from_secs(30)));
             let measured_fps = engine.lock().unwrap().fps;
             if started.elapsed() >= Duration::from_secs(10) {
                 fps_samples.push(measured_fps);
+                mask_samples.push((Instant::now(), handle.published_masks()));
             }
             if let Some(rss_kib) = current_rss_kib() {
                 rss_samples.push(rss_kib);
@@ -1610,8 +2069,15 @@ mod tests {
             .zip(rss_samples.first())
             .map(|(last, first)| *last as i64 - *first as i64)
             .unwrap_or_default();
+        // Máscaras nuevas por segundo entre la primera y la última muestra.
+        let mask_rate = mask_samples
+            .first()
+            .zip(mask_samples.last())
+            .filter(|(first, last)| last.0 > first.0)
+            .map(|(first, last)| (last.1 - first.1) as f64 / (last.0 - first.0).as_secs_f64());
         eprintln!(
-            "resultado soak: {backend}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; variación RSS {rss_delta_kib:+} KiB"
+            "resultado soak: {backend}; entrada RVM {rvm_input:?}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
+            mask_rate.map_or_else(|| "sin muestras".into(), |rate| format!("{rate:.1}"))
         );
         eprintln!("latencias por etapa (ms): {latency:?}");
         assert!(
@@ -1623,6 +2089,99 @@ mod tests {
             "el RSS creció más de 64 MiB durante la prueba"
         );
     }
+    #[test]
+    #[ignore = "requiere una webcam; guarda imágenes de la cámara en MASKI_REFINER_COMPARISON_DIR"]
+    fn exports_refiner_comparison() {
+        let directory = std::path::PathBuf::from(
+            std::env::var_os("MASKI_REFINER_COMPARISON_DIR")
+                .expect("indica el directorio con MASKI_REFINER_COMPARISON_DIR"),
+        );
+        std::fs::create_dir_all(&directory).unwrap();
+        let physical = maski_linux::list_video_devices()
+            .into_iter()
+            .find(|device| !device.is_virtual)
+            .unwrap();
+        let model_id =
+            std::env::var("MASKI_SOAK_MODEL").unwrap_or_else(|_| "rvm-mobilenetv3-fp32".into());
+        let path = models::model_path(&model_id).unwrap();
+        let descriptor = models::descriptor(&model_id).unwrap();
+        let prefer_cuda =
+            std::env::var_os("MASKI_SOAK_CPU").is_none() && maski_linux::cuda_available();
+        let frames = std::env::var("MASKI_REFINER_COMPARISON_FRAMES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(90);
+        let (width, height) = (1280, 720);
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Color([0, 177, 64]),
+            ..NativeEffectSettings::default()
+        };
+        // Cada entrada tiene su propio modelo, preprocesador e historial
+        // temporal, y recibe exactamente los mismos frames de la cámara.
+        let mut variants: Vec<_> = RVM_INPUTS
+            .into_iter()
+            .map(|input| {
+                let model = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
+                eprintln!("{input:?}: {}", model.backend);
+                (
+                    input,
+                    model,
+                    InferencePreprocessor::new(input),
+                    TemporalMaskSmoother::default(),
+                    None::<Mask>,
+                )
+            })
+            .collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let capture = CaptureSession::spawn(
+            width,
+            height,
+            30,
+            &physical.path,
+            Arc::clone(&stop),
+            Arc::new(Mutex::new(StageMetrics::new())),
+        )
+        .unwrap();
+        let mut last_frame = None;
+        for _ in 0..frames {
+            let frame = capture
+                .frame_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            for (input, model, preprocessor, smoother, mask) in &mut variants {
+                let source = preprocessor.preprocess(&frame, width, height).unwrap();
+                let alpha = model.segmenter.infer(source, *input).unwrap();
+                let processed = process_alpha(
+                    alpha,
+                    settings.detection_sensitivity,
+                    settings.edge_softness,
+                );
+                *mask = Some(smoother.smooth(processed, settings.temporal_smoothing));
+            }
+            last_frame = Some(frame);
+        }
+        stop.store(true, Ordering::Release);
+        capture.stop();
+        let frame = last_frame.unwrap();
+        RgbaImage::from_raw(width, height, frame.to_vec())
+            .unwrap()
+            .save(directory.join("camara.png"))
+            .unwrap();
+        for (input, _, _, _, mask) in &variants {
+            let mask = mask.as_ref().unwrap();
+            let label = format!("{}x{}", input.width, input.height);
+            image::GrayImage::from_raw(mask.width, mask.height, mask.alpha.clone())
+                .unwrap()
+                .save(directory.join(format!("mascara-{label}.png")))
+                .unwrap();
+            let composed = Compositor::new(width, height).compose(&frame, Some(mask), &settings);
+            RgbaImage::from_raw(width, height, composed)
+                .unwrap()
+                .save(directory.join(format!("composicion-{label}.png")))
+                .unwrap();
+        }
+        eprintln!("comparación guardada en {}", directory.display());
+    }
 }
 
 fn run_pipeline(
@@ -1630,6 +2189,7 @@ fn run_pipeline(
     stop: Arc<AtomicBool>,
     command_rx: Receiver<InferenceCommand>,
     startup_tx: SyncSender<Result<(), String>>,
+    published_masks: Arc<AtomicU64>,
 ) -> Result<(), String> {
     let capture_target = CaptureTarget::new(&config.camera_path);
     let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
@@ -1707,9 +2267,10 @@ fn run_pipeline(
     let status_app = config.app.clone();
     let width = config.width as usize;
     let height = config.height as usize;
+    let rvm_input = config.rvm_input;
     let inference_thread = thread::spawn(move || {
         let mut model = config.model;
-        let mut preprocessor = InferencePreprocessor::new();
+        let mut preprocessor = InferencePreprocessor::new(rvm_input);
         let mut temporal_smoother = TemporalMaskSmoother::default();
         while !inference_stop.load(Ordering::Acquire) {
             if inference_reset.swap(false, Ordering::AcqRel) {
@@ -1748,7 +2309,7 @@ fn run_pipeline(
             let started = Instant::now();
             let source = preprocessor.preprocess(&frame, width as u32, height as u32);
             let preprocessed = Instant::now();
-            let result = source.and_then(|source| model.segmenter.infer(source));
+            let result = source.and_then(|source| model.segmenter.infer(source, rvm_input));
             let inferred = Instant::now();
             match result {
                 Ok(alpha) => {
@@ -1765,6 +2326,7 @@ fn run_pipeline(
                     }
                     if let Ok(mut latest) = inference_mask.write() {
                         *latest = Some(mask);
+                        published_masks.fetch_add(1, Ordering::AcqRel);
                     }
                 }
                 Err(error) => {
@@ -2213,6 +2775,7 @@ struct Compositor {
     tone: [u8; 256],
     cached_blur_strength: u8,
     blur_frame: u8,
+    mask_size: (u32, u32),
     mask_x: Vec<(usize, usize, u32)>,
     mask_y: Vec<(usize, usize, u32)>,
     background_x: Vec<(usize, usize, u32)>,
@@ -2242,14 +2805,16 @@ impl Compositor {
             tone: tone_lut(100, 100),
             cached_blur_strength: 0,
             blur_frame: 0,
-            mask_x: interpolation_map(width as usize, INFERENCE_WIDTH),
-            mask_y: interpolation_map(height as usize, INFERENCE_HEIGHT),
+            mask_size: (0, 0),
+            mask_x: Vec::new(),
+            mask_y: Vec::new(),
             background_x: Vec::new(),
             background_y: Vec::new(),
+            // Totalmente transparente: un píxel basta para cualquier salida.
             hidden_mask: Mask {
-                width: INFERENCE_WIDTH as u32,
-                height: INFERENCE_HEIGHT as u32,
-                alpha: vec![0; INFERENCE_WIDTH * INFERENCE_HEIGHT],
+                width: 1,
+                height: 1,
+                alpha: vec![0],
             },
         }
     }
@@ -2279,9 +2844,18 @@ impl Compositor {
             foreground
         };
         let background = self.background(foreground, settings);
+        // El tamaño de la máscara depende de la entrada RVM (refinador o no):
+        // los mapas se derivan de la máscara recibida, no de una constante.
+        let mask_size = mask.map_or((1, 1), |mask| (mask.width, mask.height));
+        if self.mask_size != mask_size {
+            self.mask_x = interpolation_map(self.width as usize, mask_size.0 as usize);
+            self.mask_y = interpolation_map(self.height as usize, mask_size.1 as usize);
+            self.mask_size = mask_size;
+        }
         // Sin máscara (al iniciar o tras reconectar la webcam) se publica sólo
         // el fondo elegido: nunca la habitación real sin efecto.
         let mask = mask.unwrap_or(&self.hidden_mask);
+        assert_eq!(mask.alpha.len(), mask.width as usize * mask.height as usize);
         let width = self.width as usize;
         output
             .par_chunks_mut(width * 4)

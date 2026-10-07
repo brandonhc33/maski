@@ -131,7 +131,7 @@ descriptores se crean localmente en cada llamada; `IoBinding` sí implementa
 CPU y el respaldo conservan `Session::run` y estados en CPU. La preparación
 del binding y de los ceros CUDA forma parte del intento de carga CUDA; si
 falla, se usa el mismo respaldo CPU existente. No se alteran los ajustes de
-sesión, provider, preproceso ni ratio. Las sincronizaciones explícitas del
+sesión ni provider; tamaño de `src` y ratio vienen de `RvmInput`. Las sincronizaciones explícitas del
 provider CUDA 1.24.2 llaman a `cudaDeviceSynchronize`; su coste se incluye
 en la medición de inferencia y puede depender de otra actividad de la GPU.
 
@@ -177,14 +177,31 @@ actualizar la caché. Los canales se filtran por separado, sin premultiplicar
 alfa. La caché identifica la fuente mediante `Weak`, sin retener sus píxeles ni
 confundir una dirección reutilizada por el asignador.
 
+`RvmInput` fija el tamaño de `src` y `downsample_ratio`. El producto usa
+`RvmInput::BASE` (256×144, ratio 1,0); `RvmInput::REFINED` (640×360, ratio
+0,4) es el candidato de la fase 1.8, seleccionable sólo en pruebas. La red
+base trabaja a `src × ratio` (256×144 en ambos) y los estados recurrentes
+tienen la misma forma; el refinador devuelve `pha` al tamaño de `src`. La
+entrada pertenece al pipeline y se conserva al cambiar de modelo.
+
 `InferencePreprocessor` pertenece al hilo de inferencia y reduce el frame
-prestado a 256×144 mediante convolución bilineal, con filtrado al reducir
-para evitar aliasing. Conserva su escalador y un buffer RGBA reducido entre
-frames. Después separa RGB en un tensor NCHW normalizado a 0..1, ignorando
-alfa. El `Vec<f32>` del tensor todavía se asigna por frame y se entrega a ONNX;
-FP16 todavía convierte la fuente a otro `Vec<f16>`. El alfa se copia/convierte
-a `Vec<f32>` para el posproceso. La reutilización de los estados ONNX se
-describe en Integración ONNX; no implica cero asignaciones en inferencia.
+prestado al tamaño de `src` mediante convolución bilineal, con filtrado al
+reducir para evitar aliasing. Conserva su escalador y un buffer RGBA reducido
+entre frames. Después separa RGB en un tensor NCHW normalizado a 0..1,
+ignorando alfa. El `Vec<f32>` del tensor todavía se asigna por frame y se
+entrega a ONNX; FP16 todavía convierte la fuente a otro `Vec<f16>`. El alfa se
+copia/convierte a `Vec<f32>` junto con las dimensiones leídas de la forma de
+`pha`; nunca se suponen. La reutilización de los estados ONNX se describe en
+Integración ONNX; no implica cero asignaciones en inferencia.
+
+`process_alpha` usa esas dimensiones. Umbral y transición actúan sobre el
+valor alfa; los radios de morfología y feather se escalan por `ancho / 256`
+para cubrir la misma fracción del frame con cualquier entrada. Ambas pasadas
+son O(n): van Herk/Gil-Werman para máximo/mínimo y suma deslizante para el
+desenfoque de caja, con bordes replicados. El suavizado temporal reinicia su
+historial si cambia el tamaño. El compositor deriva sus mapas de
+interpolación del tamaño de la máscara recibida; sin máscara usa una máscara
+transparente de 1×1 y publica sólo el fondo.
 
 La salida virtual permanece abierta mientras el servicio está activo. Maski
 inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un
