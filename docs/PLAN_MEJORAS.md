@@ -247,15 +247,37 @@ controles de depuración. La decodificación lenta también puede producir
 saltos entre timestamps de frames leídos; el intervalo de captura observado
 no demuestra por sí solo un fallo de Fluidez.
 
-| Condiciones | Antes de la corrección | Después de la corrección |
-| --- | --- | --- |
-| Debug, 1280×720, 20 FPS solicitados, Fluidez, imagen, RVM FP16/CUDA | 2–3 FPS; latencias en la tabla anterior | Pendiente de revisión manual en las mismas condiciones |
+Tras la corrección `0ed58f4`, el usuario confirma la recuperación de cadencia
+con una nueva captura nativa: **30 FPS publicados**, 1280×720 y fondo de
+imagen. El texto del formato en la vista previa indica ahora 30 FPS
+solicitados. La muestra anterior solicitaba 20 FPS; las otras pestañas no
+están abiertas en la captura posterior para confirmar todos sus ajustes.
+Son observaciones manuales antes/después, no una comparación controlada con
+idénticas condiciones ni una prueba de cadencia sostenida.
 
-No se compara esta muestra con las mediciones release de la fase 1.3: difieren
-perfil de compilación, modelo y FPS solicitados. No se han repetido pruebas
-automáticas ni de hardware en esta revisión. La recompilación y el resultado
-de la corrección siguen pendientes; la revisión visual nativa completa no
-está aprobada. El punto 1.4 y la decisión sobre FFmpeg continúan pendientes.
+| Etapa | p50 ms después de corregir desarrollo | p95 ms después de corregir desarrollo |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 | 36,0 |
+| Decodificación | 3,8 | 4,6 |
+| Preproceso | 0,1 | 0,3 |
+| Inferencia | 8,6 | 12,0 |
+| Posproceso | 1,1 | 1,5 |
+| Composición | 3,9 | 6,4 |
+| Conversión | 0,6 | 1,1 |
+| Escritura | 0,2 | 0,4 |
+
+| Observación manual | Condiciones visibles | FPS publicados |
+| --- | --- | --- |
+| Antes (`63c209a`) | Debug, 1280×720, 20 FPS solicitados, imagen; Fluidez y RVM FP16/CUDA visibles en las capturas previas | 2–3 |
+| Después (`0ed58f4`) | Desarrollo recompilado, 1280×720, 30 FPS solicitados, imagen | 30 |
+
+No se comparan estas muestras con las mediciones release de la fase 1.3. No
+se han repetido pruebas automáticas ni de hardware en esta revisión. La
+recompilación y la recuperación de FPS tienen confirmación manual del
+usuario; la revisión visual nativa completa (las tres dimensiones, perfiles,
+persistencia y salida con consumidor real) sigue pendiente. En la última
+captura se indica «Sin consumidor». El punto 1.4, la prueba de 10 minutos en
+CPU y la decisión sobre FFmpeg continúan pendientes.
 
 ## Fase 3 — Estabilidad y respuesta
 

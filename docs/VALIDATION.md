@@ -56,7 +56,13 @@ decodificación y 67,4 ms p50 de conversión, frente a 4,1 ms de composición y
 
 Se corrige la configuración de desarrollo para optimizar `zune-jpeg`,
 `zune-core`, `yuvutils-rs` e `image`, que antes quedaban sin optimizar aunque
-`maski-app` tuviera `opt-level = 2`. La compilación y la comprobación manual
-del resultado están pendientes. No se repitieron las pruebas de la sesión
-anterior ni se ejecutaron nuevas pruebas de hardware. La revisión visual
-nativa completa continúa pendiente.
+`maski-app` tuviera `opt-level = 2`. Tras recompilar con `0ed58f4`, el usuario
+confirma **30 FPS** en una captura nativa a 1280×720: decodificación
+3,8/4,6 ms p50/p95, conversión 0,6/1,1 ms e inferencia 8,6/12,0 ms. El
+formato visible indica ahora 30 FPS solicitados, frente a los 20 FPS de la
+muestra anterior; no es una comparación controlada ni una prueba sostenida.
+
+No se repitieron las pruebas de la sesión anterior ni se ejecutaron nuevas
+pruebas de hardware. La recuperación de FPS está confirmada manualmente; la
+revisión visual nativa completa y la salida con un consumidor real continúan
+pendientes.
