@@ -91,6 +91,7 @@ export type StageLatencies = {
   inference: LatencySummary | null;
   postprocess: LatencySummary | null;
   compose: LatencySummary | null;
+  convert: LatencySummary | null;
   write: LatencySummary | null;
 };
 

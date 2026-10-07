@@ -65,7 +65,7 @@ const initialEngine: EngineStatus = {
   cameraConnected: false,
   consumerConnected: false,
   fps: 0,
-  latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, write: null },
+  latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },
   backend: "NoopSegmenter",
   message: "Motor detenido",
 };
@@ -110,6 +110,7 @@ const latencyStages: { key: keyof StageLatencies; label: string }[] = [
   { key: "inference", label: "inferencia" },
   { key: "postprocess", label: "posproceso" },
   { key: "compose", label: "composición" },
+  { key: "convert", label: "conversión" },
   { key: "write", label: "escritura" },
 ];
 

@@ -1,6 +1,7 @@
 use crate::{
     capture::{CaptureSession, CaptureTarget, ExposureUpdate, FrameRateExposure},
     models::ModelDescriptor,
+    output::VirtualCameraOutput,
     types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -16,9 +17,8 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::{
     collections::VecDeque,
-    io::Write,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -94,6 +94,7 @@ pub(crate) enum Stage {
     Inference,
     Postprocess,
     Compose,
+    Convert,
     Write,
 }
 
@@ -102,7 +103,7 @@ const MODEL_STAGES: [Stage; 3] = [Stage::Preprocess, Stage::Inference, Stage::Po
 /// Ventanas móviles compartidas por los hilos de captura, inferencia y salida.
 /// Cada hilo registra su propia etapa; el bucle principal las publica.
 pub(crate) struct StageMetrics {
-    windows: [LatencyWindow; 7],
+    windows: [LatencyWindow; 8],
 }
 
 impl StageMetrics {
@@ -141,6 +142,7 @@ impl StageMetrics {
             inference: stage(Stage::Inference),
             postprocess: stage(Stage::Postprocess),
             compose: stage(Stage::Compose),
+            convert: stage(Stage::Convert),
             write: stage(Stage::Write),
         }
     }
@@ -1030,18 +1032,22 @@ fn run_pipeline(
         Arc::clone(&stop),
         Arc::clone(&metrics),
     )?);
-    let mut output = spawn_output(&config)?;
-    let mut output_stdin = output.stdin.take().ok_or("FFmpeg no aceptó la salida")?;
+    let mut output = VirtualCameraOutput::open(
+        &config.virtual_camera_path,
+        config.width,
+        config.height,
+        config.fps,
+    )?;
     let consumer_stop = Arc::clone(&stop);
     let consumer_engine = Arc::clone(&config.engine);
     let consumer_app = config.app.clone();
     let consumer_path = config.virtual_camera_path.clone();
-    let producer_pid = output.id();
+    let producer = (std::process::id(), Some(output.descriptor()));
     let consumer_thread = thread::spawn(move || {
         let mut tracker = ConsumerTracker::default();
         while !consumer_stop.load(Ordering::Acquire) {
-            let detected = maski_linux::video_device_has_readers(&consumer_path, &[producer_pid])
-                .unwrap_or(false);
+            let detected =
+                maski_linux::video_device_has_readers(&consumer_path, &[producer]).unwrap_or(false);
             if let Some(connected) = tracker.observe(detected) {
                 update_runtime_connections(
                     &consumer_engine,
@@ -1177,6 +1183,7 @@ fn run_pipeline(
     let mut current_camera_path = config.camera_path.clone();
     let mut next_capture_attempt = Instant::now();
     let mut last_capture_frame = Instant::now();
+    let mut output_error = None::<String>;
     while !stop.load(Ordering::Acquire) {
         if capture.is_none() {
             if next_capture_attempt <= Instant::now() {
@@ -1277,12 +1284,22 @@ fn run_pipeline(
         }
         let compose_started = Instant::now();
         let composed = compositor.compose(&frame, mask.as_ref(), &settings);
-        let write_started = Instant::now();
-        if output_stdin.write_all(&composed).is_err() {
-            break;
-        }
+        let convert_started = Instant::now();
+        let published = output.convert(&composed).and_then(|()| {
+            let write_started = Instant::now();
+            output.write()?;
+            Ok(write_started)
+        });
+        let write_started = match published {
+            Ok(write_started) => write_started,
+            Err(error) => {
+                output_error = Some(error);
+                break;
+            }
+        };
         if let Ok(mut metrics) = metrics.lock() {
-            metrics.record(Stage::Compose, write_started - compose_started);
+            metrics.record(Stage::Compose, convert_started - compose_started);
+            metrics.record(Stage::Convert, write_started - convert_started);
             metrics.record(Stage::Write, write_started.elapsed());
         }
         if !startup_reported {
@@ -1338,10 +1355,12 @@ fn run_pipeline(
     if let Some(capture) = capture.take() {
         capture.stop();
     }
-    let _ = output.kill();
     drop(inference_tx);
     drop(preview_tx);
+    // El hilo de consumidores ignora el número de descriptor de la salida: se
+    // cierra después para que nunca ignore un descriptor reutilizado.
     let _ = consumer_thread.join();
+    drop(output);
     let _ = inference_thread.join();
     if let Some(preview_thread) = preview_thread {
         let _ = preview_thread.join();
@@ -1354,7 +1373,10 @@ fn run_pipeline(
         engine.camera_connected = false;
         engine.consumer_connected = false;
         engine.fps = 0;
-        engine.message = "El pipeline de cámara se detuvo inesperadamente".into();
+        engine.message = output_error.map_or_else(
+            || "El pipeline de cámara se detuvo inesperadamente".into(),
+            |error| format!("El pipeline de cámara se detuvo: {error}"),
+        );
         unexpected_status = Some(engine.clone());
     }
     if let (Some(app), Some(status)) = (status_app, unexpected_status) {
@@ -1517,45 +1539,6 @@ fn encode_preview_frame(
         width: source_width,
         height: source_height,
     })
-}
-
-fn spawn_output(config: &PipelineConfig) -> Result<Child, String> {
-    let size = format!("{}x{}", config.width, config.height);
-    let fps = config.fps.to_string();
-    Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "rgba",
-            "-video_size",
-            &size,
-            "-framerate",
-            &fps,
-            "-i",
-            "-",
-            "-an",
-            "-vf",
-            "format=yuyv422",
-            "-pix_fmt",
-            "yuyv422",
-            "-f",
-            "v4l2",
-            &config.virtual_camera_path,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            format!(
-                "No se pudo escribir en {}: {error}",
-                config.virtual_camera_path
-            )
-        })
 }
 
 struct Compositor {

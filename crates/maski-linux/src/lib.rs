@@ -234,11 +234,15 @@ pub fn video_device_identity(path: &str) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-/// Detecta procesos que tienen el dispositivo abierto para lectura. El PID del
-/// productor debe ignorarse porque algunos backends abren V4L2 con `O_RDWR`.
+/// Detecta procesos que tienen el dispositivo abierto para lectura. El
+/// productor debe ignorarse porque V4L2 suele abrirse con `O_RDWR`: `(pid,
+/// None)` ignora todo el proceso y `(pid, Some(fd))` sólo ese descriptor.
 /// Los procesos que `/proc` no permite inspeccionar se omiten sin convertir la
 /// detección auxiliar en un fallo del pipeline.
-pub fn video_device_has_readers(path: &str, ignored_pids: &[u32]) -> Result<bool, String> {
+pub fn video_device_has_readers(
+    path: &str,
+    ignored: &[(u32, Option<i32>)],
+) -> Result<bool, String> {
     let target =
         fs::metadata(path).map_err(|error| format!("No se pudo inspeccionar {path}: {error}"))?;
     if !target.file_type().is_char_device() {
@@ -256,13 +260,20 @@ pub fn video_device_has_readers(path: &str, ignored_pids: &[u32]) -> Result<bool
         else {
             continue;
         };
-        if ignored_pids.contains(&pid) {
+        if ignored.contains(&(pid, None)) {
             continue;
         }
         let Ok(descriptors) = fs::read_dir(process.path().join("fd")) else {
             continue;
         };
         for descriptor in descriptors.filter_map(Result::ok) {
+            let fd = descriptor
+                .file_name()
+                .to_str()
+                .and_then(|value| value.parse::<i32>().ok());
+            if fd.is_some() && ignored.contains(&(pid, fd)) {
+                continue;
+            }
             let Ok(metadata) = fs::metadata(descriptor.path()) else {
                 continue;
             };
@@ -404,7 +415,7 @@ ioctl: VIDIOC_ENUM_FMT
             .spawn()
             .unwrap();
         thread::sleep(Duration::from_millis(500));
-        assert!(!video_device_has_readers(&path, &[producer.id()]).unwrap());
+        assert!(!video_device_has_readers(&path, &[(producer.id(), None)]).unwrap());
 
         let mut consumer = Command::new("ffmpeg")
             .args([
@@ -431,7 +442,7 @@ ioctl: VIDIOC_ENUM_FMT
         let started = Instant::now();
         let mut detected = false;
         while started.elapsed() < Duration::from_secs(2) {
-            detected = video_device_has_readers(&path, &[producer.id()]).unwrap();
+            detected = video_device_has_readers(&path, &[(producer.id(), None)]).unwrap();
             if detected {
                 break;
             }

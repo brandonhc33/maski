@@ -19,7 +19,7 @@ cada fase cierra con un criterio verificable. El estado del producto sigue en
 
 | Crate | Versión | Uso | Reemplaza |
 | --- | --- | --- | --- |
-| `v4l` | 0.14 | Captura mmap y salida a v4l2loopback (`Output` + `OutputStream`) | Los dos procesos FFmpeg |
+| `v4l` | 0.14 | Captura mmap y salida a v4l2loopback (`Output` + `write()`) | Los dos procesos FFmpeg |
 | `zune-jpeg` | 0.5 | Decodificar MJPG (ya llega como dependencia de `image`) | Decodificación en FFmpeg |
 | `yuvutils-rs` | 0.8 | YUYV ↔ RGBA con SIMD | `format=` de FFmpeg/swscale |
 | `fast_image_resize` | 6.1 | Escalado SIMD: blur, fondos, vista previa, preproceso | `image::imageops::resize` |
@@ -76,6 +76,18 @@ entrega 30 FPS y el pipeline los sostiene. Falta repetir la medición en CPU.
 El intervalo de captura con `v4l` sale del timestamp del driver y casi no tiene
 variación; con FFmpeg medía cuándo llegaba cada frame por el pipe.
 
+### Salida FFmpeg frente a `v4l` (exposición manual, 40 s, CUDA)
+
+| | FPS | Composición | Conversión YUYV | Escritura | Procesos FFmpeg |
+| --- | --- | --- | --- | --- | --- |
+| FFmpeg (`dd6cd3b`) | 30/30/30 | 3,5 / 6,1 ms | en otro proceso | 1,3 / 1,7 ms (pipe) | 1 |
+| `v4l` directo | 30/30/30 | 3,5 / 6,1 ms | 0,3 / 0,5 ms | 0,2 / 0,2 ms | 0 |
+
+Conversión y escritura juntas (0,5 ms p50) cuestan menos que sólo escribir al
+pipe de FFmpeg, que además convertía en su propio proceso. RSS estable en ambos
+(+68 y +72 KiB). Un consumidor FFmpeg sobre `/dev/video10` recibe la imagen
+correcta.
+
 ## Fase 1 — Pipeline nativo con crates
 
 Objetivo pendiente del Hito 1: 720p/30 sostenido. La línea base apunta a la
@@ -92,9 +104,16 @@ captura, así que se empieza por ahí.
    esos valores exactos (156 → 30 FPS; 150 o 160 → 7,5 FPS) y sólo adopta la
    exposición al iniciar el stream. Con poca luz: 7,5 → 30 FPS. Al detener se
    restauran los valores originales; el brillo se compensa a mano.
-3. [ ] **Salida directa con `v4l`:** RGBA → YUYV con `yuvutils-rs` y escritura
-   mmap en `/dev/video10`. Elimina el FFmpeg de salida, su stderr sin leer
-   (riesgo de bloqueo) y el zombie de `output.kill()` sin `wait()`.
+3. [x] **Salida directa con `v4l`** (`output.rs`): RGBA → YUV 4:2:2 planar →
+   YUYV con `yuvutils-rs` (no trae RGBA → YUYV directo), BT.601 de rango
+   limitado como `format=yuyv422`, en buffers reutilizados. Se escribe con
+   `write()` y no con el `OutputStream` mmap: éste encola cada buffer recién al
+   pedir el siguiente y retrasaría un frame cada publicación (y el primero,
+   hasta después de confirmar el inicio). En v4l2loopback `write()` copia al
+   siguiente buffer del anillo y publica sin bloquear; cuesta una copia de
+   1,8 MB (0,2 ms). La detección de consumidores ignora el descriptor propio
+   (`O_RDWR`), no todo el proceso. Elimina el FFmpeg de salida, su stderr sin
+   leer y el zombie de `output.kill()` sin `wait()`.
 4. [ ] **Buffers reutilizables:** sin asignaciones por frame en captura
    (`1366`), tono (`1660`), salida (`1671`) ni fondos de color/transparente
    (`1741-1758`); estos últimos se cachean por tamaño y color.

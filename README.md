@@ -6,7 +6,7 @@ Maski es una aplicación de escritorio construida con **Tauri 2**, **Rust** y
 **React/Vite**. La captura, inferencia ONNX y composición se ejecutan localmente
 en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
-> Estado: el pipeline nativo captura con FFmpeg/V4L2, segmenta con ONNX Runtime,
+> Estado: el pipeline nativo captura por V4L2 directo, segmenta con ONNX Runtime,
 > compone los fondos y escribe el resultado procesado en la cámara virtual.
 
 ## Lo que contiene este proyecto
@@ -18,7 +18,7 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Vista previa con relación de aspecto dinámica, validación de conexión,
   resolución y FPS.
 - Segmentación local RVM/ONNX nativa y efectos de recorte, desenfoque, color e imagen.
-- Salida procesada real hacia `/dev/video10` mediante FFmpeg y `v4l2loopback`.
+- Salida procesada real hacia `/dev/video10` mediante V4L2 directo y `v4l2loopback`.
 - Cambio de modelo en vivo con fallback CUDA → CPU.
 - Ajustes en vivo de intensidad de desenfoque, sensibilidad de persona y
   suavizado del borde.
@@ -237,11 +237,8 @@ maski/
 
 ## Próximo paso de desarrollo
 
-Usar las métricas p50/p95 ya visibles para perfilar sesiones largas y reemplazar
-gradualmente los procesos FFmpeg por captura/salida V4L2 directa cuando los
-perfiles justifiquen esa complejidad.
-
-Consulta [`docs/ROADMAP.md`](docs/ROADMAP.md) para el orden recomendado.
+Consulta [`docs/PLAN_MEJORAS.md`](docs/PLAN_MEJORAS.md) para las fases en curso y
+[`docs/ROADMAP.md`](docs/ROADMAP.md) para el estado del producto.
 
 ## Licencia
 

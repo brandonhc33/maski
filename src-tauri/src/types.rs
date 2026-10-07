@@ -53,6 +53,7 @@ pub struct StageLatencies {
     pub inference: Option<LatencySummary>,
     pub postprocess: Option<LatencySummary>,
     pub compose: Option<LatencySummary>,
+    pub convert: Option<LatencySummary>,
     pub write: Option<LatencySummary>,
 }
 

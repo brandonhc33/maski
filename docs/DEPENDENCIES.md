@@ -7,7 +7,8 @@
 - `serde`, `thiserror`.
 - `ort` con ONNX Runtime y soporte CPU/CUDA.
 - `image` y `rayon` para composición paralela.
-- FFmpeg para captura MJPEG/YUYV y salida V4L2.
+- `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
+- FFmpeg como respaldo de captura para formatos distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.
 
 ## Dependencias del sistema en Linux
@@ -16,6 +17,6 @@
 - Toolchain de compilación C/C++.
 - `v4l2loopback` y headers del kernel.
 - `v4l-utils`.
-- FFmpeg para captura, conversión y escritura V4L2.
+- FFmpeg como respaldo de captura.
 - `jq` para administrar el registro de modelos.
 - Driver NVIDIA, CUDA Toolkit, cuBLAS y cuDNN sólo para aceleración GPU.

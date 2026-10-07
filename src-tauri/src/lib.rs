@@ -1,6 +1,7 @@
 mod capture;
 mod commands;
 mod models;
+mod output;
 mod pipeline;
 mod preferences;
 mod state;
