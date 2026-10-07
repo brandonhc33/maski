@@ -177,12 +177,15 @@ actualizar la caché. Los canales se filtran por separado, sin premultiplicar
 alfa. La caché identifica la fuente mediante `Weak`, sin retener sus píxeles ni
 confundir una dirección reutilizada por el asignador.
 
-`RvmInput` fija el tamaño de `src` y `downsample_ratio`. El producto usa
-`RvmInput::BASE` (256×144, ratio 1,0); `RvmInput::REFINED` (640×360, ratio
-0,4) es el candidato de la fase 1.8, seleccionable sólo en pruebas. La red
-base trabaja a `src × ratio` (256×144 en ambos) y los estados recurrentes
-tienen la misma forma; el refinador devuelve `pha` al tamaño de `src`. La
-entrada pertenece al pipeline y se conserva al cambiar de modelo.
+`RvmInput` fija el tamaño de `src` y `downsample_ratio`: `RvmInput::BASE`
+(256×144, ratio 1,0) o `RvmInput::REFINED` (640×360, ratio 0,4). La red base
+trabaja a `src × ratio` (256×144 en ambos) y los estados recurrentes tienen
+la misma forma; el refinador devuelve `pha` al tamaño de `src`.
+`RvmInputPolicy::Automatic` elige REFINED sólo si el modelo corre realmente en
+CUDA y la captura mide al menos 640×360; en CPU el margen del hilo de
+inferencia es insuficiente y ampliar capturas menores no añade detalle. Se
+resuelve al iniciar y en cada cambio de modelo en vivo, recreando el
+preprocesador si cambia la entrada.
 
 `InferencePreprocessor` pertenece al hilo de inferencia y reduce el frame
 prestado al tamaño de `src` mediante convolución bilineal, con filtrado al

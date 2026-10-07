@@ -130,12 +130,15 @@ captura, así que se empieza por ahí.
    conservar tensores recurrentes propietarios y prestarlos al siguiente frame.
 7. [x] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames,
    FP32/FP16, con alfa sincronizado en CPU y estados anteriores intactos ante errores.
-8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
-   al 256×144 actual con 1,0 (`InferencePreprocessor::preprocess` y
-   `RvmSegmenter::infer`). Adoptar sólo si mejora bordes sin perder FPS.
-   Candidato implementado y medido (`RvmInput::REFINED`, sólo seleccionable en
-   pruebas); sostiene 30 FPS y ~30 máscaras/s. **Falta evidencia visual y la
-   decisión del usuario**: el predeterminado sigue siendo 256×144 con 1,0.
+8. [x] **Refinador RVM:** `src` 640×360 con `downsample_ratio` 0,4 frente al
+   256×144 con 1,0. El usuario confirma bordes mejores en su webcam; se adopta
+   automáticamente con CUDA y capturas de al menos 640×360. CPU y capturas
+   menores conservan 256×144; se reevalúa al cambiar de modelo en vivo.
+9. [ ] **Brillo con poca luz:** a 30 FPS la LifeCam no admite más exposición
+   que 15,6 ms y no tiene ganancia; RVM recibe el frame sin el tono de Maski.
+   Evaluar, a petición del usuario, un brillo automático que mida a la persona
+   con la máscara y ajuste el `brightness` de la cámara, y un deslizador
+   manual de brillo de cámara por perfil. Restaurar los controles al detener.
 
 Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
 y sin procesos FFmpeg en el camino normal.
@@ -867,6 +870,56 @@ No se ejecutó la prueba de diez minutos en CPU, aplazada por el usuario: el
 criterio de Fase 1 sigue pendiente. No se prueba vista previa nativa,
 consumidor real ni desconexión física. **1.8 queda abierta** hasta la
 evidencia visual y la decisión del usuario. No se adelantan otras fases.
+
+### Adopción de 1.8 — Refinador automático (07-10-2026)
+
+El usuario generó la comparación con `exports_refiner_comparison` y confirma
+que **640×360 se ve mejor**. Su captura también muestra la escena muy oscura:
+la silla y parte del fondo oscuro junto al pelo quedan como primer plano. No
+se atribuye esa parte a la resolución; la inclusión de la silla puede ser
+propia de RVM y la del fondo oscuro, de la poca luz. Se registra como 1.9.
+
+Decisiones del usuario: refinador predeterminado con CUDA; CPU conserva
+256×144 por el margen medido (p95 32,7 de 33,3 ms); capturas menores que
+640×360 usan 256×144 porque ampliarlas no añade detalle. Pregunta si puede
+elegirse la mejor configuración disponible: `RvmInputPolicy::Automatic`
+resuelve la entrada con el backend real (`LoadedModel::uses_cuda`, no el
+solicitado) y el tamaño de captura, al iniciar y en cada cambio de modelo en
+vivo; si cambia, recrea el preprocesador. Estados e historial ya se
+reiniciaban con el modelo nuevo y el compositor se adapta al tamaño de la
+máscara. `start_engine` usa `Automatic`; `RvmInputPolicy::Fixed` queda para
+pruebas. En el soak, `MASKI_SOAK_REFINER=1/0` fija la entrada, su ausencia
+usa la política automática y `MASKI_SOAK_SWAP_BACKEND=cpu|cuda` cambia de
+backend en vivo. No se añade un selector manual en la interfaz.
+
+Pasan formato Rust, clippy estricto y `cargo test --workspace`: **51
+aprobadas y seis ignoradas**. Una prueba nueva cubre la política (CUDA y CPU,
+1280×720, 640×360, 640×480, capturas menores y entradas fijas); el ciclo
+recurrente comprueba además el backend real. Las pruebas release FP32/CUDA y
+FP16/CUDA pasan explícitamente.
+
+Cinco soaks release de 40 s con la política automática, mismas condiciones
+que la evaluación anterior, comprobando antes de cada una Maski cerrado y
+nodos libres. Las cinco pasan con 30/30,0/30 FPS y la entrada esperada:
+
+| Muestra | Entrada final | Máscaras/s | Inferencia p50/p95 ms | Posproceso p50/p95 ms | RSS a 32 / 40 s, KiB |
+| --- | --- | --- | --- | --- | --- |
+| FP32/CUDA | 640×360 | 30,0 | 6,6 / 15,4 | 1,5 / 2,0 | 1 183 316 / 1 183 320 |
+| FP16/CUDA | 640×360 | 30,1 | 11,2 / 15,2 | 1,3 / 1,6 | 1 585 004 / 1 585 012 |
+| FP32/CPU | 256×144 | 30,0 | 21,7 / 26,7 | 0,3 / 0,4 | 185 848 / 185 864 |
+| FP32 CUDA → CPU | 256×144 | 30,0 | 22,0 / 25,7 | 0,3 / 0,3 | 1 226 428 / 1 226 436 |
+| FP32 CPU → FP16 CUDA | 640×360 | 30,1 | 11,0 / 14,4 | 1,3 / 1,6 | 1 609 780 / 1 609 784 |
+
+La inferencia FP16/CUDA refinada (11,0–11,2 ms p50) supera aquí a la de
+FP32/CUDA y a la muestra anterior con entrada fija (9,9 ms); incluye convertir
+a `f16` en CPU una fuente de 640×360 y la carga de la GPU por el escritorio.
+Cabe con margen en el frame; no se optimiza en este punto. Los cambios de
+backend conservan el RSS del modelo anterior durante la transición, como en
+1.6–1.7. Las latencias son ventanas finales de 300 muestras; no se prueba
+vista previa nativa, consumidor real ni desconexión física.
+
+**1.8 completada.** La prueba de diez minutos en CPU sigue aplazada y el
+criterio de Fase 1, pendiente. El siguiente trabajo propuesto es 1.9.
 
 ## Fase 2 — Interfaz compacta sin scroll
 

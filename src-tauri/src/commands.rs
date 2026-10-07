@@ -1,7 +1,7 @@
 use crate::{
     models::{self, ModelDescriptor},
     pipeline::{
-        self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig, RvmInput,
+        self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig, RvmInputPolicy,
     },
     preferences::{self, CameraProfile, PreferencesStore},
     state::AppState,
@@ -304,7 +304,7 @@ pub(crate) fn start_engine_impl(
         height,
         fps,
         model: loaded,
-        rvm_input: RvmInput::default(),
+        rvm_input: RvmInputPolicy::Automatic,
         settings: Arc::clone(&state.settings),
         engine: Arc::clone(&state.engine),
         preview_enabled: Arc::clone(&state.preview_enabled),

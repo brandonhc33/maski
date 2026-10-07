@@ -339,3 +339,25 @@ sintéticas ni a latencias, y no se capturaron imágenes de la cámara. La
 prueba ignorada `exports_refiner_comparison` permite generarla. **1.8 sigue
 abierta** hasta esa revisión y la decisión del usuario. La prueba de diez
 minutos en CPU sigue aplazada y el criterio de Fase 1, pendiente.
+
+## Refinador automático, cierre de Fase 1.8 (07-10-2026)
+
+El usuario revisa la comparación de su webcam y confirma bordes mejores a
+640×360. Decide adoptarlo con CUDA y mantener 256×144 en CPU y con capturas
+menores que 640×360. `RvmInputPolicy::Automatic` resuelve la entrada con el
+backend real y el tamaño de captura, también al cambiar de modelo en vivo.
+
+Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: **51 aprobadas y seis ignoradas**. Las pruebas
+release FP32/CUDA y FP16/CUDA pasan explícitamente. Cinco soaks de 40 s con
+la política automática (FP32/CUDA, FP16/CUDA, CPU, CUDA→CPU y CPU→FP16/CUDA)
+pasan con 30 FPS, 30,0–30,1 máscaras/s y la entrada esperada en cada caso.
+Tabla en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#adopción-de-18--refinador-automático-07-10-2026).
+Se comprobó Maski detenido y nodos libres antes y después.
+
+La captura del usuario muestra además poca luz, la silla y fondo oscuro como
+primer plano; se registra como punto 1.9 sin atribuirlo a la resolución. La
+prueba de diez minutos en CPU sigue aplazada y el criterio de Fase 1,
+pendiente. No hay cambios frontend.

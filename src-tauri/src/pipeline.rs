@@ -27,7 +27,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -53,9 +53,8 @@ impl RvmInput {
         height: 144,
         downsample_ratio: 1.0,
     };
-    /// Candidato de la fase 1.8: misma resolución interna (256×144) y alfa
-    /// refinado a 640×360. No es el predeterminado hasta validarlo.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Refinador (fase 1.8): misma resolución interna (256×144) y alfa a
+    /// 640×360. El usuario confirmó bordes mejores en su webcam.
     pub const REFINED: Self = Self {
         width: 640,
         height: 360,
@@ -63,9 +62,26 @@ impl RvmInput {
     };
 }
 
-impl Default for RvmInput {
-    fn default() -> Self {
-        Self::BASE
+/// Elección de la entrada RVM. Se resuelve al iniciar y al cambiar de modelo
+/// en vivo, porque el nuevo modelo puede usar otro backend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RvmInputPolicy {
+    Automatic,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Fixed(RvmInput),
+}
+
+impl RvmInputPolicy {
+    fn resolve(self, cuda: bool, width: u32, height: u32) -> RvmInput {
+        let fits_refined = width as usize >= RvmInput::REFINED.width
+            && height as usize >= RvmInput::REFINED.height;
+        match self {
+            Self::Fixed(input) => input,
+            // En CPU el p95 del hilo de inferencia quedó en 32,7 de 33,3 ms con
+            // el refinador, y ampliar una captura menor no añade detalle.
+            Self::Automatic if cuda && fits_refined => RvmInput::REFINED,
+            Self::Automatic => RvmInput::BASE,
+        }
     }
 }
 
@@ -411,6 +427,14 @@ pub struct LoadedModel {
 }
 
 impl LoadedModel {
+    /// Backend real: sólo la sesión CUDA conserva un binding; el respaldo CPU no.
+    fn uses_cuda(&self) -> bool {
+        match &self.segmenter.recurrent {
+            RecurrentState::F32(state) => state.cuda.is_some(),
+            RecurrentState::F16(state) => state.cuda.is_some(),
+        }
+    }
+
     pub fn load(
         descriptor: ModelDescriptor,
         path: &Path,
@@ -899,10 +923,18 @@ pub struct PipelineHandle {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     command_tx: mpsc::Sender<InferenceCommand>,
-    // Los FPS publicados no esperan a la inferencia: este contador permite
-    // medir cuántas máscaras nuevas llegan realmente al compositor.
     #[cfg_attr(not(test), allow(dead_code))]
-    published_masks: Arc<AtomicU64>,
+    report: Arc<InferenceReport>,
+}
+
+/// Estado interno del hilo de inferencia para las pruebas de hardware. Los FPS
+/// publicados no esperan a la inferencia: el contador mide cuántas máscaras
+/// nuevas llegan realmente al compositor.
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct InferenceReport {
+    published_masks: AtomicU64,
+    rvm_width: AtomicUsize,
 }
 
 impl PipelineHandle {
@@ -914,7 +946,12 @@ impl PipelineHandle {
 
     #[cfg(test)]
     fn published_masks(&self) -> u64 {
-        self.published_masks.load(Ordering::Acquire)
+        self.report.published_masks.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn rvm_width(&self) -> usize {
+        self.report.rvm_width.load(Ordering::Acquire)
     }
 
     pub fn stop(mut self) {
@@ -941,8 +978,7 @@ pub struct PipelineConfig {
     pub height: u32,
     pub fps: u32,
     pub model: LoadedModel,
-    /// Se conserva al cambiar de modelo en vivo.
-    pub rvm_input: RvmInput,
+    pub rvm_input: RvmInputPolicy,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub preview_enabled: Arc<AtomicBool>,
@@ -962,8 +998,8 @@ pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
     let thread_stop = Arc::clone(&stop);
     let (startup_tx, startup_rx) = mpsc::sync_channel(1);
     let (command_tx, command_rx) = mpsc::channel();
-    let published_masks = Arc::new(AtomicU64::new(0));
-    let thread_masks = Arc::clone(&published_masks);
+    let report = Arc::new(InferenceReport::default());
+    let thread_report = Arc::clone(&report);
     let join = thread::Builder::new()
         .name("maski-pipeline".into())
         .spawn(move || {
@@ -972,7 +1008,7 @@ pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
                 thread_stop,
                 command_rx,
                 startup_tx.clone(),
-                thread_masks,
+                thread_report,
             );
             if let Err(error) = result {
                 let _ = startup_tx.try_send(Err(error.clone()));
@@ -985,7 +1021,7 @@ pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
             stop,
             join: Some(join),
             command_tx,
-            published_masks,
+            report,
         }),
         Ok(Err(error)) => {
             stop.store(true, Ordering::Release);
@@ -1314,6 +1350,8 @@ mod tests {
             assert!(loaded.backend.ends_with("CUDA"));
             assert!(reference.backend.ends_with("CUDA"));
         }
+        // La política automática depende del backend real, no del solicitado.
+        assert_eq!(loaded.uses_cuda(), cuda);
         let initial = recurrent_views::<T>(&loaded.segmenter);
         let device = if cuda {
             AllocationDevice::CUDA
@@ -1676,6 +1714,30 @@ mod tests {
     }
 
     #[test]
+    fn automatic_policy_refines_only_on_cuda_with_enough_capture() {
+        let policy = RvmInputPolicy::Automatic;
+        assert_eq!(policy.resolve(true, 1280, 720), RvmInput::REFINED);
+        assert_eq!(policy.resolve(true, 640, 360), RvmInput::REFINED);
+        assert_eq!(policy.resolve(true, 640, 480), RvmInput::REFINED);
+        // Ampliar una captura menor no añade detalle.
+        for (width, height) in [(320, 240), (639, 360), (640, 359), (424, 240)] {
+            assert_eq!(policy.resolve(true, width, height), RvmInput::BASE);
+        }
+        // En CPU el margen del hilo de inferencia es insuficiente.
+        assert_eq!(policy.resolve(false, 1920, 1080), RvmInput::BASE);
+        for cuda in [false, true] {
+            assert_eq!(
+                RvmInputPolicy::Fixed(RvmInput::REFINED).resolve(cuda, 320, 240),
+                RvmInput::REFINED
+            );
+            assert_eq!(
+                RvmInputPolicy::Fixed(RvmInput::BASE).resolve(cuda, 1280, 720),
+                RvmInput::BASE
+            );
+        }
+    }
+
+    #[test]
     fn refined_alpha_keeps_its_size_and_scales_edge_radii() {
         // Borde vertical en la mitad: la máxima sensibilidad expande la persona
         // con un radio proporcional al ancho, no en píxeles fijos de 256×144.
@@ -1997,12 +2059,18 @@ mod tests {
         let swap_id = std::env::var("MASKI_SOAK_SWAP_MODEL").unwrap_or(model_id);
         let swap_path = models::model_path(&swap_id).unwrap();
         let swap_descriptor = models::descriptor(&swap_id).unwrap();
-        let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, prefer_cuda).unwrap();
-        // Candidato de 1.8 sólo en pruebas; el producto conserva BASE.
-        let rvm_input = if std::env::var_os("MASKI_SOAK_REFINER").is_some() {
-            RvmInput::REFINED
-        } else {
-            RvmInput::BASE
+        // Permite cambiar en vivo entre CUDA y CPU para reevaluar la entrada.
+        let swap_cuda = match std::env::var("MASKI_SOAK_SWAP_BACKEND").as_deref() {
+            Ok("cpu") => false,
+            Ok("cuda") => maski_linux::cuda_available(),
+            _ => prefer_cuda,
+        };
+        let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, swap_cuda).unwrap();
+        // Sin selector se usa la política del producto; 1/0 fijan la entrada.
+        let rvm_input = match std::env::var("MASKI_SOAK_REFINER").as_deref() {
+            Ok("1") => RvmInputPolicy::Fixed(RvmInput::REFINED),
+            Ok("0") => RvmInputPolicy::Fixed(RvmInput::BASE),
+            _ => RvmInputPolicy::Automatic,
         };
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
@@ -2058,6 +2126,7 @@ mod tests {
         assert!(engine.lock().unwrap().message.contains("Modelo cambiado"));
         let backend = engine.lock().unwrap().backend.clone();
         let latency = engine.lock().unwrap().latency.clone();
+        let rvm_width = handle.rvm_width();
         engine.lock().unwrap().state = EngineState::Stopping;
         handle.stop();
         let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
@@ -2076,10 +2145,18 @@ mod tests {
             .filter(|(first, last)| last.0 > first.0)
             .map(|(first, last)| (last.1 - first.1) as f64 / (last.0 - first.0).as_secs_f64());
         eprintln!(
-            "resultado soak: {backend}; entrada RVM {rvm_input:?}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
+            "resultado soak: {backend}; entrada RVM {rvm_input:?}, ancho final {rvm_width}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
             mask_rate.map_or_else(|| "sin muestras".into(), |rate| format!("{rate:.1}"))
         );
         eprintln!("latencias por etapa (ms): {latency:?}");
+        if rvm_input == RvmInputPolicy::Automatic {
+            let expected = if backend.ends_with("CUDA") {
+                RvmInput::REFINED
+            } else {
+                RvmInput::BASE
+            };
+            assert_eq!(rvm_width, expected.width);
+        }
         assert!(
             min_fps >= 27,
             "el pipeline no sostuvo 30 FPS (tolerancia del 10%)"
@@ -2189,7 +2266,7 @@ fn run_pipeline(
     stop: Arc<AtomicBool>,
     command_rx: Receiver<InferenceCommand>,
     startup_tx: SyncSender<Result<(), String>>,
-    published_masks: Arc<AtomicU64>,
+    report: Arc<InferenceReport>,
 ) -> Result<(), String> {
     let capture_target = CaptureTarget::new(&config.camera_path);
     let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
@@ -2267,9 +2344,11 @@ fn run_pipeline(
     let status_app = config.app.clone();
     let width = config.width as usize;
     let height = config.height as usize;
-    let rvm_input = config.rvm_input;
+    let rvm_policy = config.rvm_input;
     let inference_thread = thread::spawn(move || {
         let mut model = config.model;
+        let mut rvm_input = rvm_policy.resolve(model.uses_cuda(), width as u32, height as u32);
+        report.rvm_width.store(rvm_input.width, Ordering::Release);
         let mut preprocessor = InferencePreprocessor::new(rvm_input);
         let mut temporal_smoother = TemporalMaskSmoother::default();
         while !inference_stop.load(Ordering::Acquire) {
@@ -2287,6 +2366,15 @@ fn run_pipeline(
                 match command {
                     InferenceCommand::Swap(next) => {
                         model = next;
+                        // Otro backend puede cambiar la entrada. El modelo nuevo
+                        // empieza con sus estados en cero y el historial se limpia.
+                        let next_input =
+                            rvm_policy.resolve(model.uses_cuda(), width as u32, height as u32);
+                        if next_input != rvm_input {
+                            rvm_input = next_input;
+                            preprocessor = InferencePreprocessor::new(rvm_input);
+                            report.rvm_width.store(rvm_input.width, Ordering::Release);
+                        }
                         temporal_smoother.clear();
                         if let Ok(mut metrics) = inference_metrics.lock() {
                             metrics.clear(&MODEL_STAGES);
@@ -2326,7 +2414,7 @@ fn run_pipeline(
                     }
                     if let Ok(mut latest) = inference_mask.write() {
                         *latest = Some(mask);
-                        published_masks.fetch_add(1, Ordering::AcqRel);
+                        report.published_masks.fetch_add(1, Ordering::AcqRel);
                     }
                 }
                 Err(error) => {
