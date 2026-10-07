@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CircleAlert,
   Cpu,
+  Gauge,
   Download,
   FlipHorizontal2,
   ImagePlus,
@@ -138,6 +139,7 @@ function App() {
   const [contrast, setContrast] = useState(100);
   const [mirrorCamera, setMirrorCamera] = useState(false);
   const [mirrorBackground, setMirrorBackground] = useState(false);
+  const [prioritizeFrameRate, setPrioritizeFrameRate] = useState(false);
   const [backgrounds, setBackgrounds] = useState<BackgroundAsset[]>([]);
   const [selectedBackgroundId, setSelectedBackgroundId] = useState("");
   const [backgroundImporting, setBackgroundImporting] = useState(false);
@@ -219,12 +221,13 @@ function App() {
         backgroundId: selectedBackgroundId || null,
         mirrorCamera,
         mirrorBackground,
+        prioritizeFrameRate,
       }).catch((error) => {
         setBackgroundError(error instanceof Error ? error.message : "No se pudieron aplicar los efectos.");
       });
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, temporalSmoothing, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground]);
+  }, [backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, temporalSmoothing, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground, prioritizeFrameRate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -278,7 +281,7 @@ function App() {
         .finally(() => setProfileSaving(false));
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [activeProfileId, selectedCamera, resolution, targetFps, activeModelId, backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, temporalSmoothing, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground]);
+  }, [activeProfileId, selectedCamera, resolution, targetFps, activeModelId, backgroundMode, backgroundColor, blurStrength, detectionSensitivity, edgeSoftness, temporalSmoothing, brightness, contrast, selectedBackgroundId, mirrorCamera, mirrorBackground, prioritizeFrameRate]);
 
   function applyDevices(nextDevices: VideoDevice[]) {
     setDevices(nextDevices);
@@ -313,6 +316,7 @@ function App() {
     setSelectedBackgroundId(profile.backgroundId ?? "");
     setMirrorCamera(profile.mirrorCamera ?? false);
     setMirrorBackground(profile.mirrorBackground ?? false);
+    setPrioritizeFrameRate(profile.prioritizeFrameRate ?? false);
     if (availableModels.some((model) => model.id === profile.modelId && model.available && model.compatible)) {
       setActiveModelId(profile.modelId);
     }
@@ -339,6 +343,7 @@ function App() {
       backgroundId: selectedBackgroundId || null,
       mirrorCamera,
       mirrorBackground,
+      prioritizeFrameRate,
     };
   }
 
@@ -490,6 +495,7 @@ function App() {
         backgroundId: selectedBackgroundId || null,
         mirrorCamera,
         mirrorBackground,
+        prioritizeFrameRate,
       });
       const nativeEngine = await startEngine(selected.path, width, height, requestedFps, activeModelId || null);
       setEngine(nativeEngine);
@@ -720,16 +726,29 @@ function App() {
                   {frameRateOptions.map((fps) => <option value={fps} key={fps}>{fps}</option>)}
                 </select>
               </label>
-              <button
-                type="button"
-                className={mirrorCamera ? "mirror-button compact active" : "mirror-button compact"}
-                onClick={() => setMirrorCamera((value) => !value)}
-                aria-pressed={mirrorCamera}
-              >
-                <FlipHorizontal2 size={17} />
-                <span><strong>Espejar</strong><small>Cámara</small></span>
-                <b>{mirrorCamera ? "Sí" : "No"}</b>
-              </button>
+              <div className="camera-toggles">
+                <button
+                  type="button"
+                  className={mirrorCamera ? "mirror-button compact active" : "mirror-button compact"}
+                  onClick={() => setMirrorCamera((value) => !value)}
+                  aria-pressed={mirrorCamera}
+                >
+                  <FlipHorizontal2 size={17} />
+                  <span><strong>Espejar</strong><small>Cámara</small></span>
+                  <b>{mirrorCamera ? "Sí" : "No"}</b>
+                </button>
+                <button
+                  type="button"
+                  className={prioritizeFrameRate ? "mirror-button compact active" : "mirror-button compact"}
+                  onClick={() => setPrioritizeFrameRate((value) => !value)}
+                  aria-pressed={prioritizeFrameRate}
+                  title="Fija la exposición para que la cámara no baje los FPS con poca luz. La imagen puede verse más oscura: compénsala con el brillo."
+                >
+                  <Gauge size={17} />
+                  <span><strong>Fluidez</strong><small>Prioriza FPS</small></span>
+                  <b>{prioritizeFrameRate ? "Sí" : "No"}</b>
+                </button>
+              </div>
             </div>
             <small className={formatsError ? "field-error camera-format-status" : "field-help camera-format-status"}>
               {formatsBusy

@@ -1,5 +1,5 @@
 use crate::{
-    capture::{CaptureSession, CaptureTarget},
+    capture::{CaptureSession, CaptureTarget, ExposureUpdate, FrameRateExposure},
     models::ModelDescriptor,
     types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
 };
@@ -65,6 +65,10 @@ impl LatencyWindow {
         self.samples_us.clear();
     }
 
+    fn len(&self) -> usize {
+        self.samples_us.len()
+    }
+
     fn summary(&self) -> Option<LatencySummary> {
         self.percentiles_ms()
             .map(|(p50_ms, p95_ms)| LatencySummary { p50_ms, p95_ms })
@@ -120,6 +124,12 @@ impl StageMetrics {
 
     fn clear_all(&mut self) {
         self.windows.iter_mut().for_each(LatencyWindow::clear);
+    }
+
+    /// Cadencia reciente de la cámara: p50 del intervalo de captura y muestras.
+    fn capture_cadence(&self) -> (Option<f64>, usize) {
+        let window = &self.windows[Stage::Capture as usize];
+        (window.percentiles_ms().map(|(p50, _)| p50), window.len())
     }
 
     fn summary(&self) -> StageLatencies {
@@ -201,6 +211,8 @@ pub struct NativeEffectSettings {
     pub contrast: u8,
     pub mirror_camera: bool,
     pub mirror_background: bool,
+    /// Fija la exposición para que la cámara no baje los FPS con poca luz.
+    pub prioritize_frame_rate: bool,
 }
 
 impl Default for NativeEffectSettings {
@@ -215,6 +227,7 @@ impl Default for NativeEffectSettings {
             contrast: 100,
             mirror_camera: false,
             mirror_background: false,
+            prioritize_frame_rate: false,
         }
     }
 }
@@ -915,7 +928,10 @@ mod tests {
             height: 720,
             fps: 30,
             model: loaded,
-            settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
+            settings: Arc::new(RwLock::new(NativeEffectSettings {
+                prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
+                ..NativeEffectSettings::default()
+            })),
             engine: Arc::clone(&engine),
             preview_enabled: Arc::new(AtomicBool::new(false)),
             app: None,
@@ -988,6 +1004,24 @@ fn run_pipeline(
 ) -> Result<(), String> {
     let capture_target = CaptureTarget::new(&config.camera_path);
     let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
+    // Exposición fija mientras el perfil prioriza la fluidez; al soltarla se
+    // restaura la configuración original de la cámara. Se aplica antes de abrir
+    // la captura porque algunas cámaras sólo la adoptan al iniciar el stream.
+    let mut exposure = None::<FrameRateExposure>;
+    let mut exposure_unavailable = false;
+    if config
+        .settings
+        .read()
+        .is_ok_and(|settings| settings.prioritize_frame_rate)
+    {
+        match FrameRateExposure::apply(&config.camera_path, config.fps) {
+            Ok(applied) => exposure = Some(applied),
+            Err(error) => {
+                exposure_unavailable = true;
+                publish_exposure_message(&config.engine, config.app.as_ref(), &error);
+            }
+        }
+    }
     let mut capture = Some(CaptureSession::spawn(
         config.width,
         config.height,
@@ -1178,10 +1212,12 @@ fn run_pipeline(
             .recv_timeout(Duration::from_millis(100));
         let frame = match received {
             Ok(frame) => frame,
-            Err(RecvTimeoutError::Timeout) => {
-                let exited = capture.as_mut().is_some_and(CaptureSession::has_exited);
-                if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
-                    continue;
+            Err(error) => {
+                if error == RecvTimeoutError::Timeout {
+                    let exited = capture.as_mut().is_some_and(CaptureSession::has_exited);
+                    if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
+                        continue;
+                    }
                 }
                 disconnect_capture(
                     &mut capture,
@@ -1192,19 +1228,8 @@ fn run_pipeline(
                     &latest_mask,
                     &mut camera_connected,
                 );
-                next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
-                continue;
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                disconnect_capture(
-                    &mut capture,
-                    &config.engine,
-                    config.app.as_ref(),
-                    &config.virtual_camera_path,
-                    &reset_stream,
-                    &latest_mask,
-                    &mut camera_connected,
-                );
+                exposure = None;
+                exposure_unavailable = false;
                 next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
                 continue;
             }
@@ -1228,6 +1253,28 @@ fn run_pipeline(
             .read()
             .map(|value| value.clone())
             .unwrap_or_default();
+        if !settings.prioritize_frame_rate {
+            exposure = None;
+            exposure_unavailable = false;
+        } else if exposure.is_none() && !exposure_unavailable {
+            match FrameRateExposure::apply(&current_camera_path, config.fps) {
+                Ok(applied) => {
+                    exposure = Some(applied);
+                    respawn_capture(
+                        &mut capture,
+                        (config.width, config.height, config.fps),
+                        &current_camera_path,
+                        &stop,
+                        &metrics,
+                    );
+                    last_capture_frame = Instant::now();
+                }
+                Err(error) => {
+                    exposure_unavailable = true;
+                    publish_exposure_message(&config.engine, config.app.as_ref(), &error);
+                }
+            }
+        }
         let compose_started = Instant::now();
         let composed = compositor.compose(&frame, mask.as_ref(), &settings);
         let write_started = Instant::now();
@@ -1247,6 +1294,30 @@ fn run_pipeline(
         }
         frames += 1;
         if fps_started.elapsed() >= Duration::from_secs(1) {
+            if let Some(control) = exposure.as_mut() {
+                let (cadence, samples) = metrics
+                    .lock()
+                    .map(|metrics| metrics.capture_cadence())
+                    .unwrap_or((None, 0));
+                match control.observe(cadence, samples) {
+                    ExposureUpdate::Unchanged => {}
+                    ExposureUpdate::Adjusted => {
+                        respawn_capture(
+                            &mut capture,
+                            (config.width, config.height, config.fps),
+                            &current_camera_path,
+                            &stop,
+                            &metrics,
+                        );
+                        last_capture_frame = Instant::now();
+                    }
+                    ExposureUpdate::Failed(error) => {
+                        exposure = None;
+                        exposure_unavailable = true;
+                        publish_exposure_message(&config.engine, config.app.as_ref(), &error);
+                    }
+                }
+            }
             let latency = metrics
                 .lock()
                 .map(|metrics| metrics.summary())
@@ -1263,6 +1334,7 @@ fn run_pipeline(
     }
 
     stop.store(true, Ordering::Release);
+    drop(exposure);
     if let Some(capture) = capture.take() {
         capture.stop();
     }
@@ -1322,6 +1394,44 @@ fn update_recovery_message(
         engine.camera_connected = false;
         engine.fps = 0;
         engine.message = format!("Esperando reconexión de la webcam: {error}");
+        engine.clone()
+    });
+    emit_engine_status(app, status);
+}
+
+/// Reinicia sólo la captura, conservando máscara, salida e inferencia. Si la
+/// cámara no vuelve, el bucle principal la reintenta como en una desconexión.
+fn respawn_capture(
+    capture: &mut Option<CaptureSession>,
+    (width, height, fps): (u32, u32, u32),
+    camera_path: &str,
+    stop: &Arc<AtomicBool>,
+    metrics: &SharedStageMetrics,
+) {
+    if let Some(session) = capture.take() {
+        session.stop();
+    }
+    *capture = CaptureSession::spawn(
+        width,
+        height,
+        fps,
+        camera_path,
+        Arc::clone(stop),
+        Arc::clone(metrics),
+    )
+    .ok();
+    if let Ok(mut metrics) = metrics.lock() {
+        metrics.clear(&[Stage::Capture]);
+    }
+}
+
+fn publish_exposure_message(
+    engine: &Arc<Mutex<EngineStatus>>,
+    app: Option<&AppHandle>,
+    detail: &str,
+) {
+    let status = engine.lock().ok().map(|mut engine| {
+        engine.message = format!("Priorizar fluidez: {detail}");
         engine.clone()
     });
     emit_engine_status(app, status);

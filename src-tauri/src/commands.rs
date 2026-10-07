@@ -435,6 +435,8 @@ pub struct ProcessingOptionsRequest {
     mirror_camera: bool,
     #[serde(default)]
     mirror_background: bool,
+    #[serde(default)]
+    prioritize_frame_rate: bool,
 }
 
 impl From<&CameraProfile> for ProcessingOptionsRequest {
@@ -451,6 +453,7 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
             background_id: profile.background_id.clone(),
             mirror_camera: profile.mirror_camera,
             mirror_background: profile.mirror_background,
+            prioritize_frame_rate: profile.prioritize_frame_rate,
         }
     }
 }
@@ -526,6 +529,7 @@ fn apply_processing_options(
         contrast: options.contrast.clamp(50, 150),
         mirror_camera: options.mirror_camera,
         mirror_background: options.mirror_background,
+        prioritize_frame_rate: options.prioritize_frame_rate,
     };
     Ok(())
 }

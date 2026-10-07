@@ -43,9 +43,10 @@ h1 { margin: 0; font-size: 30px; letter-spacing: -.045em; }
 .setup-card, .tuning-panel { min-width: 0; padding: 14px 16px; border: 1px solid #242833; border-radius: 15px; background: #10131a; box-shadow: 0 14px 42px rgba(0, 0, 0, .22); overflow: hidden; }
 .setup-card .section-title { margin-bottom: 10px; }
 .setup-card > .field-help, .setup-card > .field-error { display: block; margin-top: 7px; }
-.camera-setup-grid { display: grid; grid-template-columns: minmax(220px, 1fr) 132px 82px minmax(128px, .45fr); gap: 10px; align-items: end; }
+.camera-setup-grid { display: grid; grid-template-columns: minmax(220px, 1fr) 132px 82px minmax(264px, .9fr); gap: 10px; align-items: end; }
 .camera-setup-grid label, .camera-setup-grid .field-group { min-width: 0; margin-top: 0; }
 .camera-setup-grid .mirror-button.compact { min-height: 39px; margin-top: 0; }
+.camera-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
 .camera-device-field .field-header { min-height: 27px; }
 .camera-format-status { display: block; margin-top: 7px; }
 .camera-tone-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 12px; padding-top: 11px; border-top: 1px solid #242833; }
@@ -178,7 +179,7 @@ input[type="range"] { width: 100%; margin: 0; accent-color: #8a62ee; }
   .content-grid { grid-template-columns: 1fr 310px; }
   .quick-settings { grid-template-columns: minmax(250px, .6fr) minmax(0, 1.4fr); }
   .camera-setup-grid { grid-template-columns: minmax(180px, 1fr) 118px 72px; }
-  .camera-setup-grid .mirror-button.compact { grid-column: 1 / -1; }
+  .camera-toggles { grid-column: 1 / -1; }
   .tuning-grid { grid-template-columns: 1fr 1fr; }
   .tuning-grid .model-selector { grid-column: 1 / -1; }
   .system-footer { align-items: flex-start; }
@@ -187,8 +188,8 @@ input[type="range"] { width: 100%; margin: 0; accent-color: #8a62ee; }
 
 @media (max-width: 820px) {
   .quick-settings { grid-template-columns: 1fr; }
-  .camera-setup-grid { grid-template-columns: minmax(180px, 1fr) 118px 72px minmax(128px, .5fr); }
-  .camera-setup-grid .mirror-button.compact { grid-column: auto; }
+  .camera-setup-grid { grid-template-columns: minmax(180px, 1fr) 118px 72px minmax(240px, .9fr); }
+  .camera-toggles { grid-column: auto; }
   .content-grid { grid-template-columns: 1fr; }
   .control-panel { max-height: none; }
   .system-footer { position: static; flex-wrap: wrap; }
@@ -207,7 +208,7 @@ input[type="range"] { width: 100%; margin: 0; accent-color: #8a62ee; }
   .setup-card, .tuning-panel { padding: 13px; }
   .camera-setup-grid { grid-template-columns: minmax(0, 1fr) 78px; }
   .camera-device-field { grid-column: 1 / -1; }
-  .camera-setup-grid .mirror-button.compact { grid-column: 1 / -1; }
+  .camera-toggles { grid-column: 1 / -1; }
   .camera-tone-controls { grid-template-columns: 1fr; gap: 10px; }
   .tuning-grid { grid-template-columns: 1fr; gap: 12px; }
   .tuning-grid .model-selector { grid-column: auto; }

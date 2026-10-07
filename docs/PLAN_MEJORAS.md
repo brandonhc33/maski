@@ -85,10 +85,13 @@ captura, así que se empieza por ahí.
    con `zune-jpeg` y YUYV con `yuvutils-rs`. Inserta las tablas Huffman
    estándar cuando la cámara las omite (LifeCam) y vuelve a FFmpeg si los
    primeros frames no se pueden decodificar o el formato no se soporta.
-2. [ ] **Exposición:** la cámara baja a 7,5 FPS con poca luz. Ofrecer
-   "Priorizar fluidez": exposición manual limitada a la duración de un frame,
-   compensada con el brillo digital; restaurar los valores de la cámara al
-   detener.
+2. [x] **Exposición ("Fluidez" por perfil):** exposición manual en la escala
+   `máximo / 2^n`, empezando por el peldaño que ocupa ≤ 90 % de un frame. Si
+   la cadencia medida no llega, baja un peldaño y reinicia sólo la captura
+   (hasta 3 veces); si no alcanza, restaura y avisa. La LifeCam sólo respeta
+   esos valores exactos (156 → 30 FPS; 150 o 160 → 7,5 FPS) y sólo adopta la
+   exposición al iniciar el stream. Con poca luz: 7,5 → 30 FPS. Al detener se
+   restauran los valores originales; el brillo se compensa a mano.
 3. [ ] **Salida directa con `v4l`:** RGBA → YUYV con `yuvutils-rs` y escritura
    mmap en `/dev/video10`. Elimina el FFmpeg de salida, su stderr sin leer
    (riesgo de bloqueo) y el zombie de `output.kill()` sin `wait()`.

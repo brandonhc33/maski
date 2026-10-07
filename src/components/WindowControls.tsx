@@ -1,12 +1,14 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, type Window } from "@tauri-apps/api/window";
 import { Maximize2, Minus, X } from "lucide-react";
 
-const appWindow = getCurrentWindow();
-
-function runWindowAction(action: () => Promise<void>) {
-  void action().catch((error) => {
-    console.error("No se pudo controlar la ventana de Maski:", error);
-  });
+// La ventana se obtiene al usarla: fuera de Tauri (vista previa en navegador)
+// `getCurrentWindow()` lanza una excepción y no debe romper la interfaz.
+function runWindowAction(action: (appWindow: Window) => Promise<void>) {
+  void Promise.resolve()
+    .then(() => action(getCurrentWindow()))
+    .catch((error) => {
+      console.error("No se pudo controlar la ventana de Maski:", error);
+    });
 }
 
 export function WindowControls() {
@@ -15,7 +17,7 @@ export function WindowControls() {
       <button
         type="button"
         className="window-control"
-        onClick={() => runWindowAction(() => appWindow.minimize())}
+        onClick={() => runWindowAction((appWindow) => appWindow.minimize())}
         title="Minimizar"
         aria-label="Minimizar ventana"
       >
@@ -24,7 +26,7 @@ export function WindowControls() {
       <button
         type="button"
         className="window-control"
-        onClick={() => runWindowAction(() => appWindow.toggleMaximize())}
+        onClick={() => runWindowAction((appWindow) => appWindow.toggleMaximize())}
         title="Maximizar o restaurar"
         aria-label="Maximizar o restaurar ventana"
       >
@@ -33,7 +35,7 @@ export function WindowControls() {
       <button
         type="button"
         className="window-control window-close"
-        onClick={() => runWindowAction(() => appWindow.close())}
+        onClick={() => runWindowAction((appWindow) => appWindow.close())}
         title="Cerrar"
         aria-label="Cerrar ventana"
       >

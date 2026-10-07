@@ -17,6 +17,7 @@ use std::{
 use v4l::{
     Device, FourCC,
     buffer::{Flags, Type},
+    control::{Control, Value},
     io::{mmap::Stream as MmapStream, traits::CaptureStream},
     video::{Capture, capture::Parameters},
 };
@@ -83,6 +84,207 @@ impl CaptureTarget {
             .is_none()
             .then(|| candidate.path.clone())
     }
+}
+
+const CID_EXPOSURE_AUTO: u32 = 0x009a_0901;
+const CID_EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
+const EXPOSURE_MANUAL: i64 = 1;
+// `exposure_time_absolute` se expresa en unidades de 100 µs.
+const EXPOSURE_UNITS_PER_SECOND: i64 = 10_000;
+// Cada ajuste espera este tiempo y estas muestras antes de evaluar la cadencia.
+const EXPOSURE_SETTLE_TIME: Duration = Duration::from_secs(1);
+const EXPOSURE_MIN_SAMPLES: usize = 10;
+// Tolerancia sobre la duración de un frame antes de acortar la exposición.
+const EXPOSURE_CADENCE_TOLERANCE: f64 = 1.25;
+const EXPOSURE_MAX_REDUCTIONS: u32 = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ExposureDecision {
+    Settled,
+    /// Bajar al peldaño indicado de la escala de exposición.
+    Reduce(u32),
+    GiveUp,
+}
+
+/// Valor de exposición en el peldaño `step` de la escala `máximo / 2^step`.
+/// Algunas cámaras sólo respetan esos valores exactos: la LifeCam HD-3000
+/// acepta 156 o 78 y entrega 30 FPS, pero con 150 o 160 cae a 7,5 FPS. En
+/// cámaras con exposición continua la escala sigue siendo válida.
+fn exposure_at(maximum: i64, step: u32) -> i64 {
+    maximum.checked_shr(step).unwrap_or(0)
+}
+
+/// Primer peldaño cuya exposición ocupa como mucho el 90 % de un frame.
+fn initial_exposure_step(maximum: i64, minimum: i64, fps: i64) -> u32 {
+    let limit = (EXPOSURE_UNITS_PER_SECOND * 9 / 10 / fps.max(1)).max(minimum);
+    (0..63)
+        .find(|step| exposure_at(maximum, *step) <= limit)
+        .unwrap_or(0)
+}
+
+/// Decide el siguiente paso a partir de la cadencia medida: la cuenta teórica
+/// no basta para saber si la cámara mantiene los FPS.
+fn exposure_decision(
+    maximum: i64,
+    minimum: i64,
+    step: u32,
+    reductions: u32,
+    cadence_ms: f64,
+    frame_ms: f64,
+) -> ExposureDecision {
+    if cadence_ms <= frame_ms * EXPOSURE_CADENCE_TOLERANCE {
+        return ExposureDecision::Settled;
+    }
+    let next = step + 1;
+    if reductions >= EXPOSURE_MAX_REDUCTIONS || exposure_at(maximum, next) < minimum {
+        return ExposureDecision::GiveUp;
+    }
+    ExposureDecision::Reduce(next)
+}
+
+pub(crate) enum ExposureUpdate {
+    /// La exposición cambió: la ventana de captura debe empezar de nuevo.
+    Adjusted,
+    Unchanged,
+    /// La cámara no alcanza los FPS; se restauró su exposición original.
+    Failed(String),
+}
+
+/// Fija una exposición manual que quepa en un frame para que la cámara no baje
+/// los FPS con poca luz. Restaura la configuración original al soltarse.
+pub(crate) struct FrameRateExposure {
+    device: Device,
+    original_mode: i64,
+    original_time: Option<i64>,
+    minimum: i64,
+    maximum: i64,
+    step: u32,
+    frame_ms: f64,
+    reductions: u32,
+    changed_at: Instant,
+    settled: bool,
+}
+
+impl FrameRateExposure {
+    pub(crate) fn apply(camera_path: &str, fps: u32) -> Result<Self, String> {
+        let unsupported =
+            |error: io::Error| format!("la cámara no permite fijar la exposición ({error})");
+        let device = Device::with_path(camera_path).map_err(unsupported)?;
+        let original_mode = integer_control(&device, CID_EXPOSURE_AUTO).map_err(unsupported)?;
+        let original_time = integer_control(&device, CID_EXPOSURE_ABSOLUTE).ok();
+        let range = device
+            .query_controls()
+            .map_err(unsupported)?
+            .into_iter()
+            .find(|control| control.id == CID_EXPOSURE_ABSOLUTE)
+            .map(|control| (control.minimum.max(1), control.maximum))
+            .ok_or("la cámara no expone el tiempo de exposición")?;
+        let fps = fps.max(1) as i64;
+        let step = initial_exposure_step(range.1, range.0, fps);
+        // Primero el modo manual: en modo automático el tiempo está inactivo y
+        // el driver rechaza escribirlo.
+        set_integer_control(&device, CID_EXPOSURE_AUTO, EXPOSURE_MANUAL).map_err(unsupported)?;
+        let mut exposure = Self {
+            device,
+            original_mode,
+            original_time,
+            minimum: range.0,
+            maximum: range.1,
+            step,
+            frame_ms: 1_000.0 / fps as f64,
+            reductions: 0,
+            changed_at: Instant::now(),
+            settled: false,
+        };
+        if let Err(error) = exposure.set_step(step) {
+            exposure.restore();
+            return Err(unsupported(error));
+        }
+        Ok(exposure)
+    }
+
+    /// Evalúa la cadencia de captura (p50 en ms) medida desde el último ajuste.
+    pub(crate) fn observe(&mut self, cadence_ms: Option<f64>, samples: usize) -> ExposureUpdate {
+        if self.settled
+            || self.changed_at.elapsed() < EXPOSURE_SETTLE_TIME
+            || samples < EXPOSURE_MIN_SAMPLES
+        {
+            return ExposureUpdate::Unchanged;
+        }
+        let Some(cadence_ms) = cadence_ms else {
+            return ExposureUpdate::Unchanged;
+        };
+        match exposure_decision(
+            self.maximum,
+            self.minimum,
+            self.step,
+            self.reductions,
+            cadence_ms,
+            self.frame_ms,
+        ) {
+            ExposureDecision::Settled => {
+                self.settled = true;
+                ExposureUpdate::Unchanged
+            }
+            ExposureDecision::Reduce(next) => {
+                self.reductions += 1;
+                match self.set_step(next) {
+                    Ok(()) => ExposureUpdate::Adjusted,
+                    Err(error) => {
+                        self.restore();
+                        ExposureUpdate::Failed(format!(
+                            "no se pudo ajustar la exposición ({error})"
+                        ))
+                    }
+                }
+            }
+            ExposureDecision::GiveUp => {
+                self.restore();
+                ExposureUpdate::Failed(format!(
+                    "la cámara no alcanza {:.0} FPS ni con exposición corta",
+                    1_000.0 / self.frame_ms
+                ))
+            }
+        }
+    }
+
+    fn set_step(&mut self, step: u32) -> io::Result<()> {
+        let value = exposure_at(self.maximum, step).max(self.minimum);
+        set_integer_control(&self.device, CID_EXPOSURE_ABSOLUTE, value)?;
+        self.step = step;
+        self.changed_at = Instant::now();
+        Ok(())
+    }
+
+    fn restore(&mut self) {
+        // Orden inverso al de `apply`: el tiempo sólo se acepta en modo manual.
+        if let Some(time) = self.original_time.take() {
+            let _ = set_integer_control(&self.device, CID_EXPOSURE_ABSOLUTE, time);
+        }
+        let _ = set_integer_control(&self.device, CID_EXPOSURE_AUTO, self.original_mode);
+        self.settled = true;
+    }
+}
+
+impl Drop for FrameRateExposure {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
+fn integer_control(device: &Device, id: u32) -> io::Result<i64> {
+    match device.control(id)?.value {
+        Value::Integer(value) => Ok(value),
+        Value::Boolean(value) => Ok(value as i64),
+        _ => Err(io::Error::other("control sin valor entero")),
+    }
+}
+
+fn set_integer_control(device: &Device, id: u32, value: i64) -> io::Result<()> {
+    device.set_control(Control {
+        id,
+        value: Value::Integer(value),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -637,6 +839,48 @@ mod tests {
             assert_eq!(pixel[1], pixel[2]);
             assert_eq!(pixel[3], 255);
         }
+    }
+
+    #[test]
+    fn starts_on_the_lifecam_exposure_scale() {
+        // LifeCam HD-3000: 5..=20000. A 30 FPS el límite es 300 → 156; a 15 FPS, 312.
+        assert_eq!(
+            exposure_at(20_000, initial_exposure_step(20_000, 5, 30)),
+            156
+        );
+        assert_eq!(
+            exposure_at(20_000, initial_exposure_step(20_000, 5, 15)),
+            312
+        );
+        // Si el máximo ya cabe en el frame se usa tal cual.
+        assert_eq!(initial_exposure_step(200, 1, 30), 0);
+    }
+
+    #[test]
+    fn shortens_exposure_until_the_camera_keeps_the_frame_rate() {
+        let frame_ms = 1_000.0 / 30.0;
+        assert_eq!(
+            exposure_decision(20_000, 5, 7, 0, 133.3, frame_ms),
+            ExposureDecision::Reduce(8)
+        );
+        assert_eq!(
+            exposure_decision(20_000, 5, 8, 1, 33.4, frame_ms),
+            ExposureDecision::Settled
+        );
+    }
+
+    #[test]
+    fn gives_up_when_shorter_exposures_do_not_help() {
+        let frame_ms = 1_000.0 / 30.0;
+        assert_eq!(
+            exposure_decision(20_000, 5, 10, 3, 133.3, frame_ms),
+            ExposureDecision::GiveUp
+        );
+        // 20000 >> 12 = 4, por debajo del mínimo de la cámara.
+        assert_eq!(
+            exposure_decision(20_000, 5, 11, 0, 133.3, frame_ms),
+            ExposureDecision::GiveUp
+        );
     }
 
     #[test]

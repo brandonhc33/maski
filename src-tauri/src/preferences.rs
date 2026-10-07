@@ -44,6 +44,8 @@ pub struct CameraProfile {
     pub mirror_camera: bool,
     #[serde(default)]
     pub mirror_background: bool,
+    #[serde(default)]
+    pub prioritize_frame_rate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,6 +241,7 @@ mod tests {
             background_id: None,
             mirror_camera: false,
             mirror_background: false,
+            prioritize_frame_rate: false,
         };
         assert!(validate(&profile).is_err());
     }

@@ -60,6 +60,7 @@ export type ProcessingOptions = {
   backgroundId: string | null;
   mirrorCamera: boolean;
   mirrorBackground: boolean;
+  prioritizeFrameRate: boolean;
 };
 
 export type CameraProfile = ProcessingOptions & {
