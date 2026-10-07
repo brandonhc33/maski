@@ -9,7 +9,8 @@
 - `serde`, `thiserror`.
 - `ort` con ONNX Runtime y soporte CPU/CUDA.
 - `image` y `rayon` para composición paralela.
-- `fast_image_resize` 6.1 para escalado SIMD de desenfoque, fondos y vista previa.
+- `fast_image_resize` 6.1 para escalado SIMD de desenfoque, fondos, vista previa
+  y preproceso de inferencia.
 - `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
 - FFmpeg como respaldo de captura para formatos distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.

@@ -19,7 +19,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   adaptable; los ajustes y la biblioteca se desplazan dentro del panel lateral.
 - Validación de conexión, resolución y FPS.
 - Segmentación local RVM/ONNX nativa y efectos de recorte, desenfoque, color e imagen.
-- Escalado SIMD con `fast_image_resize` para desenfoque, fondos y vista previa JPEG.
+- Escalado SIMD con `fast_image_resize` para desenfoque, fondos, vista previa JPEG
+  y preproceso de inferencia con bilineal filtrado a 256×144.
 - Salida procesada real hacia `/dev/video10` mediante V4L2 directo y `v4l2loopback`.
 - Cambio de modelo en vivo con fallback CUDA → CPU.
 - Ajustes en vivo de intensidad de desenfoque, sensibilidad de persona y

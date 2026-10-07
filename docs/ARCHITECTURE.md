@@ -132,9 +132,14 @@ Su escalado SIMD usa F32 para evitar recortar los lóbulos negativos entre
 pasadas, como hacía `image::resize`; el scratch flotante se libera después de
 actualizar la caché. Los canales se filtran por separado, sin premultiplicar
 alfa. La caché identifica la fuente mediante `Weak`, sin retener sus píxeles ni
-confundir una dirección reutilizada por el asignador. El preproceso de
-inferencia continúa con vecino más cercano a 256×144, pendiente de decisión
-sobre bilineal.
+confundir una dirección reutilizada por el asignador.
+
+`InferencePreprocessor` pertenece al hilo de inferencia y reduce el frame
+prestado a 256×144 mediante convolución bilineal, con filtrado al reducir
+para evitar aliasing. Conserva su escalador y un buffer RGBA reducido entre
+frames. Después separa RGB en un tensor NCHW normalizado a 0..1, ignorando
+alfa. El `Vec<f32>` del tensor todavía se asigna por frame y se entrega a ONNX;
+los estados recurrentes y los ajustes de ONNX no se modifican en este punto.
 
 La salida virtual permanece abierta mientras el servicio está activo. Maski
 inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un

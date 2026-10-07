@@ -414,23 +414,40 @@ impl RvmSegmenter {
     }
 }
 
-/// Reduce el frame RGBA a la resolución de inferencia en formato planar RGB
-/// normalizado a 0..1.
-fn preprocess(rgba: &[u8], width: usize, height: usize) -> Vec<f32> {
-    let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
-    let mut source_f32 = vec![0.0_f32; pixel_count * 3];
-    for y in 0..INFERENCE_HEIGHT {
-        let source_y = y * height / INFERENCE_HEIGHT;
-        for x in 0..INFERENCE_WIDTH {
-            let source_x = x * width / INFERENCE_WIDTH;
-            let source_index = (source_y * width + source_x) * 4;
-            let target = y * INFERENCE_WIDTH + x;
-            source_f32[target] = rgba[source_index] as f32 / 255.0;
-            source_f32[pixel_count + target] = rgba[source_index + 1] as f32 / 255.0;
-            source_f32[pixel_count * 2 + target] = rgba[source_index + 2] as f32 / 255.0;
+struct InferencePreprocessor {
+    resizer: RgbaResizer,
+    reduced_rgba: Vec<u8>,
+}
+
+impl InferencePreprocessor {
+    fn new() -> Self {
+        Self {
+            resizer: RgbaResizer::default(),
+            reduced_rgba: vec![0; INFERENCE_WIDTH * INFERENCE_HEIGHT * 4],
         }
     }
-    source_f32
+
+    /// Filtra al reducir a 256×144 para evitar tomar píxeles aislados. El
+    /// escalador y el destino RGBA pertenecen al hilo de inferencia.
+    fn preprocess(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<f32>, String> {
+        self.resizer.resize_into(
+            rgba,
+            (width, height),
+            &mut self.reduced_rgba,
+            (INFERENCE_WIDTH as u32, INFERENCE_HEIGHT as u32),
+            FilterType::Bilinear,
+        )?;
+        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
+        // ONNX todavía consume este Vec por frame; su reutilización pertenece
+        // a los puntos posteriores de inferencia, no al escalado.
+        let mut source_f32 = vec![0.0_f32; pixel_count * 3];
+        for (target, pixel) in self.reduced_rgba.chunks_exact(4).enumerate() {
+            source_f32[target] = pixel[0] as f32 / 255.0;
+            source_f32[pixel_count + target] = pixel[1] as f32 / 255.0;
+            source_f32[pixel_count * 2 + target] = pixel[2] as f32 / 255.0;
+        }
+        Ok(source_f32)
+    }
 }
 
 fn ort_error(error: ort::Error) -> String {
@@ -683,6 +700,77 @@ mod tests {
     use crate::models;
 
     #[test]
+    fn inference_preprocess_filters_high_frequency_detail_before_reducing() {
+        let mut preprocessor = InferencePreprocessor::new();
+        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
+        let mut results = Vec::new();
+        for phase in 0..2 {
+            let source = RgbaImage::from_fn(1280, 720, |x, y| {
+                let bright = (x + y + phase) % 2 == 0;
+                image::Rgba(if bright {
+                    [255, 0, 180, 0]
+                } else {
+                    [0, 255, 60, 255]
+                })
+            });
+            let tensor = preprocessor.preprocess(source.as_raw(), 1280, 720).unwrap();
+            assert_eq!(tensor.len(), pixel_count * 3);
+            for y in 2..INFERENCE_HEIGHT - 2 {
+                for x in 2..INFERENCE_WIDTH - 2 {
+                    let pixel = y * INFERENCE_WIDTH + x;
+                    for (channel, mean) in [127.5, 127.5, 120.0].into_iter().enumerate() {
+                        assert!(
+                            (tensor[channel * pixel_count + pixel] * 255.0 - mean).abs() <= 2.0
+                        );
+                    }
+                }
+            }
+            results.push(tensor);
+        }
+        // Un desplazamiento de un píxel invierte este patrón: con vecino más
+        // cercano alternaría extremos; el filtrado conserva el valor medio.
+        for y in 2..INFERENCE_HEIGHT - 2 {
+            for x in 2..INFERENCE_WIDTH - 2 {
+                let pixel = y * INFERENCE_WIDTH + x;
+                for channel in 0..3 {
+                    let index = channel * pixel_count + pixel;
+                    assert!((results[0][index] - results[1][index]).abs() <= 2.0 / 255.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inference_preprocess_keeps_planar_rgb_and_reuses_scratch_after_errors() {
+        let mut preprocessor = InferencePreprocessor::new();
+        let pixel_count = INFERENCE_WIDTH * INFERENCE_HEIGHT;
+        let pointer = preprocessor.reduced_rgba.as_ptr();
+        for (width, height, color) in [
+            (640, 480, [10, 130, 240, 0]),
+            (256, 144, [220, 70, 40, 255]),
+        ] {
+            assert!(preprocessor.preprocess(&[0; 3], 1, 1).is_err());
+            assert!(preprocessor.preprocess(&[], 0, 0).is_err());
+            let source = Arc::new(color.repeat(width as usize * height as usize));
+            let retained = Arc::clone(&source);
+            let tensor = preprocessor.preprocess(&source, width, height).unwrap();
+            assert_eq!(tensor.len(), pixel_count * 3);
+            for (plane, expected) in tensor.chunks_exact(pixel_count).zip(&color[..3]) {
+                assert!(
+                    plane
+                        .iter()
+                        .all(|value| (*value - *expected as f32 / 255.0).abs() < 1e-6)
+                );
+            }
+            assert_eq!(preprocessor.reduced_rgba.as_ptr(), pointer);
+            assert_eq!(
+                retained.as_slice(),
+                color.repeat(width as usize * height as usize)
+            );
+        }
+    }
+
+    #[test]
     fn preview_preserves_dimensions_and_updates_reused_buffers() {
         let mut encoder = PreviewEncoder::default();
         for (width, height) in [(1280, 720), (320, 241), (801, 603)] {
@@ -781,7 +869,9 @@ mod tests {
         let descriptor = models::descriptor(model_id).unwrap();
         let mut loaded = LoadedModel::load(descriptor, &path, false).unwrap();
         let frame = vec![0_u8; INFERENCE_WIDTH * INFERENCE_HEIGHT * 4];
-        let source = preprocess(&frame, INFERENCE_WIDTH, INFERENCE_HEIGHT);
+        let source = InferencePreprocessor::new()
+            .preprocess(&frame, INFERENCE_WIDTH as u32, INFERENCE_HEIGHT as u32)
+            .unwrap();
         let alpha = loaded.segmenter.infer(source).unwrap();
         let mask = process_alpha(alpha, 65, 42);
         assert_eq!(mask.alpha.len(), INFERENCE_WIDTH * INFERENCE_HEIGHT);
@@ -1232,6 +1322,7 @@ fn run_pipeline(
     let height = config.height as usize;
     let inference_thread = thread::spawn(move || {
         let mut model = config.model;
+        let mut preprocessor = InferencePreprocessor::new();
         let mut temporal_smoother = TemporalMaskSmoother::default();
         while !inference_stop.load(Ordering::Acquire) {
             if inference_reset.swap(false, Ordering::AcqRel) {
@@ -1268,9 +1359,9 @@ fn run_pipeline(
                 .map(|value| value.clone())
                 .unwrap_or_default();
             let started = Instant::now();
-            let source = preprocess(&frame, width, height);
+            let source = preprocessor.preprocess(&frame, width as u32, height as u32);
             let preprocessed = Instant::now();
-            let result = model.segmenter.infer(source);
+            let result = source.and_then(|source| model.segmenter.infer(source));
             let inferred = Instant::now();
             match result {
                 Ok(alpha) => {

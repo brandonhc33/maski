@@ -134,7 +134,40 @@ No se mide el rendimiento de fondos importados/JPEG ni se prueba vista previa
 nativa o salida con consumidor. Es una comparación corta, sin conclusión
 estadística ni atribución de cambios de inferencia al escalado.
 
-El preproceso sigue usando vecino más cercano: se espera la decisión del
-usuario sobre bilineal filtrado antes de cambiar los bordes de segmentación.
-La Fase 1.5 permanece abierta; tampoco se completó el criterio de diez
-minutos en CPU ni se cambió el requisito de FFmpeg.
+En `061afa4` el preproceso seguía usando vecino más cercano y 1.5 quedó abierta
+hasta la decisión del usuario sobre bilineal filtrado, registrada debajo.
+Tampoco se completó el criterio de diez minutos en CPU ni se cambió el
+requisito de FFmpeg.
+
+## Preproceso bilineal filtrado, cierre de Fase 1.5 (07-10-2026)
+
+El usuario autoriza reemplazar vecino más cercano por convolución bilineal
+con filtrado al reducir a 256×144. Se conserva el tensor RGB planar NCHW
+normalizado a 0..1 y se reutilizan escalador y destino RGBA reducido en el
+hilo de inferencia. ONNX sigue consumiendo un `Vec<f32>` asignado por frame.
+
+Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: **44 pruebas aprobadas**, tres de hardware
+ignoradas. Las dos nuevas prueban el valor medio y estabilidad de un patrón
+de alta frecuencia desplazado un píxel, normalización y canales, alfa
+ignorado, reutilización del destino, fuente retenida sin modificaciones y
+recuperación después de rechazar buffers inválidos. No demuestran una mejora
+visual de cabello o bordes reales. No se repiten las comprobaciones frontend
+de `061afa4` porque no hay cambios de interfaz.
+
+La comparación release de 40 s antes (`061afa4`) y después usa la misma
+LifeCam, RVM FP32/CUDA, MJPG 1280×720/30, Fluidez y los mismos efectos, sin
+vista previa ni consumidor y sin compilaciones concurrentes. Ambas pasan
+con 30/30,0/30 FPS. Preproceso 0,2/0,2 → 0,5/0,8 ms p50/p95; RSS final
+impreso 1 169 616 → 1 176 528 KiB, con variación reportada de +68/+72 KiB
+dentro de cada ejecución. Se comprobó Maski cerrado y nodos libres antes de
+cada prueba y después del cierre. Véanse condiciones, tablas completas y
+límites en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#cierre-de-15--preproceso-bilineal-filtrado-07-10-2026).
+
+La Fase 1.5 queda completada. Esta muestra corta con CUDA no demuestra el
+criterio de diez minutos en CPU ni una mejora visual sobre una persona real.
+No se realizó una revisión manual nueva, ni una prueba de vista previa
+nativa o salida con consumidor. El requisito de FFmpeg y los puntos 1.6–1.8
+se mantienen pendientes.

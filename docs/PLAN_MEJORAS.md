@@ -121,16 +121,16 @@ captura, así que se empieza por ahí.
    fondos de color/transparente cacheados por tamaño y color. La salida ya
    reutilizaba sus buffers. No elimina las asignaciones internas de zune-jpeg,
    ni las de escalado/desenfoque (1.5) o inferencia (1.6–1.7).
-5. [ ] **`fast_image_resize`:** desenfoque, fondos y vista previa JPEG migrados.
-   Falta el preproceso de inferencia (hoy vecino más cercano, con aliasing),
-   pendiente de autorización para cambiar a bilineal filtrado.
+5. [x] **`fast_image_resize`:** desenfoque, fondos, vista previa JPEG y
+   preproceso de inferencia migrados. El preproceso usa bilineal filtrado a
+   256×144, autorizado por el usuario, con escalador y destino RGBA reutilizados.
 6. [ ] **ONNX Runtime:** fijar `intra_threads` (hoy compite con rayon por todos
    los núcleos) y `GraphOptimizationLevel::Level3`; evitar clonar los estados
    recurrentes cada frame.
 7. [ ] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames.
 8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
-   al 256×144 actual con 1,0 (`preprocess` y `RvmSegmenter::infer`). Adoptar sólo si mejora bordes
-   sin perder FPS.
+   al 256×144 actual con 1,0 (`InferencePreprocessor::preprocess` y
+   `RvmSegmenter::infer`). Adoptar sólo si mejora bordes sin perder FPS.
 
 Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
 y sin procesos FFmpeg en el camino normal.
@@ -232,11 +232,11 @@ del contenido reutilizado. Las pruebas existentes de privacidad y pools
 siguen aplicando. No se afirma cero asignaciones: el escalador puede preparar
 coeficientes, JPEG/base64 tienen asignaciones y ONNX sigue pendiente.
 
-El preproceso continúa a 256×144 con vecino más cercano. Se consultó al
+En `061afa4` el preproceso seguía a 256×144 con vecino más cercano. Se consultó al
 usuario antes de cambiarlo a convolución bilineal para reducir aliasing:
-puede cambiar los bordes de segmentación. Hasta resolver esa decisión, el
-punto **1.5 permanece abierto** y no se avanza a 1.6–1.8. FFmpeg mantiene
-su requisito de inicio.
+puede cambiar los bordes de segmentación. El punto 1.5 quedó abierto hasta
+resolver esa decisión; la autorización y el cierre se registran debajo.
+FFmpeg mantuvo su requisito de inicio.
 
 Validación: TypeScript/ESLint, build, formato Rust, clippy estricto y
 `cargo test --workspace` pasan (**42 aprobadas**, tres de hardware ignoradas).
@@ -281,6 +281,74 @@ atribuye a escalado la variación de inferencia o de RSS. Sólo ejercita el
 desenfoque en hardware: los fondos importados y JPEG se cubren con pruebas
 automatizadas, sin medir su rendimiento ni probar vista previa nativa o
 consumidor. El criterio de diez minutos en CPU continúa pendiente.
+
+### Cierre de 1.5 — Preproceso bilineal filtrado (07-10-2026)
+
+El usuario autoriza bilineal filtrado tras consultar su conveniencia. Se
+integra `InferencePreprocessor::preprocess`: convolución bilineal SIMD con
+filtrado al reducir, fuente RGBA prestada y destino fijo de 256×144. El
+escalador y ese destino se conservan en el hilo de inferencia. La conversión
+posterior mantiene RGB planar NCHW y normalización a 0..1; alfa no pondera RGB.
+El tensor `Vec<f32>` sigue asignándose por frame y se entrega a ONNX como
+antes. No se cambian sensibilidad, bordes, suavizado temporal, dimensiones
+del tensor, `downsample_ratio`, estados recurrentes ni ajustes de ONNX.
+
+Dos pruebas nuevas verifican reducción de aliasing y estabilidad ante un
+desplazamiento de un píxel en un patrón sintético de alta frecuencia; orden
+RGB planar, normalización, alfa ignorado, destino reutilizado sin modificar
+lectores del frame y recuperación después de rechazar buffers inválidos.
+Esto verifica el filtro y el contrato del preproceso; no demuestra una mejora
+visual de cabello o bordes sobre una persona real.
+
+Validación: `cargo fmt --all --check`, clippy estricto y
+`cargo test --workspace` pasan (**44 pruebas aprobadas**, tres de hardware
+ignoradas en la suite normal). Las pruebas existentes de ONNX, privacidad,
+tono, espejos y lectores retenidos siguen pasando. TypeScript, build y
+Chromium no se repiten porque no hay cambios de frontend; check y build se
+completaron para `061afa4` en la continuación anterior.
+
+Comparación release antes (`061afa4`, vecino más cercano) y después del
+preproceso bilineal. Misma LifeCam `/dev/video0`, salida `/dev/video10`, RVM
+MobileNetV3 FP32/CUDA, MJPG 1280×720/30, Fluidez, desenfoque 48,
+brillo/contraste 100, sensibilidad 65, bordes 42, temporal 65, sin espejos,
+vista previa ni consumidor. Ambas pruebas duran 40 s, cambian el modelo a
+los 2 s y se ejecutan sin compilaciones concurrentes. Se identificaron los
+dispositivos y se comprobaron Maski cerrado y ambos nodos libres antes de
+cada una. Se confirmó que quedaron libres al terminar. Comando idéntico:
+
+```bash
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+```
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 2,4 / 2,9 | 2,5 / 3,0 |
+| Preproceso | 0,2 / 0,2 | 0,5 / 0,8 |
+| Inferencia | 8,3 / 12,1 | 8,6 / 13,1 |
+| Posproceso | 0,4 / 0,5 | 0,4 / 0,6 |
+| Composición | 3,3 / 4,8 | 3,5 / 5,1 |
+| Conversión | 0,4 / 0,6 | 0,5 / 1,0 |
+| Escritura | 0,2 / 0,3 | 0,3 / 0,4 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max (muestras a 32 y 40 s) | 30 / 30,0 / 30 | 30 / 30,0 / 30 |
+| RSS impreso a 32 / 40 s | 1 169 612 / 1 169 616 KiB | 1 176 520 / 1 176 528 KiB |
+| Variación RSS reportada por la prueba | +68 KiB | +72 KiB |
+
+Ambas pasan. El filtrado añade 0,3 ms al p50 de preproceso observado y mantiene
+la cadencia en esta muestra. El RSS final es ≈6,8 MiB mayor y estable dentro
+de cada ejecución; no se atribuye toda esa diferencia al buffer reducido ni
+al scratch. Las latencias son las ventanas móviles finales de 300 muestras
+por etapa, no percentiles de todos los frames de los 40 s. Las consultas de
+RSS impresas son posteriores a las usadas para calcular la variación. La
+comparación corta no demuestra significación estadística, mejora visual en
+personas reales ni el criterio de diez minutos en CPU; tampoco prueba vista
+previa nativa o salida con consumidor.
+
+**1.5 completada.** El siguiente punto es **1.6, ajustes de ONNX Runtime**.
+El criterio de Fase 1 en CPU y la decisión sobre FFmpeg siguen pendientes.
 
 ## Fase 2 — Interfaz compacta sin scroll
 
