@@ -1,0 +1,148 @@
+import { expect, test } from "@playwright/test";
+
+/** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
+async function mockTauri(page) {
+  await page.addInitScript(() => {
+    const callbacks = new Map();
+    const listeners = new Map();
+    let nextId = 1;
+    const frame = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#7451aa"/></svg>');
+    const options = { mode: "image", color: "#7654d6", blurStrength: 50, detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65, brightness: 100, contrast: 100, backgroundId: "bg-0", mirrorCamera: false, mirrorBackground: false, prioritizeFrameRate: false };
+    const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" };
+    let store = { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" };
+    const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: true, active: true, compatible: true, unavailableReason: null };
+    const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", cudaAvailable: true, modelAvailable: true, modelPath: "rvm.onnx", activeModelId: "rvm-fp32" };
+    let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
+    window.__MASKI_TEST__ = { calls: [], emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
+      unregisterCallback(id) { callbacks.delete(id); },
+      async invoke(command, args) {
+        window.__MASKI_TEST__.calls.push({ command, args });
+        switch (command) {
+          case "plugin:event|listen": listeners.set(args.event, args.handler); return nextId++;
+          case "plugin:event|unlisten": return;
+          case "get_system_status": return system;
+          case "get_engine_status": return engine;
+          case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
+          case "list_video_devices": return [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
+          case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
+          case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, dataUrl: frame }));
+          case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }];
+          case "get_preferences": return store;
+          case "set_processing_options": return;
+          case "save_profile": {
+            const saved = { ...args.profile, id: args.profile.id || `profile-${nextId++}` };
+            store = { ...store, profiles: [...store.profiles.filter((item) => item.id !== saved.id), saved], lastProfileId: saved.id, activeProfileIds: { [saved.cameraPath]: saved.id } };
+            return store;
+          }
+          case "start_engine": engine = { ...engine, state: "running", selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
+          case "stop_engine": engine = { ...engine, state: "idle", cameraConnected: false, fps: 0, message: "Motor detenido" }; return engine;
+          case "select_model": system.activeModelId = args.modelId; return { ...model, id: args.modelId };
+          default: throw new Error(`IPC inesperado: ${command}`);
+        }
+      },
+    };
+  });
+}
+
+async function assertWindowFits(page) {
+  const metrics = await page.evaluate(() => {
+    const shell = document.querySelector(".app-shell");
+    const footer = document.querySelector(".system-footer").getBoundingClientRect();
+    const start = document.querySelector(".primary-button").getBoundingClientRect();
+    return {
+      extraScroll: shell.scrollHeight - shell.clientHeight,
+      horizontalScroll: shell.scrollWidth - shell.clientWidth,
+      documentScroll: document.documentElement.scrollHeight - window.innerHeight,
+      footerBottom: footer.bottom,
+      buttonBottom: start.bottom,
+      height: window.innerHeight,
+    };
+  });
+  expect(metrics.extraScroll).toBe(0);
+  expect(metrics.horizontalScroll).toBe(0);
+  expect(metrics.documentScroll).toBe(0);
+  expect(metrics.footerBottom).toBeLessThanOrEqual(metrics.height);
+  expect(metrics.buttonBottom).toBeLessThan(metrics.footerBottom);
+}
+
+for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
+  test(`la ventana cabe en ${width}×${height} con una biblioteca de 30 fondos`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await mockTauri(page);
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+    await expect(page.locator(".background-tile")).toHaveCount(30);
+    await assertWindowFits(page);
+    await page.getByRole("button", { name: "Iniciar cámara" }).click();
+    await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+    await assertWindowFits(page);
+    const library = await page.locator(".background-grid").evaluate((element) => ({
+      columns: getComputedStyle(element).gridTemplateColumns.split(" ").length,
+      extraScroll: element.scrollHeight - element.clientHeight,
+    }));
+    expect(library.columns).toBe(3);
+    expect(library.extraScroll).toBeGreaterThan(0);
+    await page.locator(".background-grid").evaluate((element) => element.scrollTop = element.scrollHeight);
+    await page.getByRole("button", { name: "Fondo 29", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Fondo 29", exact: true })).toHaveAttribute("aria-pressed", "true");
+    for (const name of ["Recorte", "Cámara", "Fondo"]) {
+      await page.getByRole("tab", { name, exact: true }).click();
+      await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
+      await assertWindowFits(page);
+    }
+  });
+}
+
+test("las pestañas se recorren por teclado y funcionan sin Tauri", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Fondo", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Recorte", exact: true })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("tab", { name: "Cámara", exact: true })).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(page.getByRole("tab", { name: "Fondo", exact: true })).toBeFocused();
+  await expect(page.getByText("Sin modelo cargado", { exact: true })).toBeVisible();
+  await assertWindowFits(page);
+  expect(errors).toEqual([]);
+});
+
+test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const brightness = page.getByRole("slider", { name: "Brillo de cámara" });
+  await brightness.press("End");
+  for (let index = 0; index < 6; index++) await brightness.press("ArrowLeft");
+  await page.getByRole("button", { name: /Fluidez/ }).click();
+  await page.getByRole("button", { name: /Espejar No/ }).click();
+  await expect.poll(async () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.brightness)).toBe(120);
+  const callsBefore = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length);
+  await page.waitForTimeout(1200);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(callsBefore);
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  const payloads = await page.evaluate(() => {
+    const calls = window.__MASKI_TEST__.calls;
+    return { options: calls.filter((call) => call.command === "set_processing_options").at(-1).args.options,
+      profile: calls.filter((call) => call.command === "save_profile").at(-1).args.profile,
+      start: calls.find((call) => call.command === "start_engine").args };
+  });
+  expect(payloads.options).toMatchObject({ brightness: 120, prioritizeFrameRate: true, mirrorCamera: true, backgroundId: "bg-0" });
+  for (const [key, value] of Object.entries(payloads.options)) expect(payloads.profile[key]).toEqual(value);
+  expect(payloads.start).toEqual({ cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" });
+  await expect(page.getByRole("combobox", { name: "Resolución" })).toBeDisabled();
+  await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="purple"/></svg>'), width: 640, height: 480 }));
+  await expect(page.getByAltText("Vista previa procesada")).toHaveAttribute("src", /data:image/);
+  expect(await page.getByAltText("Vista previa procesada").evaluate((image) => getComputedStyle(image).objectFit)).toBe("contain");
+  await page.getByRole("button", { name: "Detener cámara" }).click();
+  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  await expect(page.getByAltText("Vista previa procesada")).not.toHaveAttribute("src");
+});

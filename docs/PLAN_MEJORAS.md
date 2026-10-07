@@ -132,10 +132,10 @@ y sin procesos FFmpeg en el camino normal.
 
 ## Fase 2 — Interfaz compacta sin scroll
 
-Hoy la ventana exige `minHeight: 1000` y toda la página hace scroll vertical;
-en 1280×1000 las miniaturas de fondo ya quedan cortadas.
+Antes de esta fase la ventana exigía `minHeight: 1000` y toda la página hacía
+scroll vertical; en 1280×1000 las miniaturas de fondo ya quedaban cortadas.
 
-Distribución propuesta:
+Distribución implementada (Fluidez está en la pestaña Cámara):
 
 ```text
 ┌ Maski · [Perfil ▾] [+][🗑]                          [↻] [_ □ ✕] ┐  barra 48 px
@@ -151,24 +151,74 @@ Distribución propuesta:
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-- [ ] Layout en grid `auto 1fr auto` con `min-height: 0`; `.app-shell` sin
+- [x] Layout en grid `auto 1fr auto` con `min-height: 0`; `.app-shell` sin
   `overflow-y: auto`. La ventana nunca hace scroll: sólo el panel lateral.
-- [ ] Panel lateral con pestañas: **Fondo** (modos, color, blur, biblioteca),
+- [x] Panel lateral con pestañas: **Fondo** (modos, color, blur, biblioteca),
   **Recorte** (modelo, sensibilidad, bordes, temporal), **Cámara** (brillo,
   contraste).
-- [ ] Perfil en la barra superior; título grande reemplazado por el logotipo.
-- [ ] Vista previa que se adapta al alto (`object-fit: contain`), sin silueta de
+- [x] Perfil en la barra superior; título grande reemplazado por el logotipo.
+- [x] Vista previa que se adapta al alto (`object-fit: contain`), sin silueta de
   275×410 fija.
-- [ ] Biblioteca de fondos en 3 columnas con scroll propio y scrollbar fina.
-- [ ] `tauri.conf.json`: 1280×800 por defecto, mínimo 960×640.
-- [ ] Mostrar "Sin modelo cargado" en lugar de `NoopSegmenter`.
-- [ ] Separar `App.tsx` (957 líneas, ~40 `useState`) en `useEngine`,
+- [x] Biblioteca de fondos en 3 columnas con scroll propio y scrollbar fina.
+- [x] `tauri.conf.json`: 1280×800 por defecto, mínimo 960×640.
+- [x] Mostrar "Sin modelo cargado" en lugar de `NoopSegmenter`.
+- [x] Separar `App.tsx` (992 líneas en `e45cf4d`, ~40 `useState`) en `useEngine`,
   `useProfiles`, `useBackgrounds` y un componente por pestaña; un único
-  constructor de `ProcessingOptions` (hoy repetido en las líneas 194, 305 y 465).
-- [ ] ESLint con `react-hooks` (hay efectos con dependencias incompletas).
+  constructor de `ProcessingOptions` (antes repetido al aplicar efectos,
+  guardar perfiles e iniciar).
+- [x] ESLint con `react-hooks`: reglas de hooks y dependencias como errores.
 
 Criterio: sin scroll de ventana en 1280×720 y 1366×768; en 960×640 sólo hace
 scroll el panel lateral.
+
+### Resultados de la Fase 2 (07-10-2026)
+
+Medición antes/después sobre `e45cf4d`, con el mismo Chromium local, build de
+producción (`vite preview`), vista inicial sin Tauri, sin cámara ni biblioteca
+cargada y 800 ms de espera. El scroll sobrante es
+`.app-shell.scrollHeight - .app-shell.clientHeight`, en píxeles CSS:
+
+| Ventana | Scroll antes | Scroll después | Alto de vista previa antes/después |
+| --- | --- | --- | --- |
+| 1280×720 | 355 px | **0 px** | 485 / 439 px |
+| 1366×768 | 305 px | **0 px** | 531 / 487 px |
+| 960×640 | 537 px | **0 px** | 330 / 359 px |
+
+Antes la vista previa formaba parte del contenido desplazable. Ahora el botón
+de inicio/detención, los controles de captura y el estado permanecen visibles.
+El perfil está en la cabecera; Fondo / Recorte / Cámara usan un panel lateral
+con scroll interno. La biblioteca tiene tres columnas, scroll propio y barra
+fina. La ventana abre en 1280×800 y permite reducirse hasta 960×640.
+Las latencias p50/p95 de todas las etapas y el comando de preparación de
+loopback se consultan desde el desplegable del pie; el resumen muestra los FPS
+y el p50 de inferencia.
+
+`App.tsx` pasa de **992 a 76 líneas**. `useEngine`, `useProfiles` y
+`useBackgrounds` encapsulan IPC, eventos, preferencias y biblioteca. Las tres
+pestañas tienen componentes propios. `createProcessingOptions` es el único
+constructor: sus valores alimentan los efectos en vivo, el perfil y el inicio.
+El guardado automático consulta el catálogo actual sin volver a guardar por
+recibir el resultado de su propia escritura. La aplicación muestra los errores
+de efectos también desde las otras pestañas y usa «Sin modelo cargado» en
+lugar del nombre interno `NoopSegmenter`.
+
+Validación: TypeScript, build, ESLint (`rules-of-hooks` y `exhaustive-deps`),
+`cargo fmt`, clippy estricto y **33 pruebas Rust** pasan; tres pruebas de
+hardware siguen ignoradas. **Cinco pruebas Playwright** pasan y se ejecutan en
+CI: las tres dimensiones con 30 fondos y motor activo simulado, navegación
+por teclado y vista sin Tauri, y coherencia entre efectos, guardado e inicio,
+seguida de recepción de vista previa y detención. Comprueban que el botón y el
+pie están dentro de la ventana, además de que no hay scroll horizontal ni
+vertical externo. Los controles deslizantes tienen etiquetas accesibles
+explícitas. Las pruebas de IPC usan datos simulados; esta fase no añade una
+medición de rendimiento del pipeline ni una validación visual en WebKitGTK.
+
+ESLint usa el parser de Babel para sintaxis TS/TSX y deja los tipos a `tsc`:
+la versión publicada de `typescript-eslint` exige TypeScript < 6.1 y el proyecto
+usa 7.0.2. ESLint queda en 9.39.5, compatible con ese parser, sin forzar peers.
+FFmpeg conserva su requisito de inicio; hacerlo opcional sigue pendiente de
+decisión. El próximo punto del pipeline es 1.4; la medición de 10 minutos en
+CPU sigue pendiente.
 
 ## Fase 3 — Estabilidad y respuesta
 

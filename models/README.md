@@ -16,8 +16,9 @@ models/model.onnx -> rvm_mobilenetv3_fp16.onnx
 models/model.json
 ```
 
-El modelo sólo se detecta en el estado actual del proyecto. La inferencia ONNX
-y el pipeline de video real todavía no están implementados; se continúa usando
-`NoopSegmenter`.
+La inferencia ONNX y el pipeline nativo están implementados. Los modelos se
+seleccionan y descargan desde la pestaña **Recorte**; usa FP32 para CPU o FP16
+cuando CUDA, cuBLAS y cuDNN estén disponibles. Sin un modelo, la interfaz muestra
+«Sin modelo cargado».
 
 Lee `docs/MODELS.md` antes de distribuir el producto.

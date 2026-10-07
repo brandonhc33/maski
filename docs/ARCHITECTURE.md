@@ -39,7 +39,17 @@ Orquestador de escritorio:
 
 ### Frontend
 
-Debe limitarse a:
+La ventana usa un grid `auto 1fr auto` con cabecera, espacio de trabajo y estado.
+Sólo el panel de ajustes y la biblioteca permiten scroll; la vista previa se
+adapta con `object-fit: contain`.
+
+- `useEngine`: dispositivos, modelos, comandos de motor y suscripciones a eventos.
+- `useProfiles`: captura, efectos y persistencia por cámara; utiliza un único
+  constructor `createProcessingOptions` para cargar y normalizar los ajustes.
+- `useBackgrounds`: importación, selección y eliminación de fondos.
+- `App.tsx`: distribución y navegación entre Fondo / Recorte / Cámara.
+
+El frontend se limita a:
 
 - Seleccionar cámara, resolución y FPS.
 - Elegir efecto de fondo.
@@ -113,5 +123,7 @@ React llama comandos de baja frecuencia:
 - `set_processing_options`
 - `save_preset`
 
-Rust emitirá eventos cada 500–1000 ms con métricas agregadas. Nunca debe emitir
-frames completos por eventos Tauri.
+Rust emite métricas agregadas mediante `engine-status-changed`. La vista previa
+recibe JPEG reducidos por `native-preview-frame`, sin enviar buffers RGBA
+completos; se actualiza directamente el elemento de imagen para evitar un
+render de React por frame.

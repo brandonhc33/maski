@@ -15,7 +15,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:ui
 
   rust:
     runs-on: ubuntu-22.04

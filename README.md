@@ -11,12 +11,13 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
 ## Lo que contiene este proyecto
 
-- Aplicación Tauri 2 con interfaz inicial completa.
+- Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Cámara.
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
-- Vista previa con relación de aspecto dinámica, validación de conexión,
-  resolución y FPS.
+- Ventana sin scroll desde 960×640, con perfiles en la cabecera y vista previa
+  adaptable; los ajustes y la biblioteca se desplazan dentro del panel lateral.
+- Validación de conexión, resolución y FPS.
 - Segmentación local RVM/ONNX nativa y efectos de recorte, desenfoque, color e imagen.
 - Salida procesada real hacia `/dev/video10` mediante V4L2 directo y `v4l2loopback`.
 - Cambio de modelo en vivo con fallback CUDA → CPU.
@@ -31,7 +32,7 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Scripts para CachyOS/Arch y Ubuntu/Debian.
 - Descarga opcional y explícita de Robust Video Matting.
 - Documentación de arquitectura, roadmap, seguridad y modelos.
-- CI inicial para frontend y crates Rust independientes.
+- CI con TypeScript, ESLint, pruebas de interfaz y el workspace Rust completo.
 
 ## Arquitectura objetivo
 
@@ -146,11 +147,15 @@ MASKI_ACCEPT_RVM_GPL=1 ./scripts/manage-models.sh activate rvm-resnet50-fp32
 # Ejecutar Maski en desarrollo
 npm run tauri:dev
 
-# Comprobar TypeScript sin generar archivos
+# Comprobar TypeScript y las reglas de hooks de React
 npm run check
 
 # Compilar solamente el frontend
 npm run build
+
+# Preparar Chromium y comprobar la interfaz en las tres dimensiones
+npx playwright install chromium
+npm run test:ui
 
 # Comprobar todo el workspace Rust
 cargo check --workspace
@@ -211,8 +216,8 @@ perfiles, fondos, preferencias y modelos. La configuración de la cámara virtua
 se administra por separado con
 `sudo ./scripts/uninstall-virtual-camera-autoload.sh`.
 
-Si falta un modelo, Maski ofrece un botón de descarga en **Modelo y ajustes de
-imagen**. Antes de descargar muestra la licencia GPL-3.0 y, al terminar, valida
+Si falta un modelo, Maski ofrece un botón de descarga en la pestaña **Recorte**.
+Antes de descargar muestra la licencia GPL-3.0 y, al terminar, valida
 el tamaño y SHA-256 del archivo. Por eso no necesitas volver a descargar los
 modelos con cada actualización.
 

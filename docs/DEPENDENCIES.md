@@ -4,6 +4,8 @@
 
 - Tauri 2.
 - React + TypeScript + Vite.
+- ESLint con `react-hooks`; parser Babel para TS/TSX y comprobación de tipos con `tsc`.
+- Playwright/Chromium para las pruebas de interfaz en desarrollo y CI.
 - `serde`, `thiserror`.
 - `ort` con ONNX Runtime y soporte CPU/CUDA.
 - `image` y `rayon` para composición paralela.

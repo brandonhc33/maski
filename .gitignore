@@ -20,3 +20,6 @@ src-tauri/gen/
 *.AppImage
 *.deb
 *.rpm
+
+playwright-report/
+test-results/

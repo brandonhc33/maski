@@ -1,0 +1,148 @@
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { deleteProfile, saveProfile, setProcessingOptions } from "../lib/api";
+import { createProcessingOptions } from "../lib/processingOptions";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice } from "../lib/types";
+
+export type CameraSettings = { cameraPath: string; resolution: string; fps: string; modelId: string };
+
+export function useProfiles() {
+  const [camera, setCamera] = useState<CameraSettings>({ cameraPath: "", resolution: "1280x720", fps: "30", modelId: "" });
+  const [options, setOptions] = useState(createProcessingOptions);
+  const [knownDevices, setKnownDevices] = useState<VideoDevice[]>([]);
+  const [profiles, setProfiles] = useState<CameraProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState("");
+  const [ready, setReady] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [optionsError, setOptionsError] = useState("");
+
+  const updateOptions = useCallback((patch: Partial<ProcessingOptions>) => {
+    setOptions((current) => createProcessingOptions({ ...current, ...patch }));
+  }, []);
+  const updateCamera = useCallback((patch: Partial<CameraSettings>) => {
+    setCamera((current) => Object.entries(patch).every(([key, value]) => current[key as keyof CameraSettings] === value) ? current : { ...current, ...patch });
+  }, []);
+  const applyProfile = useCallback((profile: CameraProfile, models: ModelDescriptor[]) => {
+    setActiveProfileId(profile.id);
+    setCamera((current) => ({
+      cameraPath: profile.cameraPath,
+      resolution: `${profile.width}x${profile.height}`,
+      fps: String(profile.fps),
+      modelId: models.some((model) => model.id === profile.modelId && model.available && model.compatible)
+        ? profile.modelId : current.modelId,
+    }));
+    setOptions(createProcessingOptions(profile));
+  }, []);
+
+  const initialize = useCallback((store: PreferencesStore, devices: VideoDevice[], models: ModelDescriptor[], system: SystemStatus, engine: EngineStatus, backgrounds: BackgroundAsset[]) => {
+    const physical = devices.filter((device) => !device.isVirtual);
+    const last = store.profiles.find((profile) => profile.id === store.lastProfileId);
+    const cameraPath = [engine.selectedCamera, last?.cameraPath, physical[0]?.path]
+      .find((path): path is string => Boolean(path && physical.some((device) => device.path === path))) ?? "";
+    const profile = store.profiles.find((item) => item.id === store.activeProfileIds[cameraPath])
+      ?? (last?.cameraPath === cameraPath ? last : undefined);
+    const modelId = models.find((model) => model.id === system.activeModelId && model.available && model.compatible)?.id
+      ?? models.find((model) => model.active && model.available && model.compatible)?.id
+      ?? models.find((model) => model.available && model.compatible)?.id ?? "";
+    setKnownDevices(devices);
+    setProfiles(store.profiles);
+    setCamera((current) => ({ ...current, cameraPath, modelId }));
+    if (profile) applyProfile(profile, models);
+    else {
+      setActiveProfileId("");
+      setOptions((current) => createProcessingOptions({ ...current, backgroundId: backgrounds.some((asset) => asset.id === current.backgroundId) ? current.backgroundId : backgrounds[0]?.id ?? null }));
+    }
+    setReady(true);
+  }, [applyProfile]);
+
+  function currentProfile(id: string, name: string): CameraProfile {
+    const [width, height] = camera.resolution.split("x").map(Number);
+    return { ...options, id, name, cameraPath: camera.cameraPath, width, height, fps: Number(camera.fps), modelId: camera.modelId };
+  }
+
+  async function persistCurrentProfile(devices: VideoDevice[]) {
+    if (!camera.cameraPath || !camera.modelId) return;
+    const existing = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === camera.cameraPath);
+    const name = devices.find((device) => device.path === camera.cameraPath)?.name ?? camera.cameraPath;
+    const store = await saveProfile(currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`));
+    setProfiles(store.profiles);
+    setActiveProfileId(store.lastProfileId ?? "");
+  }
+
+  // El temporizador lee el catálogo más reciente sin volver a guardar al recibirlo.
+  const onAutosave = useEffectEvent(async () => {
+    setProfileSaving(true);
+    setProfileError("");
+    try { await persistCurrentProfile(knownDevices); }
+    catch (error) { setProfileError(error instanceof Error ? error.message : "No se pudo guardar el perfil."); }
+    finally { setProfileSaving(false); }
+  });
+  useEffect(() => {
+    if (!ready || !camera.cameraPath || !camera.modelId) return;
+    const timer = window.setTimeout(() => void onAutosave(), 450);
+    return () => window.clearTimeout(timer);
+  }, [ready, camera, options, activeProfileId]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void setProcessingOptions(options).then(() => {
+        if (!cancelled) setOptionsError("");
+      }).catch((error) => {
+        if (!cancelled) setOptionsError(error instanceof Error ? error.message : "No se pudieron aplicar los efectos.");
+      });
+    }, 60);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [ready, options]);
+
+  const reconcileDevices = useCallback((devices: VideoDevice[]) => {
+    setKnownDevices(devices);
+    const physical = devices.filter((device) => !device.isVirtual);
+    setCamera((current) => physical.some((device) => device.path === current.cameraPath)
+      || (!current.cameraPath && !physical.length) ? current : { ...current, cameraPath: physical[0]?.path ?? "" });
+  }, []);
+
+  function changeCamera(cameraPath: string, models: ModelDescriptor[]) {
+    const preferred = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === cameraPath)
+      ?? profiles.find((profile) => profile.cameraPath === cameraPath);
+    if (preferred) applyProfile(preferred, models);
+    else { updateCamera({ cameraPath }); setActiveProfileId(""); }
+  }
+  function changeProfile(profileId: string, models: ModelDescriptor[]) {
+    const profile = profiles.find((item) => item.id === profileId);
+    if (profile) applyProfile(profile, models);
+  }
+  async function createProfile() {
+    if (!camera.cameraPath || !camera.modelId) return;
+    const name = window.prompt("Nombre del nuevo perfil", "Reunión");
+    if (!name?.trim()) return;
+    setProfileSaving(true);
+    setProfileError("");
+    try {
+      const store = await saveProfile(currentProfile("", name));
+      setProfiles(store.profiles);
+      setActiveProfileId(store.lastProfileId ?? "");
+    } catch (error) { setProfileError(error instanceof Error ? error.message : "No se pudo crear el perfil."); }
+    finally { setProfileSaving(false); }
+  }
+  async function removeProfile(models: ModelDescriptor[]) {
+    const profile = profiles.find((item) => item.id === activeProfileId);
+    if (!profile || !window.confirm(`¿Eliminar el perfil “${profile.name}”?`)) return;
+    setProfileSaving(true);
+    setProfileError("");
+    try {
+      const store = await deleteProfile(profile.id);
+      setProfiles(store.profiles);
+      const fallback = store.profiles.find((item) => item.id === store.activeProfileIds[camera.cameraPath])
+        ?? store.profiles.find((item) => item.cameraPath === camera.cameraPath);
+      if (fallback) applyProfile(fallback, models);
+      else setActiveProfileId("");
+    } catch (error) { setProfileError(error instanceof Error ? error.message : "No se pudo eliminar el perfil."); }
+    finally { setProfileSaving(false); }
+  }
+
+  return { camera, options, updateOptions, updateCamera, initialize, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, removeProfile,
+    profiles, activeProfileId, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
+}
+export type ProfilesController = ReturnType<typeof useProfiles>;

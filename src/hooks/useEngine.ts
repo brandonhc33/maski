@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { downloadModel, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, virtualCameraCommand } from "../lib/api";
+import type { BackgroundAsset, EngineStatus, ModelDescriptor, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
+import type { ProfilesController } from "./useProfiles";
+
+const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
+const initialEngine: EngineStatus = {
+  state: "idle", selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
+  latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },
+  backend: "NoopSegmenter", message: "Motor detenido",
+};
+const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
+const fallbackFrameRates = [30, 60, 24];
+
+export function useEngine(profiles: ProfilesController, initializeBackgrounds: (assets: BackgroundAsset[]) => void) {
+  const { camera, options, initialize: initializeProfiles, updateCamera, reconcileDevices } = profiles;
+  const [system, setSystem] = useState(initialSystem);
+  const [engine, setEngine] = useState(initialEngine);
+  const [devices, setDevices] = useState<VideoDevice[]>([]);
+  const [videoFormats, setVideoFormats] = useState<VideoFormat[]>([]);
+  const [formatsBusy, setFormatsBusy] = useState(false);
+  const [formatsError, setFormatsError] = useState("");
+  const [command, setCommand] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [devicesBusy, setDevicesBusy] = useState(false);
+  const [operationBusy, setOperationBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [actualFormat, setActualFormat] = useState("");
+  const [models, setModels] = useState<ModelDescriptor[]>([]);
+  const [modelSwitching, setModelSwitching] = useState(false);
+  const [modelDownloading, setModelDownloading] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const previewImageRef = useRef<HTMLImageElement>(null);
+  const previewActive = engine.state === "running";
+  const controlsLocked = previewActive || engine.state === "starting" || operationBusy;
+  const physicalCameras = useMemo(() => devices.filter((device) => !device.isVirtual), [devices]);
+  const resolutionOptions = useMemo(() => videoFormats.length === 0 ? fallbackResolutions
+    : [...new Set(videoFormats.map((format) => `${format.width}x${format.height}`))], [videoFormats]);
+  const frameRateOptions = useMemo(() => {
+    if (videoFormats.length === 0) return fallbackFrameRates;
+    const [width, height] = camera.resolution.split("x").map(Number);
+    const rates = [...new Set(videoFormats.filter((format) => format.width === width && format.height === height).flatMap((format) => format.frameRates))];
+    return rates.length === 0 ? fallbackFrameRates : rates.sort((a, b) => a === 30 ? -1 : b === 30 ? 1 : b - a);
+  }, [camera.resolution, videoFormats]);
+  const selectedPixelFormats = useMemo(() => {
+    const [width, height] = camera.resolution.split("x").map(Number);
+    return [...new Set(videoFormats.filter((format) => format.width === width && format.height === height
+      && (format.frameRates.length === 0 || format.frameRates.includes(Number(camera.fps)))).map((format) => format.pixelFormat))];
+  }, [camera.resolution, camera.fps, videoFormats]);
+
+  const refreshDevices = useCallback(async (showIndicator = false) => {
+    if (showIndicator) setDevicesBusy(true);
+    try {
+      const next = await listVideoDevices();
+      setDevices(next);
+      reconcileDevices(next);
+    } catch (error) { setPreviewError(error instanceof Error ? error.message : "No se pudieron consultar las cámaras."); }
+    finally { if (showIndicator) setDevicesBusy(false); }
+  }, [reconcileDevices]);
+  const refresh = useCallback(async () => {
+    setBusy(true);
+    try {
+      const [nextSystem, nextDevices, nextEngine, nextCommand, assets, nextModels, preferences] = await Promise.all([
+        getSystemStatus(), listVideoDevices(), getEngineStatus(), virtualCameraCommand(), listBackgroundImages(), listModels(), getPreferences(),
+      ]);
+      setSystem(nextSystem);
+      setDevices(nextDevices);
+      setEngine(nextEngine);
+      setCommand(nextCommand);
+      setModels(nextModels);
+      initializeBackgrounds(assets);
+      initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine, assets);
+    } catch (error) { setPreviewError(error instanceof Error ? error.message : "No se pudo actualizar el estado de Maski."); }
+    finally { setBusy(false); }
+  }, [initializeBackgrounds, initializeProfiles]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refreshDevices(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refresh, refreshDevices]);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    const stops: (() => void)[] = [];
+    function track(promise: Promise<() => void>) {
+      void promise.then((stop) => { if (disposed) stop(); else stops.push(stop); })
+        .catch((error) => { if (!disposed) setPreviewError(String(error)); });
+    }
+    track(listen<{ dataUrl: string; width: number; height: number }>("native-preview-frame", ({ payload }) => {
+      if (!disposed && previewImageRef.current) previewImageRef.current.src = payload.dataUrl;
+    }));
+    track(listen<EngineStatus>("engine-status-changed", ({ payload }) => {
+      if (disposed) return;
+      setEngine(payload);
+      if (payload.state !== "running" && previewImageRef.current) previewImageRef.current.removeAttribute("src");
+    }));
+    track(listen<boolean>("gui-visibility-changed", ({ payload }) => {
+      if (!disposed && !payload && previewImageRef.current) previewImageRef.current.removeAttribute("src");
+    }));
+    return () => { disposed = true; stops.forEach((stop) => stop()); };
+  }, []);
+
+  // La consulta depende del dispositivo; al terminar valida la selección actual.
+  const onFormats = useEffectEvent((formats: VideoFormat[]) => {
+    const resolutions = [...new Set(formats.map((format) => `${format.width}x${format.height}`))];
+    if (resolutions.length && !resolutions.includes(camera.resolution)) {
+      updateCamera({ resolution: resolutions.includes("1280x720") ? "1280x720" : resolutions[0] });
+    }
+  });
+  useEffect(() => {
+    let cancelled = false;
+    setVideoFormats([]);
+    setFormatsError("");
+    if (!camera.cameraPath) { setFormatsBusy(false); return; }
+    setFormatsBusy(true);
+    void listVideoFormats(camera.cameraPath).then((formats) => {
+      if (cancelled) return;
+      setVideoFormats(formats);
+      onFormats(formats);
+      if (!formats.length) setFormatsError("La cámara no anunció modos discretos; se usarán opciones compatibles habituales.");
+    }).catch((error) => { if (!cancelled) setFormatsError(String(error)); })
+      .finally(() => { if (!cancelled) setFormatsBusy(false); });
+    return () => { cancelled = true; };
+  }, [camera.cameraPath]);
+  useEffect(() => {
+    if (videoFormats.length && !frameRateOptions.includes(Number(camera.fps))) {
+      updateCamera({ fps: String(frameRateOptions.includes(30) ? 30 : frameRateOptions[0]) });
+    }
+  }, [videoFormats, frameRateOptions, camera.fps, updateCamera]);
+
+  async function togglePreview() {
+    setOperationBusy(true);
+    setPreviewError("");
+    try {
+      if (previewActive) {
+        setEngine(await stopEngine());
+        setActualFormat("");
+        previewImageRef.current?.removeAttribute("src");
+      } else {
+        if (!camera.cameraPath) return;
+        const [width, height] = camera.resolution.split("x").map(Number);
+        await profiles.persistCurrentProfile(physicalCameras);
+        await setProcessingOptions(options);
+        setEngine(await startEngine(camera.cameraPath, width, height, Number(camera.fps), camera.modelId || null));
+        setActualFormat(`${width}×${height} · ${camera.fps} FPS${selectedPixelFormats.length ? ` · ${selectedPixelFormats.join(" / ")}` : ""}`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setPreviewError(message);
+      if (!previewActive) {
+        void stopEngine().catch(() => undefined);
+        setEngine((current) => ({ ...current, state: "error", fps: 0, message }));
+        previewImageRef.current?.removeAttribute("src");
+      }
+    } finally { setOperationBusy(false); }
+  }
+  async function changeModel(modelId: string) {
+    if (!modelId || modelId === camera.modelId) return;
+    setModelSwitching(true);
+    setModelError("");
+    try {
+      const selected = await selectModel(modelId);
+      updateCamera({ modelId: selected.id });
+      setModels(await listModels());
+      setSystem(await getSystemStatus());
+    } catch (error) { setModelError(error instanceof Error ? error.message : "No se pudo cambiar el modelo."); }
+    finally { setModelSwitching(false); }
+  }
+  async function downloadAvailableModel(model: ModelDescriptor) {
+    if (!window.confirm(`${model.name} se distribuye bajo licencia ${model.license}.\n\nFuente: ${model.source}\n\n¿Aceptas la licencia y deseas descargar ${(model.sizeBytes / 1024 / 1024).toFixed(1)} MB?`)) return;
+    setModelDownloading(true);
+    setModelError("");
+    try {
+      const downloaded = await downloadModel(model.id);
+      if (previewActive) await selectModel(downloaded.id);
+      updateCamera({ modelId: downloaded.id });
+      setModels(await listModels());
+      setSystem(await getSystemStatus());
+    } catch (error) { setModelError(error instanceof Error ? error.message : "No se pudo descargar el modelo."); }
+    finally { setModelDownloading(false); }
+  }
+  const downloadableModel = models.some((model) => model.available && model.compatible)
+    ? undefined : models.find((model) => !model.available && model.compatible);
+  return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError,
+    previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
+    refresh, refreshDevices, togglePreview, changeModel, downloadAvailableModel, downloadableModel };
+}
+export type EngineController = ReturnType<typeof useEngine>;

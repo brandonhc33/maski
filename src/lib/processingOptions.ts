@@ -1,0 +1,23 @@
+import type { ProcessingOptions } from "./types";
+
+function percentage(value: number, min = 0, max = 100) {
+  return Math.min(max, Math.max(min, Math.round(value / 5) * 5));
+}
+
+/** Mantiene los mismos valores al cargar perfiles, aplicar efectos y arrancar. */
+export function createProcessingOptions(source: Partial<ProcessingOptions> = {}): ProcessingOptions {
+  return {
+    mode: source.mode ?? "blur",
+    color: source.color ?? "#7654d6",
+    blurStrength: percentage(source.blurStrength ?? 50),
+    detectionSensitivity: percentage(source.detectionSensitivity ?? 65),
+    edgeSoftness: percentage(source.edgeSoftness ?? 40),
+    temporalSmoothing: percentage(source.temporalSmoothing ?? 65),
+    brightness: percentage(source.brightness ?? 100, 50, 150),
+    contrast: percentage(source.contrast ?? 100, 50, 150),
+    backgroundId: source.backgroundId ?? null,
+    mirrorCamera: source.mirrorCamera ?? false,
+    mirrorBackground: source.mirrorBackground ?? false,
+    prioritizeFrameRate: source.prioritizeFrameRate ?? false,
+  };
+}
