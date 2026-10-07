@@ -220,6 +220,43 @@ FFmpeg conserva su requisito de inicio; hacerlo opcional sigue pendiente de
 decisión. El próximo punto del pipeline es 1.4; la medición de 10 minutos en
 CPU sigue pendiente.
 
+### Revisión manual nativa y corrección de desarrollo (07-10-2026)
+
+La revisión del usuario sobre `63c209a` detectó baja cadencia en Tauri nativo:
+10 FPS en una captura de 640×480 y 2–3 FPS en 1280×720, con 20 FPS
+solicitados, Fluidez activada y un fondo de imagen. El proceso abierto era
+`target/debug/maski-app`. En la captura con las latencias desplegadas se usa
+RVM MobileNetV3 FP16 con CUDA; brillo 80 % y contraste 95 % según las capturas
+anteriores de la misma revisión. No se conoce la duración de estas muestras.
+
+| Etapa | p50 ms antes de corregir desarrollo | p95 ms antes de corregir desarrollo |
+| --- | --- | --- |
+| Captura (intervalo) | 148,0 | 300,0 |
+| Decodificación | 290,0 | 313,4 |
+| Preproceso | 0,4 | 0,6 |
+| Inferencia | 16,3 | 41,8 |
+| Posproceso | 1,0 | 1,5 |
+| Composición | 4,1 | 7,2 |
+| Conversión | 67,4 | 78,6 |
+| Escritura | 0,2 | 0,3 |
+
+La configuración de desarrollo sólo optimizaba `maski-app`; `zune-jpeg`,
+`zune-core`, `yuvutils-rs` e `image` se compilaban sin optimización. Se fija
+`opt-level = 3` para esas cuatro dependencias en desarrollo, conservando los
+controles de depuración. La decodificación lenta también puede producir
+saltos entre timestamps de frames leídos; el intervalo de captura observado
+no demuestra por sí solo un fallo de Fluidez.
+
+| Condiciones | Antes de la corrección | Después de la corrección |
+| --- | --- | --- |
+| Debug, 1280×720, 20 FPS solicitados, Fluidez, imagen, RVM FP16/CUDA | 2–3 FPS; latencias en la tabla anterior | Pendiente de revisión manual en las mismas condiciones |
+
+No se compara esta muestra con las mediciones release de la fase 1.3: difieren
+perfil de compilación, modelo y FPS solicitados. No se han repetido pruebas
+automáticas ni de hardware en esta revisión. La recompilación y el resultado
+de la corrección siguen pendientes; la revisión visual nativa completa no
+está aprobada. El punto 1.4 y la decisión sobre FFmpeg continúan pendientes.
+
 ## Fase 3 — Estabilidad y respuesta
 
 - [ ] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,

@@ -144,7 +144,7 @@ MASKI_ACCEPT_RVM_GPL=1 ./scripts/manage-models.sh download rvm-resnet50-fp32
 MASKI_ACCEPT_RVM_GPL=1 ./scripts/manage-models.sh activate rvm-resnet50-fp32
 ./scripts/manage-models.sh verify
 
-# Ejecutar Maski en desarrollo
+# Ejecutar Maski en desarrollo (dependencias de imagen optimizadas)
 npm run tauri:dev
 
 # Comprobar TypeScript y las reglas de hooks de React

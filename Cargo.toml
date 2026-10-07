@@ -22,5 +22,19 @@ thiserror = "2"
 [profile.dev.package.maski-app]
 opt-level = 2
 
+# La captura, la conversión y la vista previa procesan píxeles en estas
+# dependencias. Sin optimización pueden limitar los FPS incluso con CUDA.
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3
+
+[profile.dev.package.yuvutils-rs]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
 [profile.test.package.maski-app]
 opt-level = 2

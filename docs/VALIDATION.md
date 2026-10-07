@@ -44,3 +44,19 @@ medidas antes/después y el alcance de esta validación en
 La auditoría npm actual informa tres avisos en dependencias de desarrollo
 preexistentes de Vite (`postcss`, `nanoid` y `source-map-js`); el resultado de
 cero avisos indicado arriba corresponde sólo a la generación inicial.
+
+## Revisión manual nativa en desarrollo (07-10-2026)
+
+El usuario informó 10–12 FPS a baja resolución y 2–3 FPS a 1280×720 sobre
+`63c209a` en `target/debug/maski-app`. La captura de diagnóstico a 1280×720,
+20 FPS solicitados, Fluidez y RVM FP16/CUDA muestra 290,0 ms p50 de
+decodificación y 67,4 ms p50 de conversión, frente a 4,1 ms de composición y
+16,3 ms de inferencia. La tabla completa y las condiciones están en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#revisión-manual-nativa-y-corrección-de-desarrollo-07-10-2026).
+
+Se corrige la configuración de desarrollo para optimizar `zune-jpeg`,
+`zune-core`, `yuvutils-rs` e `image`, que antes quedaban sin optimizar aunque
+`maski-app` tuviera `opt-level = 2`. La compilación y la comprobación manual
+del resultado están pendientes. No se repitieron las pruebas de la sesión
+anterior ni se ejecutaron nuevas pruebas de hardware. La revisión visual
+nativa completa continúa pendiente.
