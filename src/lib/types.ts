@@ -51,6 +51,9 @@ export type ModelDescriptor = {
 /** Entrada del modelo: automática, 256×144 o 640×360 con refinador. */
 export type SegmentationQuality = "auto" | "performance" | "detail";
 
+/** Control `brightness` de la webcam: sin cambios, manual o automático. */
+export type CameraBrightnessMode = "camera" | "manual" | "auto";
+
 export type ProcessingOptions = {
   mode: "transparent" | "blur" | "color" | "image";
   color: string;
@@ -65,6 +68,9 @@ export type ProcessingOptions = {
   mirrorBackground: boolean;
   prioritizeFrameRate: boolean;
   segmentationQuality: SegmentationQuality;
+  cameraBrightnessMode: CameraBrightnessMode;
+  /** Porcentaje del rango de la webcam en modo manual. */
+  cameraBrightness: number;
 };
 
 export type CameraProfile = ProcessingOptions & {

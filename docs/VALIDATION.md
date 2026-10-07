@@ -377,3 +377,26 @@ Rendimiento termina en 256×144 y FP32/CPU Automática → Detalle en 640×360,
 ambos con 30 FPS y 29,9–30,1 máscaras/s. Tabla en
 [`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#selector-de-calidad-del-recorte-07-10-2026).
 No se valida el selector en WebKitGTK ni con revisión manual.
+
+## Brillo de la webcam, Fase 1.9 (07-10-2026)
+
+El usuario pide brillo automático medido sobre la persona y un ajuste manual
+de la webcam. Se implementan como «Brillo de la webcam» por perfil (Sin
+cambios por defecto, Manual o Automático), restaurando el valor original al
+detener, al volver a Sin cambios y al desconectar. Los deslizadores de tono
+por software pasan a llamarse «Brillo/Contraste de imagen».
+
+Una medición previa de la LifeCam muestra que `brightness` actúa sobre todo
+como desplazamiento (los negros suben casi tanto como la media) y que no
+altera los FPS. Pasan `npm run check`, `npm run build`, las siete pruebas
+Chromium con IPC simulado, `cargo fmt --all --check`, clippy estricto y
+`cargo test --workspace` (**57 aprobadas y seis ignoradas**). Tres soaks
+release de 40 s en FP32/CUDA (Automático, Manual 80 % y Sin cambios) pasan
+con 30 FPS y 30 máscaras/s, y la prueba comprueba que el brillo vuelve a 140
+al detener. Detalle en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#implementación-de-19--brillo-de-la-webcam-07-10-2026).
+
+No se comprobó que mejore el recorte con poca luz: la escena estaba bien
+iluminada durante las pruebas. Tampoco se validan WebKitGTK ni una
+desconexión física con el control abierto. 1.9 queda abierta hasta la
+revisión del usuario.

@@ -1,5 +1,5 @@
 use crate::{
-    capture::{CaptureSession, CaptureTarget, ExposureUpdate, FrameRateExposure},
+    capture::{CameraBrightness, CaptureSession, CaptureTarget, ExposureUpdate, FrameRateExposure},
     frame_pool::FramePool,
     models::ModelDescriptor,
     output::VirtualCameraOutput,
@@ -27,7 +27,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -270,6 +270,57 @@ pub struct NativeEffectSettings {
     /// Fija la exposición para que la cámara no baje los FPS con poca luz.
     pub prioritize_frame_rate: bool,
     pub rvm_input: RvmInputPolicy,
+    pub camera_brightness: CameraBrightnessSetting,
+}
+
+/// Uso del control `brightness` de la webcam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraBrightnessSetting {
+    /// Maski no lo toca: la cámara conserva su valor.
+    Unchanged,
+    /// Porcentaje del rango que anuncia la cámara.
+    Manual(u8),
+    /// Ajusta el brillo para acercar la luminancia de la persona al objetivo.
+    Automatic,
+}
+
+/// Luminancia de la persona acumulada por el hilo de inferencia; el bucle
+/// principal la promedia y la vacía una vez por segundo.
+#[derive(Default)]
+struct LumaMeter {
+    sum: f64,
+    count: u32,
+}
+
+impl LumaMeter {
+    fn take_average(&mut self) -> Option<f64> {
+        let average = (self.count > 0).then(|| self.sum / self.count as f64);
+        *self = Self::default();
+        average
+    }
+}
+
+/// Luminancia BT.601 media de la persona en el frame que vio el modelo,
+/// ponderada por su alfa. Con menos del 2 % de persona se mide el frame entero.
+fn person_luma(rgba: &[u8], mask: &Mask) -> Option<f64> {
+    let pixels = rgba.len() / 4;
+    if pixels == 0 || mask.alpha.len() != pixels {
+        return None;
+    }
+    let (mut weighted, mut weights, mut total) = (0_u64, 0_u64, 0_u64);
+    for (pixel, alpha) in rgba.chunks_exact(4).zip(&mask.alpha) {
+        // 0,299 R + 0,587 G + 0,114 B en milésimas, sin coma flotante.
+        let luma = 299 * pixel[0] as u64 + 587 * pixel[1] as u64 + 114 * pixel[2] as u64;
+        weighted += luma * *alpha as u64;
+        weights += *alpha as u64;
+        total += luma;
+    }
+    let luma = if weights * 50 < pixels as u64 * 255 {
+        total as f64 / pixels as f64
+    } else {
+        weighted as f64 / weights as f64
+    };
+    Some(luma / 1000.0)
 }
 
 impl Default for NativeEffectSettings {
@@ -286,6 +337,7 @@ impl Default for NativeEffectSettings {
             mirror_background: false,
             prioritize_frame_rate: false,
             rvm_input: RvmInputPolicy::Automatic,
+            camera_brightness: CameraBrightnessSetting::Unchanged,
         }
     }
 }
@@ -926,17 +978,31 @@ pub struct PipelineHandle {
     join: Option<JoinHandle<()>>,
     command_tx: mpsc::Sender<InferenceCommand>,
     #[cfg_attr(not(test), allow(dead_code))]
-    report: Arc<InferenceReport>,
+    report: Arc<PipelineReport>,
 }
 
-/// Estado interno del hilo de inferencia para las pruebas de hardware. Los FPS
+/// Estado interno del pipeline para las pruebas de hardware. Los FPS
 /// publicados no esperan a la inferencia: el contador mide cuántas máscaras
 /// nuevas llegan realmente al compositor.
-#[derive(Default)]
 #[cfg_attr(not(test), allow(dead_code))]
-struct InferenceReport {
+struct PipelineReport {
     published_masks: AtomicU64,
     rvm_width: AtomicUsize,
+    /// Valor actual del control `brightness`; `i64::MIN` si Maski no lo controla.
+    camera_brightness: AtomicI64,
+    /// Última luminancia media de la persona (bits de `f64`; NaN sin medida).
+    person_luma: AtomicU64,
+}
+
+impl Default for PipelineReport {
+    fn default() -> Self {
+        Self {
+            published_masks: AtomicU64::new(0),
+            rvm_width: AtomicUsize::new(0),
+            camera_brightness: AtomicI64::new(i64::MIN),
+            person_luma: AtomicU64::new(f64::NAN.to_bits()),
+        }
+    }
 }
 
 impl PipelineHandle {
@@ -954,6 +1020,20 @@ impl PipelineHandle {
     #[cfg(test)]
     fn rvm_width(&self) -> usize {
         self.report.rvm_width.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn camera_brightness(&self) -> Option<i64> {
+        Some(self.report.camera_brightness.load(Ordering::Acquire))
+            .filter(|value| *value != i64::MIN)
+    }
+
+    #[cfg(test)]
+    fn person_luma(&self) -> Option<f64> {
+        Some(f64::from_bits(
+            self.report.person_luma.load(Ordering::Acquire),
+        ))
+        .filter(|value| value.is_finite())
     }
 
     pub fn stop(mut self) {
@@ -999,7 +1079,7 @@ pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
     let thread_stop = Arc::clone(&stop);
     let (startup_tx, startup_rx) = mpsc::sync_channel(1);
     let (command_tx, command_rx) = mpsc::channel();
-    let report = Arc::new(InferenceReport::default());
+    let report = Arc::new(PipelineReport::default());
     let thread_report = Arc::clone(&report);
     let join = thread::Builder::new()
         .name("maski-pipeline".into())
@@ -1782,6 +1862,62 @@ mod tests {
     }
 
     #[test]
+    fn person_luma_weights_the_mask_and_falls_back_to_the_frame() {
+        // Persona clara a la izquierda, fondo oscuro a la derecha.
+        let (width, height) = (10, 4);
+        let mut rgba = Vec::new();
+        for _ in 0..height {
+            for x in 0..width {
+                rgba.extend_from_slice(if x < 5 {
+                    &[200, 200, 200, 255]
+                } else {
+                    &[20, 20, 20, 255]
+                });
+            }
+        }
+        let mask = |person_columns: usize| Mask {
+            width: width as u32,
+            height: height as u32,
+            alpha: (0..width * height)
+                .map(|index| {
+                    if index % width < person_columns {
+                        255
+                    } else {
+                        0
+                    }
+                })
+                .collect(),
+        };
+        let luma = person_luma(&rgba, &mask(5)).unwrap();
+        assert!((luma - 200.0).abs() < 1e-9);
+        // El alfa intermedio pondera: 200 con peso 255 y 20 con peso 85.
+        let mut partial = mask(5);
+        partial
+            .alpha
+            .iter_mut()
+            .filter(|alpha| **alpha == 0)
+            .for_each(|alpha| *alpha = 85);
+        let luma = person_luma(&rgba, &partial).unwrap();
+        assert!((luma - (200.0 * 255.0 + 20.0 * 85.0) / (255.0 + 85.0)).abs() < 1e-9);
+        // Sin persona se mide el frame completo.
+        let luma = person_luma(&rgba, &mask(0)).unwrap();
+        assert!((luma - 110.0).abs() < 1e-9);
+        // BT.601: el verde pesa más que el azul.
+        let green = person_luma(&[0, 255, 0, 255], &Mask::opaque(1, 1)).unwrap();
+        let blue = person_luma(&[0, 0, 255, 255], &Mask::opaque(1, 1)).unwrap();
+        assert!((green - 149.685).abs() < 1e-9 && (blue - 29.07).abs() < 1e-9);
+        // Tamaños distintos o frame vacío no se miden.
+        assert_eq!(person_luma(&rgba[..36], &mask(5)), None);
+        assert_eq!(person_luma(&[], &Mask::opaque(0, 0)), None);
+        let mut meter = LumaMeter::default();
+        assert_eq!(meter.take_average(), None);
+        meter.sum = 300.0;
+        meter.count = 3;
+        assert_eq!(meter.take_average(), Some(100.0));
+        assert_eq!(meter.take_average(), None);
+    }
+
+    #[test]
     fn compositor_samples_masks_of_any_size_over_the_whole_frame() {
         let (width, height) = (64, 36);
         let frame = [250, 250, 250, 255].repeat(width * height);
@@ -2079,9 +2215,26 @@ mod tests {
             Ok("0") => RvmInputPolicy::Fixed(RvmInput::BASE),
             _ => rvm_input,
         };
+        // Brillo de la webcam: "auto" o un porcentaje del rango.
+        let camera_brightness = match std::env::var("MASKI_SOAK_BRIGHTNESS").as_deref() {
+            Ok("auto") => CameraBrightnessSetting::Automatic,
+            Ok(percent) => CameraBrightnessSetting::Manual(percent.parse().unwrap()),
+            Err(_) => CameraBrightnessSetting::Unchanged,
+        };
+        let brightness_control = |path: &str| match v4l::Device::with_path(path)
+            .unwrap()
+            .control(0x0098_0900)
+            .unwrap()
+            .value
+        {
+            v4l::control::Value::Integer(value) => value,
+            other => panic!("brillo inesperado: {other:?}"),
+        };
+        let original_brightness = brightness_control(&physical.path);
         let settings = Arc::new(RwLock::new(NativeEffectSettings {
             prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
             rvm_input,
+            camera_brightness,
             ..NativeEffectSettings::default()
         }));
         let engine = Arc::new(Mutex::new(EngineStatus {
@@ -2097,7 +2250,7 @@ mod tests {
         }));
         let started = Instant::now();
         let handle = start(PipelineConfig {
-            camera_path: physical.path,
+            camera_path: physical.path.clone(),
             virtual_camera_path: virtual_camera,
             width: 1280,
             height: 720,
@@ -2117,7 +2270,13 @@ mod tests {
         let mut mask_samples = Vec::new();
         while started.elapsed() < Duration::from_secs(duration_seconds) {
             let remaining = Duration::from_secs(duration_seconds).saturating_sub(started.elapsed());
-            thread::sleep(remaining.min(Duration::from_secs(30)));
+            // Con brillo de webcam se muestrea más a menudo para ver su trayectoria.
+            let interval = if camera_brightness == CameraBrightnessSetting::Unchanged {
+                30
+            } else {
+                5
+            };
+            thread::sleep(remaining.min(Duration::from_secs(interval)));
             let measured_fps = engine.lock().unwrap().fps;
             if started.elapsed() >= Duration::from_secs(10) {
                 fps_samples.push(measured_fps);
@@ -2127,9 +2286,11 @@ mod tests {
                 rss_samples.push(rss_kib);
             }
             eprintln!(
-                "soak: {} s, {measured_fps} FPS, RSS {} KiB",
+                "soak: {} s, {measured_fps} FPS, RSS {} KiB, brillo {:?}, luminancia {:?}",
                 started.elapsed().as_secs(),
-                current_rss_kib().unwrap_or_default()
+                current_rss_kib().unwrap_or_default(),
+                handle.camera_brightness(),
+                handle.person_luma().map(|luma| luma.round())
             );
         }
         assert!(engine.lock().unwrap().message.contains("Modelo cambiado"));
@@ -2138,6 +2299,8 @@ mod tests {
         let rvm_width = handle.rvm_width();
         engine.lock().unwrap().state = EngineState::Stopping;
         handle.stop();
+        // Detener restaura el brillo que tenía la cámara.
+        assert_eq!(brightness_control(&physical.path), original_brightness);
         let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
         let max_fps = fps_samples.iter().copied().max().unwrap_or_default();
         let average_fps = fps_samples.iter().map(|value| *value as u64).sum::<u64>() as f64
@@ -2273,7 +2436,7 @@ fn run_pipeline(
     stop: Arc<AtomicBool>,
     command_rx: Receiver<InferenceCommand>,
     startup_tx: SyncSender<Result<(), String>>,
-    report: Arc<InferenceReport>,
+    report: Arc<PipelineReport>,
 ) -> Result<(), String> {
     let capture_target = CaptureTarget::new(&config.camera_path);
     let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
@@ -2282,6 +2445,10 @@ fn run_pipeline(
     // la captura porque algunas cámaras sólo la adoptan al iniciar el stream.
     let mut exposure = None::<FrameRateExposure>;
     let mut exposure_unavailable = false;
+    // Brillo de la webcam; se abre al elegir Manual o Automático.
+    let mut brightness = None::<CameraBrightness>;
+    let mut brightness_unavailable = false;
+    let mut brightness_settling = false;
     if config
         .settings
         .read()
@@ -2351,7 +2518,11 @@ fn run_pipeline(
     let status_app = config.app.clone();
     let width = config.width as usize;
     let height = config.height as usize;
+    let luma_meter = Arc::new(Mutex::new(LumaMeter::default()));
+    let inference_meter = Arc::clone(&luma_meter);
+    let inference_report = Arc::clone(&report);
     let inference_thread = thread::spawn(move || {
+        let report = inference_report;
         let mut model = config.model;
         // Se resuelve con los ajustes de cada frame, empezando por el primero.
         let mut active_input = None::<(RvmInput, InferencePreprocessor)>;
@@ -2426,6 +2597,15 @@ fn run_pipeline(
                         settings.edge_softness,
                     );
                     let mask = temporal_smoother.smooth(mask, settings.temporal_smoothing);
+                    // El brillo automático mide el frame reducido que vio el
+                    // modelo, sin el tono de Maski; tiene el tamaño de la máscara.
+                    if settings.camera_brightness == CameraBrightnessSetting::Automatic
+                        && let Some(luma) = person_luma(&preprocessor.reduced_rgba, &mask)
+                        && let Ok(mut meter) = inference_meter.lock()
+                    {
+                        meter.sum += luma;
+                        meter.count += 1;
+                    }
                     if let Ok(mut metrics) = inference_metrics.lock() {
                         metrics.record(Stage::Preprocess, preprocessed - started);
                         metrics.record(Stage::Inference, inferred - preprocessed);
@@ -2538,6 +2718,8 @@ fn run_pipeline(
                 );
                 exposure = None;
                 exposure_unavailable = false;
+                brightness = None;
+                brightness_unavailable = false;
                 next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
                 continue;
             }
@@ -2583,6 +2765,44 @@ fn run_pipeline(
                 }
             }
         }
+        // Al volver a «Sin cambios», desconectar o detener, soltar el control
+        // restaura el brillo que tenía la cámara.
+        if settings.camera_brightness == CameraBrightnessSetting::Unchanged {
+            brightness = None;
+            brightness_unavailable = false;
+        } else if brightness.is_none() && !brightness_unavailable {
+            match CameraBrightness::open(&current_camera_path) {
+                Ok(control) => {
+                    brightness = Some(control);
+                    brightness_settling = false;
+                    if let Ok(mut meter) = luma_meter.lock() {
+                        meter.take_average();
+                    }
+                }
+                Err(error) => {
+                    brightness_unavailable = true;
+                    publish_brightness_message(&config.engine, config.app.as_ref(), &error);
+                }
+            }
+        }
+        if let (Some(control), CameraBrightnessSetting::Manual(percent)) =
+            (brightness.as_mut(), settings.camera_brightness)
+            && let Err(error) = control.set_percent(percent)
+        {
+            brightness = None;
+            brightness_unavailable = true;
+            publish_brightness_message(
+                &config.engine,
+                config.app.as_ref(),
+                &format!("no se pudo ajustar ({error})"),
+            );
+        }
+        report.camera_brightness.store(
+            brightness
+                .as_ref()
+                .map_or(i64::MIN, CameraBrightness::value),
+            Ordering::Release,
+        );
         let compose_started = Instant::now();
         let Some(composed) = composed_frames.acquire() else {
             continue;
@@ -2644,6 +2864,36 @@ fn run_pipeline(
                     }
                 }
             }
+            // Una corrección por segundo con la luminancia media de la persona.
+            // Tras cada cambio se descarta un segundo: la cámara tarda algunos
+            // frames en aplicarlo y la máscara llega con un frame de retraso.
+            let measured = luma_meter
+                .lock()
+                .ok()
+                .and_then(|mut meter| meter.take_average());
+            if let Some(luma) = measured {
+                report.person_luma.store(luma.to_bits(), Ordering::Release);
+            }
+            if settings.camera_brightness == CameraBrightnessSetting::Automatic
+                && let Some(control) = brightness.as_mut()
+            {
+                if brightness_settling {
+                    brightness_settling = false;
+                } else if let Some(luma) = measured {
+                    match control.observe(luma) {
+                        Ok(changed) => brightness_settling = changed,
+                        Err(error) => {
+                            brightness = None;
+                            brightness_unavailable = true;
+                            publish_brightness_message(
+                                &config.engine,
+                                config.app.as_ref(),
+                                &format!("no se pudo ajustar ({error})"),
+                            );
+                        }
+                    }
+                }
+            }
             let latency = metrics
                 .lock()
                 .map(|metrics| metrics.summary())
@@ -2661,6 +2911,7 @@ fn run_pipeline(
 
     stop.store(true, Ordering::Release);
     drop(exposure);
+    drop(brightness);
     if let Some(capture) = capture.take() {
         capture.stop();
     }
@@ -2754,6 +3005,18 @@ fn respawn_capture(
     if let Ok(mut metrics) = metrics.lock() {
         metrics.clear(&[Stage::Capture]);
     }
+}
+
+fn publish_brightness_message(
+    engine: &Arc<Mutex<EngineStatus>>,
+    app: Option<&AppHandle>,
+    detail: &str,
+) {
+    let status = engine.lock().ok().map(|mut engine| {
+        engine.message = format!("Brillo de la webcam: {detail}");
+        engine.clone()
+    });
+    emit_engine_status(app, status);
 }
 
 fn publish_exposure_message(

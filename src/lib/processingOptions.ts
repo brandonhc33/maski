@@ -1,6 +1,7 @@
-import type { ProcessingOptions, SegmentationQuality } from "./types";
+import type { CameraBrightnessMode, ProcessingOptions, SegmentationQuality } from "./types";
 
 const segmentationQualities: SegmentationQuality[] = ["auto", "performance", "detail"];
+const cameraBrightnessModes: CameraBrightnessMode[] = ["camera", "manual", "auto"];
 
 function percentage(value: number, min = 0, max = 100) {
   return Math.min(max, Math.max(min, Math.round(value / 5) * 5));
@@ -24,5 +25,9 @@ export function createProcessingOptions(source: Partial<ProcessingOptions> = {})
     segmentationQuality: segmentationQualities.includes(source.segmentationQuality as SegmentationQuality)
       ? source.segmentationQuality as SegmentationQuality
       : "auto",
+    cameraBrightnessMode: cameraBrightnessModes.includes(source.cameraBrightnessMode as CameraBrightnessMode)
+      ? source.cameraBrightnessMode as CameraBrightnessMode
+      : "camera",
+    cameraBrightness: percentage(source.cameraBrightness ?? 50),
   };
 }

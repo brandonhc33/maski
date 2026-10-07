@@ -7,7 +7,7 @@ async function mockTauri(page) {
     const listeners = new Map();
     let nextId = 1;
     const frame = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#7451aa"/></svg>');
-    const options = { mode: "image", color: "#7654d6", blurStrength: 50, detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65, brightness: 100, contrast: 100, backgroundId: "bg-0", mirrorCamera: false, mirrorBackground: false, prioritizeFrameRate: false, segmentationQuality: "auto" };
+    const options = { mode: "image", color: "#7654d6", blurStrength: 50, detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65, brightness: 100, contrast: 100, backgroundId: "bg-0", mirrorCamera: false, mirrorBackground: false, prioritizeFrameRate: false, segmentationQuality: "auto", cameraBrightnessMode: "camera", cameraBrightness: 50 };
     const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" };
     let store = { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" };
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: true, active: true, compatible: true, unavailableReason: null };
@@ -163,11 +163,22 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   await page.goto("/");
   await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
   await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-  const brightness = page.getByRole("slider", { name: "Brillo de cámara" });
+  const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
   await brightness.press("End");
   for (let index = 0; index < 6; index++) await brightness.press("ArrowLeft");
   await page.getByRole("button", { name: /Fluidez/ }).click();
   await page.getByRole("button", { name: /Espejar No/ }).click();
+  const webcamBrightness = page.getByRole("combobox", { name: "Brillo de la webcam" });
+  await expect(webcamBrightness).toHaveValue("camera");
+  await expect(page.getByRole("slider", { name: "Nivel de brillo de la webcam" })).toHaveCount(0);
+  await webcamBrightness.selectOption("manual");
+  const webcamLevel = page.getByRole("slider", { name: "Nivel de brillo de la webcam" });
+  await expect(webcamLevel).toHaveValue("50");
+  for (let index = 0; index < 4; index++) await webcamLevel.press("ArrowRight");
+  await expect.poll(async () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.cameraBrightness)).toBe(70);
+  await webcamBrightness.selectOption("auto");
+  await expect(page.getByRole("slider", { name: "Nivel de brillo de la webcam" })).toHaveCount(0);
+  await expect(page.getByText("Mide el brillo de la persona", { exact: false })).toBeVisible();
   await page.getByRole("tab", { name: "Recorte", exact: true }).click();
   const quality = page.getByRole("combobox", { name: "Calidad del recorte" });
   await expect(quality).toHaveValue("auto");
@@ -186,7 +197,7 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
       profile: calls.filter((call) => call.command === "save_profile").at(-1).args.profile,
       start: calls.find((call) => call.command === "start_engine").args };
   });
-  expect(payloads.options).toMatchObject({ brightness: 120, prioritizeFrameRate: true, mirrorCamera: true, backgroundId: "bg-0", segmentationQuality: "detail" });
+  expect(payloads.options).toMatchObject({ brightness: 120, prioritizeFrameRate: true, mirrorCamera: true, backgroundId: "bg-0", segmentationQuality: "detail", cameraBrightnessMode: "auto", cameraBrightness: 70 });
   for (const [key, value] of Object.entries(payloads.options)) expect(payloads.profile[key]).toEqual(value);
   expect(payloads.start).toEqual({ cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" });
   await expect(page.getByRole("combobox", { name: "Resolución" })).toBeDisabled();

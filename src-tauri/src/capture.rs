@@ -278,6 +278,141 @@ impl Drop for FrameRateExposure {
     }
 }
 
+const CID_BRIGHTNESS: u32 = 0x0098_0900;
+/// Luminancia media buscada para la persona (valores BT.601 de 0 a 255).
+const BRIGHTNESS_TARGET_LUMA: f64 = 118.0;
+/// Error tolerado antes de corregir: evita oscilar por ruido o movimiento.
+const BRIGHTNESS_DEADBAND: f64 = 12.0;
+
+/// Valor válido más cercano: `mínimo + n · paso`, sin superar el máximo.
+fn snap_to_step(value: i64, minimum: i64, maximum: i64, step: i64) -> i64 {
+    let step = step.max(1);
+    let top = minimum + (maximum - minimum) / step * step;
+    let snapped = minimum + ((value - minimum) as f64 / step as f64).round() as i64 * step;
+    snapped.clamp(minimum, top)
+}
+
+/// Brillo para un porcentaje del rango que anuncia la cámara.
+fn brightness_from_percent(minimum: i64, maximum: i64, step: i64, percent: u8) -> i64 {
+    let span = (maximum - minimum) as f64;
+    let value = minimum + (span * percent.min(100) as f64 / 100.0).round() as i64;
+    snap_to_step(value, minimum, maximum, step)
+}
+
+/// Siguiente brillo para acercar la luminancia medida al objetivo, o `None`
+/// dentro de la zona muerta o en el límite del control. Cada paso corrige la
+/// mitad del error expresado en el rango del control, con un máximo de un
+/// octavo del rango: converge en pocos segundos sin sobrepasar el objetivo.
+fn auto_brightness(
+    current: i64,
+    minimum: i64,
+    maximum: i64,
+    step: i64,
+    measured_luma: f64,
+) -> Option<i64> {
+    let error = BRIGHTNESS_TARGET_LUMA - measured_luma;
+    if !error.is_finite() || error.abs() <= BRIGHTNESS_DEADBAND {
+        return None;
+    }
+    let span = (maximum - minimum) as f64;
+    let change = (error / 255.0 * span * 0.5).clamp(-span / 8.0, span / 8.0);
+    let mut next = snap_to_step(
+        (current as f64 + change).round() as i64,
+        minimum,
+        maximum,
+        step,
+    );
+    if next == current {
+        // Un cambio menor que el paso del control avanza un paso completo.
+        next = snap_to_step(
+            current + step.max(1) * error.signum() as i64,
+            minimum,
+            maximum,
+            step,
+        );
+    }
+    (next != current).then_some(next)
+}
+
+/// Control `brightness` de la webcam, manual o ajustado a la luminancia de la
+/// persona. En la LifeCam HD-3000 actúa sobre todo como desplazamiento: sube
+/// también los negros. Restaura el valor original al soltarse.
+pub(crate) struct CameraBrightness {
+    device: Device,
+    original: i64,
+    current: i64,
+    minimum: i64,
+    maximum: i64,
+    step: i64,
+}
+
+impl CameraBrightness {
+    pub(crate) fn open(camera_path: &str) -> Result<Self, String> {
+        let unsupported =
+            |error: io::Error| format!("la cámara no permite ajustar el brillo ({error})");
+        let device = Device::with_path(camera_path).map_err(unsupported)?;
+        let original = integer_control(&device, CID_BRIGHTNESS).map_err(unsupported)?;
+        let (minimum, maximum, step) = device
+            .query_controls()
+            .map_err(unsupported)?
+            .into_iter()
+            .find(|control| control.id == CID_BRIGHTNESS)
+            .filter(|control| control.maximum > control.minimum)
+            .map(|control| (control.minimum, control.maximum, control.step.max(1) as i64))
+            .ok_or("la cámara no expone un rango de brillo")?;
+        Ok(Self {
+            device,
+            original,
+            current: original,
+            minimum,
+            maximum,
+            step,
+        })
+    }
+
+    pub(crate) fn value(&self) -> i64 {
+        self.current
+    }
+
+    pub(crate) fn set_percent(&mut self, percent: u8) -> io::Result<()> {
+        self.set(brightness_from_percent(
+            self.minimum,
+            self.maximum,
+            self.step,
+            percent,
+        ))
+    }
+
+    /// Corrige hacia la luminancia objetivo; devuelve si cambió el control.
+    pub(crate) fn observe(&mut self, measured_luma: f64) -> io::Result<bool> {
+        match auto_brightness(
+            self.current,
+            self.minimum,
+            self.maximum,
+            self.step,
+            measured_luma,
+        ) {
+            Some(next) => self.set(next).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    fn set(&mut self, value: i64) -> io::Result<()> {
+        if value != self.current {
+            set_integer_control(&self.device, CID_BRIGHTNESS, value)?;
+            self.current = value;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CameraBrightness {
+    fn drop(&mut self) {
+        // Si la cámara se desconectó, el valor vuelve a su estado de fábrica.
+        let _ = self.set(self.original);
+    }
+}
+
 fn integer_control(device: &Device, id: u32) -> io::Result<i64> {
     match device.control(id)?.value {
         Value::Integer(value) => Ok(value),
@@ -905,6 +1040,63 @@ mod tests {
             assert_eq!(pixel[0], pixel[1]);
             assert_eq!(pixel[1], pixel[2]);
             assert_eq!(pixel[3], 255);
+        }
+    }
+
+    #[test]
+    fn maps_brightness_percentages_to_the_camera_range() {
+        // LifeCam HD-3000: 30..=255, paso 1.
+        assert_eq!(brightness_from_percent(30, 255, 1, 0), 30);
+        assert_eq!(brightness_from_percent(30, 255, 1, 50), 143);
+        assert_eq!(brightness_from_percent(30, 255, 1, 100), 255);
+        assert_eq!(brightness_from_percent(30, 255, 1, 250), 255);
+        // Respeta el paso anunciado y no sale del rango.
+        assert_eq!(brightness_from_percent(-64, 64, 8, 50), 0);
+        assert_eq!(brightness_from_percent(0, 10, 4, 100), 8);
+    }
+
+    #[test]
+    fn automatic_brightness_converges_without_overshooting() {
+        assert_eq!(auto_brightness(140, 30, 255, 1, 118.0), None);
+        assert_eq!(auto_brightness(140, 30, 255, 1, 128.0), None);
+        assert_eq!(auto_brightness(140, 30, 255, 1, f64::NAN), None);
+        // Oscuro: sube, como mucho un octavo del rango por paso.
+        assert_eq!(auto_brightness(140, 30, 255, 1, 20.0), Some(168));
+        assert_eq!(auto_brightness(140, 30, 255, 1, 90.0), Some(152));
+        // Saturado: baja.
+        assert_eq!(auto_brightness(140, 30, 255, 1, 200.0), Some(112));
+        // En el límite no hay nada que hacer; con pasos grandes avanza uno.
+        assert_eq!(auto_brightness(255, 30, 255, 1, 20.0), None);
+        assert_eq!(auto_brightness(30, 30, 255, 1, 250.0), None);
+        assert_eq!(auto_brightness(5, 0, 10, 5, 100.0), Some(10));
+
+        // Modelo de la LifeCam medido (~0,93 de luminancia por unidad): la
+        // corrección se acerca al objetivo y no lo cruza.
+        let scene = |brightness: i64, offset: f64| 0.93 * brightness as f64 + offset;
+        for offset in [-120.0, -60.0, 0.0, 40.0] {
+            let mut brightness = 140;
+            for _ in 0..12 {
+                let before = scene(brightness, offset);
+                let Some(next) = auto_brightness(brightness, 30, 255, 1, before) else {
+                    break;
+                };
+                let after = scene(next, offset);
+                assert!(
+                    (BRIGHTNESS_TARGET_LUMA - after).abs()
+                        < (BRIGHTNESS_TARGET_LUMA - before).abs()
+                );
+                assert_eq!(
+                    (BRIGHTNESS_TARGET_LUMA - after).signum(),
+                    (BRIGHTNESS_TARGET_LUMA - before).signum()
+                );
+                brightness = next;
+            }
+            let luma = scene(brightness, offset);
+            assert!(
+                (luma - BRIGHTNESS_TARGET_LUMA).abs() <= BRIGHTNESS_DEADBAND
+                    || brightness == 30
+                    || brightness == 255
+            );
         }
     }
 

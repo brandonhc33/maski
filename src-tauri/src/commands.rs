@@ -1,10 +1,12 @@
 use crate::{
     models::{self, ModelDescriptor},
     pipeline::{
-        self, BackgroundSource, LoadedModel, NativeEffectSettings, PipelineConfig, RvmInput,
-        RvmInputPolicy,
+        self, BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings,
+        PipelineConfig, RvmInput, RvmInputPolicy,
     },
-    preferences::{self, CameraProfile, PreferencesStore, SegmentationQuality},
+    preferences::{
+        self, CameraBrightnessMode, CameraProfile, PreferencesStore, SegmentationQuality,
+    },
     state::AppState,
     types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
 };
@@ -442,6 +444,10 @@ pub struct ProcessingOptionsRequest {
     prioritize_frame_rate: bool,
     #[serde(default)]
     segmentation_quality: SegmentationQuality,
+    #[serde(default)]
+    camera_brightness_mode: CameraBrightnessMode,
+    #[serde(default = "default_camera_brightness")]
+    camera_brightness: u8,
 }
 
 impl From<&CameraProfile> for ProcessingOptionsRequest {
@@ -460,6 +466,8 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
             mirror_background: profile.mirror_background,
             prioritize_frame_rate: profile.prioritize_frame_rate,
             segmentation_quality: profile.segmentation_quality,
+            camera_brightness_mode: profile.camera_brightness_mode,
+            camera_brightness: profile.camera_brightness,
         }
     }
 }
@@ -472,11 +480,23 @@ fn default_temporal_smoothing() -> u8 {
     65
 }
 
+fn default_camera_brightness() -> u8 {
+    50
+}
+
 fn rvm_input_policy(quality: SegmentationQuality) -> RvmInputPolicy {
     match quality {
         SegmentationQuality::Auto => RvmInputPolicy::Automatic,
         SegmentationQuality::Performance => RvmInputPolicy::Fixed(RvmInput::BASE),
         SegmentationQuality::Detail => RvmInputPolicy::Fixed(RvmInput::REFINED),
+    }
+}
+
+fn camera_brightness_setting(mode: CameraBrightnessMode, percent: u8) -> CameraBrightnessSetting {
+    match mode {
+        CameraBrightnessMode::Camera => CameraBrightnessSetting::Unchanged,
+        CameraBrightnessMode::Manual => CameraBrightnessSetting::Manual(percent.min(100)),
+        CameraBrightnessMode::Auto => CameraBrightnessSetting::Automatic,
     }
 }
 
@@ -545,6 +565,10 @@ fn apply_processing_options(
         mirror_background: options.mirror_background,
         prioritize_frame_rate: options.prioritize_frame_rate,
         rvm_input: rvm_input_policy(options.segmentation_quality),
+        camera_brightness: camera_brightness_setting(
+            options.camera_brightness_mode,
+            options.camera_brightness,
+        ),
     };
     Ok(())
 }
@@ -620,5 +644,27 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(request.segmentation_quality, SegmentationQuality::Auto);
+        assert_eq!(request.camera_brightness_mode, CameraBrightnessMode::Camera);
+        assert_eq!(request.camera_brightness, 50);
+    }
+
+    #[test]
+    fn camera_brightness_mode_selects_the_control() {
+        assert_eq!(
+            camera_brightness_setting(CameraBrightnessMode::Camera, 80),
+            CameraBrightnessSetting::Unchanged
+        );
+        assert_eq!(
+            camera_brightness_setting(CameraBrightnessMode::Manual, 80),
+            CameraBrightnessSetting::Manual(80)
+        );
+        assert_eq!(
+            camera_brightness_setting(CameraBrightnessMode::Manual, 250),
+            CameraBrightnessSetting::Manual(100)
+        );
+        assert_eq!(
+            camera_brightness_setting(CameraBrightnessMode::Auto, 0),
+            CameraBrightnessSetting::Automatic
+        );
     }
 }

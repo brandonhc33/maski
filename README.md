@@ -27,6 +27,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Cambio de modelo en vivo con fallback CUDA → CPU.
 - Ajustes en vivo de intensidad de desenfoque, sensibilidad de persona y
   suavizado del borde.
+- Brillo de la webcam por perfil: sin cambios, manual o automático según la
+  persona; se restaura al detener.
 - Biblioteca de fondos importados con copia persistente dentro de los datos de
   Maski.
 - Detección de NVIDIA/CUDA mediante `nvidia-smi`.

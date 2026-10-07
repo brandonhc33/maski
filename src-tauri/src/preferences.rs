@@ -30,6 +30,21 @@ pub enum SegmentationQuality {
     Detail,
 }
 
+/// Uso del control `brightness` de la webcam. Los perfiles anteriores no lo
+/// tocan: la cámara conserva su valor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraBrightnessMode {
+    #[default]
+    Camera,
+    Manual,
+    Auto,
+}
+
+fn default_camera_brightness() -> u8 {
+    50
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraProfile {
@@ -61,6 +76,11 @@ pub struct CameraProfile {
     pub prioritize_frame_rate: bool,
     #[serde(default)]
     pub segmentation_quality: SegmentationQuality,
+    #[serde(default)]
+    pub camera_brightness_mode: CameraBrightnessMode,
+    /// Porcentaje del rango de la cámara para el modo manual.
+    #[serde(default = "default_camera_brightness")]
+    pub camera_brightness: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +278,8 @@ mod tests {
             mirror_background: false,
             prioritize_frame_rate: false,
             segmentation_quality: SegmentationQuality::Auto,
+            camera_brightness_mode: CameraBrightnessMode::Camera,
+            camera_brightness: 50,
         };
         assert!(validate(&profile).is_err());
     }
@@ -285,6 +307,8 @@ mod tests {
 
         assert_eq!(profile.temporal_smoothing, 65);
         assert_eq!(profile.segmentation_quality, SegmentationQuality::Auto);
+        assert_eq!(profile.camera_brightness_mode, CameraBrightnessMode::Camera);
+        assert_eq!(profile.camera_brightness, 50);
     }
 
     #[test]
@@ -301,5 +325,16 @@ mod tests {
             );
         }
         assert!(serde_json::from_value::<SegmentationQuality>("ultra".into()).is_err());
+        for (mode, name) in [
+            (CameraBrightnessMode::Camera, "camera"),
+            (CameraBrightnessMode::Manual, "manual"),
+            (CameraBrightnessMode::Auto, "auto"),
+        ] {
+            assert_eq!(serde_json::to_value(mode).unwrap(), name);
+            assert_eq!(
+                serde_json::from_value::<CameraBrightnessMode>(name.into()).unwrap(),
+                mode
+            );
+        }
     }
 }

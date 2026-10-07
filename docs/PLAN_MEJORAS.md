@@ -137,9 +137,10 @@ captura, así que se empieza por ahí.
    perfil permite elegir Automática, Rendimiento (256×144) o Detalle (640×360).
 9. [ ] **Brillo con poca luz:** a 30 FPS la LifeCam no admite más exposición
    que 15,6 ms y no tiene ganancia; RVM recibe el frame sin el tono de Maski.
-   Evaluar, a petición del usuario, un brillo automático que mida a la persona
-   con la máscara y ajuste el `brightness` de la cámara, y un deslizador
-   manual de brillo de cámara por perfil. Restaurar los controles al detener.
+   Implementado, a petición del usuario, «Brillo de la webcam» por perfil:
+   Sin cambios (predeterminado), Manual o Automático (mide a la persona con la
+   máscara). Se restaura al detener. **Falta comprobar con poca luz** que
+   mejore el recorte.
 
 Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
 y sin procesos FFmpeg en el camino normal.
@@ -962,6 +963,90 @@ Detalle en CPU sostuvo esta muestra (suma p95 del hilo de inferencia
 del equipo; por eso Automática no lo elige en CPU. RSS final impreso
 1 176 340 y 205 776 KiB. No se muestra en la interfaz qué resolución eligió
 Automática; la ayuda describe la regla.
+
+### Implementación de 1.9 — Brillo de la webcam (07-10-2026)
+
+**Medición previa.** Con Fluidez (exposición 156, MJPG 1280×720/30) se midió
+la luminancia de un frame de la LifeCam con cinco valores de `brightness`,
+sin guardar imágenes y restaurando después el valor del usuario (140). Los
+FPS no cambian en ningún caso:
+
+| `brightness` | Media | p5 | p50 | p95 |
+| --- | --- | --- | --- | --- |
+| 30 | 66 | 26 | 54 | 155 |
+| 80 | 99 | 47 | 83 | 214 |
+| 140 | 155 | 86 | 143 | 253 |
+| 200 | 211 | 142 | 218 | 253 |
+| 255 | 246 | 218 | 253 | 253 |
+
+En esta cámara el control actúa sobre todo como **desplazamiento**: los
+negros (p5) suben casi tanto como la media, así que aclara pero resta
+contraste y no añade información en las sombras. La LifeCam no expone
+ganancia. En el momento de la medición la escena estaba bien iluminada (con
+140 las luces ya saturan); no se pudo reproducir la escena oscura de la
+captura del usuario.
+
+**Diseño.** `CameraBrightness` (en `capture.rs`) abre su propio descriptor,
+lee el valor original y el rango anunciado (mínimo, máximo y paso) y
+restaura el original al soltarse. El modo manual traduce un porcentaje del
+rango a un valor válido (`mínimo + n · paso`). El automático corrige una vez
+por segundo hacia una luminancia de 118 (BT.601, 0–255), con zona muerta de
+±12: cada paso corrige la mitad del error expresado en el rango del control,
+con un máximo de un octavo del rango, y tras cada cambio descarta un segundo
+de medidas porque la cámara tarda algunos frames en aplicarlo.
+
+El hilo de inferencia mide, sólo en modo automático, la luminancia media de
+la persona ponderada por el alfa sobre el frame reducido que vio el modelo
+(tiene el tamaño de la máscara y no incluye el tono de Maski). Con menos de
+un 2 % de persona mide el frame entero. El bucle principal promedia esas
+medidas cada segundo. El control se abre al elegir Manual o Automático y
+se suelta (restaurando el valor) al volver a Sin cambios, al desconectar la
+webcam (se reabre al reconectar) y al detener. Si la cámara no lo admite o
+falla un ajuste, se publica «Brillo de la webcam: …» y no se reintenta hasta
+cambiar de modo o reconectar. No requiere reiniciar la captura: la LifeCam
+aplica `brightness` durante el stream, a diferencia de la exposición.
+
+**Interfaz.** La pestaña Cámara añade «Brillo de la webcam» (Sin cambios,
+Manual, Automático) y, en Manual, «Nivel de brillo de la webcam» como
+porcentaje del rango. Se guardan por perfil como `cameraBrightnessMode`
+(`camera`, `manual`, `auto`) y `cameraBrightness` (50 % por defecto); los
+perfiles anteriores quedan en Sin cambios. Los deslizadores de tono por
+software pasan a llamarse «Brillo de imagen» y «Contraste de imagen», con una
+nota de que no cambian el recorte; antes se llamaban «de cámara» y podían
+confundirse con el control de la webcam.
+
+**Validación.** Pasan `npm run check`, `npm run build`, las siete pruebas
+Chromium (la de coherencia recorre Sin cambios, Manual con nivel 70 y
+Automático, y comprueba perfil y opciones), formato Rust, clippy estricto y
+`cargo test --workspace`: **57 aprobadas y seis ignoradas**. Las pruebas
+nuevas cubren porcentajes y pasos del rango, convergencia sin sobrepasar el
+objetivo sobre el modelo medido de la LifeCam (≈0,93 de luminancia por
+unidad), límites, medida ponderada y respaldo al frame completo, y la
+compatibilidad de perfiles y peticiones anteriores.
+
+Soaks release de 40 s, FP32/CUDA, mismas condiciones de captura y efectos
+que 1.8, comprobando nodos libres y Maski cerrado antes y después. El soak
+admite `MASKI_SOAK_BRIGHTNESS=auto|0..100`, muestrea cada 5 s con brillo de
+webcam y exige que el valor original se restaure al detener:
+
+| Modo | FPS | Máscaras/s | Brillo (valor original 140) | Luminancia de la persona | Restaurado |
+| --- | --- | --- | --- | --- | --- |
+| Automático | 30/30,0/30 | 30,0 | 115 → 102 → 108 → 99 → 92 | 105–139 | 140 |
+| Manual 80 % | 30/30,0/30 | 30,0 | 210 estable | no se mide | 140 |
+| Sin cambios | 30/30,0/30 | 30,0 | no se toca | no se mide | 140 |
+
+En automático la escena, ya clara, se mantuvo alrededor del objetivo
+(118 ± 12) con correcciones pequeñas; no se pudo separar si las variaciones
+se deben a movimiento, a la máscara o al control, porque no se observó la
+escena. La muestra Sin cambios dio composición p95 de 13,9 ms, mayor que en
+otras muestras (3,9–7,6 ms); el código nuevo sólo compara el modo por frame,
+pero esa variación no se investigó.
+
+**Límites.** No hay evidencia de que el brillo mejore el recorte con poca
+luz: en esta cámara el control desplaza más que amplifica. Debe comprobarlo
+el usuario en su escena oscura con la vista previa de Maski, alternando Sin
+cambios y Automático. `exports_refiner_comparison` abre la webcam por su
+cuenta y no aplica este control. 1.9 queda abierta hasta esa revisión.
 
 ## Fase 2 — Interfaz compacta sin scroll
 

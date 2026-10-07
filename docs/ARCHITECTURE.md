@@ -209,6 +209,15 @@ historial si cambia el tamaño. El compositor deriva sus mapas de
 interpolación del tamaño de la máscara recibida; sin máscara usa una máscara
 transparente de 1×1 y publica sólo el fondo.
 
+«Brillo de la webcam» usa el control V4L2 `brightness` con su propio
+descriptor (`CameraBrightness`). En modo manual fija un porcentaje del rango
+anunciado; en automático el hilo de inferencia mide la luminancia de la
+persona ponderada por el alfa sobre el frame reducido que vio el modelo, y
+el bucle principal corrige una vez por segundo hacia un objetivo con zona
+muerta. Soltar el control restaura el valor original: al volver a Sin
+cambios, al desconectar la webcam y al detener. «Brillo/Contraste de
+imagen», en cambio, sólo modifican la señal publicada.
+
 La salida virtual permanece abierta mientras el servicio está activo. Maski
 inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un
 consumidor, excluyendo el descriptor propio del productor (abierto con
