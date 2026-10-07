@@ -32,6 +32,18 @@ h1 { margin: 0; font-size: 20px; letter-spacing: -.04em; }
 .icon-button:hover, .field-refresh:hover { border-color: #7658ca; background: #202532; color: #fff; }
 .danger-icon { color: #ff91a2; }
 .danger-icon:hover { border-color: #8e4251; background: #2b1920; }
+.profile-dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 24px; overflow-y: auto; border: 1px solid #454052; border-radius: 16px; background: #171a23; color: #f7f8fb; box-shadow: 0 20px 60px #0008; }
+.profile-dialog::backdrop { background: rgba(3, 5, 10, .65); }
+.profile-dialog form { display: grid; gap: 18px; }
+.profile-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.profile-dialog h2 { margin: 0; font-size: 18px; }
+.profile-dialog p { margin: 0; color: #aeb4c2; font-size: 12px; line-height: 1.6; }
+.profile-dialog label { margin: 0; color: #d0d4df; font-size: 12px; }
+.profile-dialog input { width: 100%; padding: 11px 12px; border: 1px solid #454052; border-radius: 8px; background: #10131a; color: #f7f8fb; font-size: 14px; }
+.profile-dialog input[aria-invalid="true"] { border-color: #ff91a2; }
+.profile-dialog p.field-error { color: #ff91a2; overflow-wrap: anywhere; }
+.profile-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.profile-dialog-actions button { width: auto; padding: 10px 16px; font-size: 12px; }
 .window-controls { height: 34px; display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid #282c38; border-radius: 9px; background: #10131a; }
 .window-control { width: 30px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #8f96a6; }
 .window-control:hover { background: #242936; color: #f6f7fa; }

@@ -279,6 +279,26 @@ persistencia y salida con consumidor real) sigue pendiente. En la última
 captura se indica «Sin consumidor». El punto 1.4, la prueba de 10 minutos en
 CPU y la decisión sobre FFmpeg continúan pendientes.
 
+### Diálogo de creación de perfiles (revisión manual, 07-10-2026)
+
+El usuario detectó que «Crear perfil» abría el `window.prompt` de WebKitGTK:
+un cuadro estrecho con título `JavaScript - http://127.0.0.1:1420/` y botones
+en inglés, ajeno al estilo de Maski. Se reemplaza por `CreateProfileDialog`,
+un `<dialog>` modal con el tema de la aplicación, campo etiquetado y botones
+«Cancelar» / «Crear perfil». Se monta fuera de la cabecera para no heredar la
+región de arrastre. El nombre inicial se selecciona al abrir; el diálogo
+gestiona Enter, Escape y la devolución del foco al control de origen.
+
+`useProfiles.createProfile` recibe el nombre y comunica el resultado de
+guardado. El diálogo permanece abierto ante errores, muestra la causa y
+bloquea sus controles durante el guardado. Abrir o cancelar no crea un perfil;
+se mantiene el guardado de la configuración actual para la cámara seleccionada.
+
+La captura aportada acredita el problema anterior. La compilación, las
+comprobaciones automáticas y la revisión visual nativa de esta corrección
+están pendientes. No se ejecutan pruebas durante la revisión manual del
+usuario ni se avanza al punto 1.4.
+
 ## Fase 3 — Estabilidad y respuesta
 
 - [ ] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,

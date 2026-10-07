@@ -113,17 +113,23 @@ export function useProfiles() {
     const profile = profiles.find((item) => item.id === profileId);
     if (profile) applyProfile(profile, models);
   }
-  async function createProfile() {
-    if (!camera.cameraPath || !camera.modelId) return;
-    const name = window.prompt("Nombre del nuevo perfil", "Reunión");
-    if (!name?.trim()) return;
+  async function createProfile(name: string): Promise<boolean> {
+    if (!name.trim()) return false;
+    if (!camera.cameraPath || !camera.modelId) {
+      setProfileError("Selecciona una cámara y un modelo antes de crear el perfil.");
+      return false;
+    }
     setProfileSaving(true);
     setProfileError("");
     try {
-      const store = await saveProfile(currentProfile("", name));
+      const store = await saveProfile(currentProfile("", name.trim()));
       setProfiles(store.profiles);
       setActiveProfileId(store.lastProfileId ?? "");
-    } catch (error) { setProfileError(error instanceof Error ? error.message : "No se pudo crear el perfil."); }
+      return true;
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : "No se pudo crear el perfil.");
+      return false;
+    }
     finally { setProfileSaving(false); }
   }
   async function removeProfile(models: ModelDescriptor[]) {

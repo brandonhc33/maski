@@ -66,3 +66,9 @@ No se repitieron las pruebas de la sesión anterior ni se ejecutaron nuevas
 pruebas de hardware. La recuperación de FPS está confirmada manualmente; la
 revisión visual nativa completa y la salida con un consumidor real continúan
 pendientes.
+
+El usuario también detectó el aspecto incorrecto del diálogo de nuevo perfil
+en WebKitGTK. Se sustituye `window.prompt` por un diálogo modal con el tema de
+Maski, navegación por teclado y errores de guardado visibles. La compilación
+y la validación visual nativa de este cambio siguen pendientes; no se ejecutan
+nuevas pruebas automáticas durante esta revisión.
