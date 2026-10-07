@@ -124,9 +124,9 @@ captura, así que se empieza por ahí.
 5. [x] **`fast_image_resize`:** desenfoque, fondos, vista previa JPEG y
    preproceso de inferencia migrados. El preproceso usa bilineal filtrado a
    256×144, autorizado por el usuario, con escalador y destino RGBA reutilizados.
-6. [ ] **ONNX Runtime:** fijar `intra_threads` (hoy compite con rayon por todos
-   los núcleos) y `GraphOptimizationLevel::Level3`; evitar clonar los estados
-   recurrentes cada frame.
+6. [x] **ONNX Runtime:** sesiones con hasta cuatro hilos intra-op, acotados a
+   la mitad de los procesadores disponibles, y `GraphOptimizationLevel::Level3`;
+   conservar tensores recurrentes propietarios y prestarlos al siguiente frame.
 7. [ ] **CUDA `IoBinding`:** mantener `r1..r4` en la GPU entre frames.
 8. [ ] **Refinador RVM:** probar `src` 640×360 con `downsample_ratio` 0,4 frente
    al 256×144 actual con 1,0 (`InferencePreprocessor::preprocess` y
@@ -349,6 +349,177 @@ previa nativa o salida con consumidor.
 
 **1.5 completada.** El siguiente punto es **1.6, ajustes de ONNX Runtime**.
 El criterio de Fase 1 en CPU y la decisión sobre FFmpeg siguen pendientes.
+
+### Implementación de 1.6 — Ajustes de ONNX Runtime (07-10-2026)
+
+Se revisaron `LoadedModel::load`, `RvmSegmenter::infer` y `RecurrentState`,
+además del código local exacto de `ort` 2.0.0-rc.12. Su constructor llama
+`CreateSessionOptions` sin fijar hilos ni optimización. El runtime enlazado
+es **1.24.2**: intra-op por defecto es 0 (pool según núcleos físicos), ejecución
+secuencial y optimización `All`. No era correcto dar por hecho que faltaban
+optimizaciones ni confundir `Level3` con `All`: rc.12 mapea el primero a
+`ORT_ENABLE_LAYOUT` (3); `All` incluye además el nivel 4 de transformaciones
+para tipos no soportados. Fuentes primarias:
+[opciones de sesión 1.24.2](https://github.com/microsoft/onnxruntime/blob/v1.24.2/onnxruntime/core/framework/session_options.h),
+[niveles de transformación](https://github.com/microsoft/onnxruntime/blob/v1.24.2/include/onnxruntime/core/optimizer/graph_transformer_level.h),
+[API de opciones](https://github.com/microsoft/onnxruntime/blob/v1.24.2/onnxruntime/core/session/abi_session_options.cc)
+y [hilos](https://onnxruntime.ai/docs/performance/tune-performance/threading.html).
+
+`rvm_session_builder` fija `intra_threads = min(4, ceil(available_parallelism / 2))`
+(uno si falla la consulta) y `GraphOptimizationLevel::Level3` para CPU, CUDA
+y el respaldo CPU. Es un límite conservador para competir menos con rayon,
+incluido el solapamiento de sesiones al cargar otro modelo; no se presenta
+como óptimo universal. No se cambian ejecución, spinning, arena, provider
+CUDA, preproceso, ratio ni posproceso.
+
+`RecurrentTensors` conserva cuatro tensores cero iniciales y las cuatro
+salidas propietarias del último frame, con tipo FP32 o FP16.
+`SessionOutputs::remove` comparte el `Arc` interno del `OrtValue`, incluyendo
+la sesión que lo creó; el siguiente `run` toma vistas prestadas. Se eliminan
+las copias Rust de datos y dimensiones tanto al extraer como al alimentar los
+estados. Sólo se sustituye el conjunto si todas las salidas son válidas; un
+error conserva los estados anteriores. `reset` descarta las salidas y vuelve
+a los ceros persistentes. Reconexión y cambio de modelo conservan el reinicio
+del historial de máscara. No se implementa `IoBinding`: `Session::run` sigue
+entregando estados en CPU y CUDA mantiene las transferencias. Fuente y alfa
+siguen asignándose; FP16 también convierte la fuente a un `Vec<f16>`.
+
+La prueba CPU existente se amplía a tres frames sintéticos distintos contra
+un oráculo con las copias anteriores y los mismos ajustes de sesión, seguida
+de entrada inválida, recuperación y reinicio (alfa con tolerancia 1e-5). Los estados retenidos conservan forma,
+contenido y dirección después de soltar el modelo. Una prueba nueva comprueba
+que el reinicio FP32/FP16 reutiliza los ceros iniciales; otra, ignorada en la
+suite normal, aplica el mismo ciclo real a FP16/CUDA y exige ese backend.
+El soak permite `MASKI_SOAK_CPU=1`, `MASKI_SOAK_MODEL` y
+`MASKI_SOAK_SWAP_MODEL` sólo en pruebas, para seleccionar backend, precisión
+e intercambio en vivo sin cambiar preferencias del producto.
+
+Pasan `cargo fmt --all --check`, clippy estricto y `cargo test --workspace`:
+**45 aprobadas y cuatro ignoradas**. Los pesos FP32 estaban disponibles y la
+prueba CPU se ejecutó. No hay cambios frontend: no se repiten check, build,
+Chromium ni la revisión manual.
+
+Se evaluó primero un límite de dos hilos. En muestras de 40 s mantuvo 30 FPS,
+pero FP32/CPU pasó de 19,9/25,7 a 24,8/35,7 ms de inferencia p50/p95;
+FP32/CUDA pasó de 5,3/11,6 a 8,1/12,8 ms. Se descartó ese límite y se
+recompiló con cuatro en este Ryzen 5 5600X (6 núcleos / 12 procesadores).
+La comparación final usa únicamente la configuración adoptada; no mezcla
+las muestras de dos y cuatro hilos ni atribuye causalidad a un cambio aislado.
+
+Una primera muestra prevista como FP16/CUDA se descartó: al copiar el
+binario de referencia a `/tmp` quedó fuera del directorio de bibliotecas del
+provider y usó respaldo CPU. Se repitió desde `target/release/deps`,
+confirmando CUDA. Las líneas base finales usan el pipeline de `39f0277`
+con sólo selectores de prueba para CPU/precisión, sin modificar inferencia.
+
+### Comparación final de 1.6 — Cuatro hilos (07-10-2026)
+
+Release antes (`39f0277`, copias recurrentes y defaults de sesión) y después
+(configuración de cuatro hilos en este equipo, `Level3` y tensores retenidos).
+Misma LifeCam `/dev/video0`, salida `/dev/video10`, MJPG 1280×720/30,
+Fluidez, desenfoque 48, brillo/contraste 100, sensibilidad 65, bordes 42,
+temporal 65, sin espejos, vista previa ni consumidor. Cada par usa los mismos
+pesos y backend indicados. Ejecuciones de 40 s, con cambio al mismo modelo
+a los 2 s. Se identificaron los dispositivos y se comprobaron Maski cerrado
+y nodos libres antes de cada ejecución, sin compilaciones concurrentes.
+Comando común y selectores añadidos, que también se aplicaron a la línea base:
+
+```bash
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+# FP32/CPU: añadir MASKI_SOAK_CPU=1
+# FP16/CUDA: añadir MASKI_SOAK_MODEL=rvm-mobilenetv3-fp16
+```
+
+La línea base CPU y la repetición válida FP16 se ejecutaron directamente con
+el binario de pruebas compilado (mismo filtro y opciones), sin recompilar el
+pipeline al añadir selectores. Se confirmó el backend real en los resultados.
+Las latencias son ventanas móviles finales de 300 muestras por etapa, no
+percentiles de todos los frames de los 40 segundos. Las consultas de RSS
+impresas son posteriores a las que utiliza la prueba para calcular su delta.
+
+**FP32/CPU**
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 3,5 / 5,6 | 4,3 / 6,3 |
+| Preproceso | 0,7 / 1,3 | 0,8 / 1,2 |
+| Inferencia | 19,9 / 25,7 | 21,0 / 26,2 |
+| Posproceso | 0,5 / 0,8 | 0,6 / 0,7 |
+| Composición | 5,0 / 7,7 | 5,8 / 8,0 |
+| Conversión | 0,7 / 1,9 | 0,6 / 0,8 |
+| Escritura | 0,3 / 0,5 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max | 30/30,0/30 | 30/30,0/30 |
+| RSS impreso a 32 / 40 s, KiB | 189 592 / 189 604 | 188 432 / 188 432 |
+| Variación RSS reportada | +76 KiB | +64 KiB |
+
+**FP32/CUDA**
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 2,4 / 3,0 | 2,4 / 2,6 |
+| Preproceso | 0,5 / 1,2 | 0,5 / 0,6 |
+| Inferencia | 5,3 / 11,6 | 9,4 / 13,3 |
+| Posproceso | 0,4 / 0,6 | 0,4 / 0,5 |
+| Composición | 3,3 / 4,7 | 3,2 / 3,9 |
+| Conversión | 0,4 / 1,2 | 0,4 / 0,8 |
+| Escritura | 0,2 / 0,3 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max | 30/30,0/30 | 30/30,0/30 |
+| RSS impreso a 32 / 40 s, KiB | 1 175 944 / 1 175 948 | 1 172 096 / 1 172 100 |
+| Variación RSS reportada | +40 KiB | +68 KiB |
+
+**FP16/CUDA**
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 3,6 / 7,0 | 2,5 / 2,9 |
+| Preproceso | 0,8 / 2,3 | 0,5 / 0,8 |
+| Inferencia | 7,2 / 15,5 | 7,1 / 10,4 |
+| Posproceso | 0,7 / 1,2 | 0,4 / 0,5 |
+| Composición | 6,9 / 20,2 | 3,3 / 4,5 |
+| Conversión | 0,8 / 2,0 | 0,5 / 0,9 |
+| Escritura | 0,3 / 0,5 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max | 30/30,0/30 | 30/30,0/30 |
+| RSS impreso a 32 / 40 s, KiB | 1 599 060 / 1 599 060 | 1 577 288 / 1 577 308 |
+| Variación RSS reportada | +0 KiB | +28 KiB |
+
+Las seis muestras pasan y sostienen 30 FPS publicados. La inferencia CPU
+observada aumenta 1,1 ms p50 y 0,5 ms p95; FP32/CUDA aumenta 4,1/1,7 ms;
+FP16/CUDA baja 0,1/5,1 ms. No hay una ganancia uniforme de latencia. Se
+eliminan las copias Rust de estados por construcción, pero estas muestras
+no separan su efecto del límite de hilos, del nivel de grafo ni de variación
+entre ejecuciones. No demuestran significación estadística ni una mejora
+visual sobre una persona real. El RSS final observado baja aproximadamente
+1,1 MiB en CPU, 3,8 MiB en FP32/CUDA y 21,2 MiB en FP16/CUDA, con variación
+pequeña dentro de cada muestra; no se atribuye toda esa diferencia a estados.
+No se prueba vista previa nativa, consumidor real ni reconexión física.
+El criterio de diez minutos en CPU continúa pendiente.
+
+La prueba FP16/CUDA de ciclo recurrente pasa ejecutada explícitamente.
+También pasan dos soaks adicionales de 40 s con intercambio entre precisiones
+a los 2 s, bajo las mismas condiciones de captura/efectos: FP32→FP16 y
+FP16→FP32. Ambos confirman el backend CUDA final, el mensaje de modelo
+cambiado y 30/30,0/30 FPS. Sus latencias finales de inferencia son 7,0/9,0 y
+5,0/10,6 ms p50/p95, respectivamente; no se mezclan con los pares anteriores
+porque conservan ambas precisiones en memoria durante la transición.
+RSS final impreso: 1 712 788 y 1 699 340 KiB, delta reportado +68 KiB en ambos.
+Se comprobó de nuevo que los nodos quedaron libres después de las pruebas.
+
+**1.6 completada.** El siguiente punto es **1.7, CUDA IoBinding**; no se adelanta
+su implementación ni la del refinador RVM. La medición de diez minutos en CPU
+y la decisión sobre FFmpeg siguen pendientes. FFmpeg continúa obligatorio
+al iniciar.
 
 ## Fase 2 — Interfaz compacta sin scroll
 

@@ -94,6 +94,24 @@ al cambiar de modelo. Después de threshold y feather, un EMA configurable filtr
 el canal alfa entre frames; su historial también se reinicia al cambiar de modelo.
 El modelo nuevo se carga antes de sustituir al anterior.
 
+Las sesiones CPU, CUDA y de respaldo CPU se crean con
+`intra_threads = min(4, ceil(available_parallelism / 2))`
+(uno si no se puede consultar)
+y `GraphOptimizationLevel::Level3`. En `ort` 2.0.0-rc.12 ese nivel es layout;
+el default de ONNX Runtime 1.24.2 era `All`, que también incluye el nivel 4
+para tipos no soportados. No se cambian ejecución secuencial, spinning,
+arena ni opciones del provider CUDA.
+
+`RecurrentState` contiene `RecurrentTensors<f32>` o `RecurrentTensors<f16>`:
+cuatro tensores cero iniciales y el último conjunto de cuatro salidas
+propietarias. `SessionOutputs::remove` comparte el `OrtValue` mediante `Arc`,
+incluida la vida útil de su sesión; el siguiente `run` toma vistas prestadas
+sin copiar datos ni dimensiones. Sólo se sustituye el conjunto después de
+validar todas las salidas. Un error conserva el estado anterior y `reset`
+suelta las salidas para volver a los ceros sin asignaciones. Se conserva
+`Session::run`: las salidas están en CPU y CUDA sigue transfiriéndolas, sin
+`IoBinding` ni permanencia de estados en GPU (punto 1.7 pendiente).
+
 ## Captura y salida
 
 La captura lee V4L2 por mmap con el crate `v4l` y decodifica MJPEG con
@@ -139,7 +157,9 @@ prestado a 256×144 mediante convolución bilineal, con filtrado al reducir
 para evitar aliasing. Conserva su escalador y un buffer RGBA reducido entre
 frames. Después separa RGB en un tensor NCHW normalizado a 0..1, ignorando
 alfa. El `Vec<f32>` del tensor todavía se asigna por frame y se entrega a ONNX;
-los estados recurrentes y los ajustes de ONNX no se modifican en este punto.
+FP16 todavía convierte la fuente a otro `Vec<f16>`. El alfa se copia/convierte
+a `Vec<f32>` para el posproceso. La reutilización de los estados ONNX se
+describe en Integración ONNX; no implica cero asignaciones en inferencia.
 
 La salida virtual permanece abierta mientras el servicio está activo. Maski
 inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un

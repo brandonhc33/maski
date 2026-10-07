@@ -171,3 +171,47 @@ criterio de diez minutos en CPU ni una mejora visual sobre una persona real.
 No se realizó una revisión manual nueva, ni una prueba de vista previa
 nativa o salida con consumidor. El requisito de FFmpeg y los puntos 1.6–1.8
 se mantienen pendientes.
+
+## Ajustes de ONNX Runtime, Fase 1.6 (07-10-2026)
+
+Se configura `intra_threads = min(4, ceil(available_parallelism / 2))` y
+`GraphOptimizationLevel::Level3` en todas las rutas de sesión. Se verificó
+`ort` 2.0.0-rc.12 y el runtime enlazado 1.24.2: el default era `All`, que
+incluye también el nivel 4; `Level3` corresponde a layout. Los estados FP32
+y FP16 se conservan como tensores propietarios y se prestan al frame
+siguiente, sin copias Rust de sus datos/dimensiones. CUDA aún los transfiere
+a CPU mediante `Session::run`; no se implementa `IoBinding`.
+
+Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: **45 aprobadas y cuatro ignoradas**. Se repiten
+las comprobaciones Rust después de ajustar el límite inicial de dos a cuatro
+hilos. La prueba FP32/CPU con pesos disponibles compara varios frames contra
+las copias anteriores bajo los mismos ajustes de sesión, recupera después
+de una entrada inválida, verifica reinicio y conserva forma, contenido y
+dirección de los estados retenidos después de soltar el modelo. La prueba
+nueva sin pesos verifica ceros persistentes FP32/FP16. La prueba ignorada
+FP16/CUDA se ejecuta explícitamente y pasa el mismo ciclo, exigiendo CUDA.
+
+Comparaciones release de 40 s antes/después, mismas condiciones por par,
+sin compilaciones concurrentes: FP32/CPU, FP32/CUDA y FP16/CUDA sostienen
+30/30,0/30 FPS. Inferencia p50/p95: CPU 19,9/25,7 → 21,0/26,2 ms;
+FP32/CUDA 5,3/11,6 → 9,4/13,3 ms; FP16/CUDA 7,2/15,5 → 7,1/10,4 ms.
+No hay una mejora uniforme de latencia. Se descartó el límite de dos hilos
+por el p95 CPU de 35,7 ms y se repitió una muestra FP16 que había usado
+respaldo CPU al mover el binario fuera del directorio de providers.
+
+Dos soaks adicionales de 40 s pasan los cambios en vivo FP32→FP16 y
+FP16→FP32 en CUDA, ambos con 30 FPS. El reinicio por reconexión se cubre por
+el método probado y su ruta existente; no se simula una desconexión física.
+Se identificaron dispositivos, se comprobaron Maski cerrado y nodos libres
+antes de ocuparlos, y libres al terminar. Tablas completas, RSS, condiciones
+y límites en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#comparación-final-de-16--cuatro-hilos-07-10-2026).
+
+Los percentiles son las ventanas móviles finales de 300 muestras, no todos
+los frames. Las muestras cortas no establecen significación estadística,
+causalidad por una optimización aislada, mejora visual ni el criterio de diez
+minutos en CPU. No se prueba vista previa nativa ni consumidor real; no se
+repite revisión manual ni frontend porque sólo cambian Rust y documentación.
+FFmpeg sigue siendo obligatorio, y 1.7–1.8 quedan pendientes.

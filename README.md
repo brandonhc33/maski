@@ -120,7 +120,11 @@ licencia final del producto.
 
 El backend carga el modelo fuera del bucle de video y puede intercambiarlo en
 vivo sin detener la cámara. La máscara se calcula a resolución reducida,
-reutiliza los estados temporales de RVM y se compone sobre cada frame capturado.
+conserva los tensores recurrentes propietarios de RVM sin copiarlos en Rust
+entre frames y se compone sobre cada frame capturado. Cada sesión ONNX usa
+como máximo cuatro hilos intra-op y optimización de grafo `Level3`. Al reconectar
+o cambiar de modelo se reinician los estados y el historial de máscara.
+Los estados de CUDA aún pasan por CPU; `IoBinding` queda pendiente.
 
 Los buffers RGBA de captura y composición se reutilizan en conjuntos acotados.
 Un frame permanece intacto mientras inferencia o vista previa conserve su `Arc`;

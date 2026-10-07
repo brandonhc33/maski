@@ -13,8 +13,11 @@ use image::{RgbaImage, codecs::jpeg::JpegEncoder};
 use maski_core::Mask;
 use ort::{
     ep,
-    session::Session,
-    value::{DynValue, Tensor},
+    session::{
+        Session,
+        builder::{GraphOptimizationLevel, SessionBuilder},
+    },
+    value::{PrimitiveTensorElementType, Tensor, TensorValueType},
 };
 use rayon::prelude::*;
 use serde::Serialize;
@@ -237,9 +240,50 @@ impl Default for NativeEffectSettings {
     }
 }
 
+// Los tensores de salida conservan su OrtValue y la sesión que los creó.
+// Se prestan al run siguiente: no se copian sus datos ni sus dimensiones.
+struct RecurrentTensors<T: PrimitiveTensorElementType + std::fmt::Debug + 'static> {
+    initial: [Tensor<T>; 4],
+    current: Option<[Tensor<T>; 4]>,
+}
+
+impl<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>
+    RecurrentTensors<T>
+{
+    fn new() -> Result<Self, String> {
+        let zero = || Tensor::from_array(([1, 1, 1, 1], vec![T::default()])).map_err(ort_error);
+        Ok(Self {
+            initial: [zero()?, zero()?, zero()?, zero()?],
+            current: None,
+        })
+    }
+
+    fn inputs(&self) -> &[Tensor<T>; 4] {
+        self.current.as_ref().unwrap_or(&self.initial)
+    }
+
+    fn reset(&mut self) {
+        self.current = None;
+    }
+}
+
 enum RecurrentState {
-    F32(Vec<(Vec<i64>, Vec<f32>)>),
-    F16(Vec<(Vec<i64>, Vec<f16>)>),
+    F32(RecurrentTensors<f32>),
+    F16(RecurrentTensors<f16>),
+}
+
+fn rvm_session_builder() -> Result<SessionBuilder, String> {
+    // Limita la competencia con rayon a cuatro hilos y, en máquinas pequeñas,
+    // a la mitad de los procesadores. Incluye las sesiones que se solapan
+    // mientras se carga un modelo para sustituirlo en vivo.
+    let threads = thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2).min(4));
+    Session::builder()
+        .map_err(ort_error)?
+        .with_intra_threads(threads)
+        .map_err(|error| error.to_string())?
+        // rc.12 distingue Level3 (layout) de All (default del runtime).
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|error| error.to_string())
 }
 
 pub struct LoadedModel {
@@ -259,7 +303,7 @@ impl LoadedModel {
         }
         let (session, backend) = if prefer_cuda {
             let cuda_session = (|| -> Result<Session, String> {
-                let builder = Session::builder().map_err(ort_error)?;
+                let builder = rvm_session_builder()?;
                 let mut builder = builder
                     .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
                     .map_err(|error| error.to_string())?;
@@ -268,8 +312,8 @@ impl LoadedModel {
             match cuda_session {
                 Ok(session) => (session, "ONNX Runtime · CUDA".to_string()),
                 Err(cuda_error) => {
-                    let session = Session::builder()
-                        .and_then(|mut builder| builder.commit_from_file(path))
+                    let session = rvm_session_builder()
+                        .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
                         .map_err(|cpu_error| format!(
                             "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
                         ))?;
@@ -280,16 +324,16 @@ impl LoadedModel {
                 }
             }
         } else {
-            let session = Session::builder()
-                .and_then(|mut builder| builder.commit_from_file(path))
+            let session = rvm_session_builder()
+                .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
                 .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
             (session, "ONNX Runtime · CPU".to_string())
         };
 
         let precision = if descriptor.precision == "fp16" {
-            RecurrentState::F16(empty_f16_recurrent())
+            RecurrentState::F16(RecurrentTensors::new()?)
         } else {
-            RecurrentState::F32(empty_f32_recurrent())
+            RecurrentState::F32(RecurrentTensors::new()?)
         };
         Ok(Self {
             segmenter: RvmSegmenter {
@@ -302,16 +346,6 @@ impl LoadedModel {
     }
 }
 
-fn empty_f32_recurrent() -> Vec<(Vec<i64>, Vec<f32>)> {
-    (0..4).map(|_| (vec![1, 1, 1, 1], vec![0.0])).collect()
-}
-
-fn empty_f16_recurrent() -> Vec<(Vec<i64>, Vec<f16>)> {
-    (0..4)
-        .map(|_| (vec![1, 1, 1, 1], vec![f16::ZERO]))
-        .collect()
-}
-
 struct RvmSegmenter {
     session: Session,
     recurrent: RecurrentState,
@@ -319,99 +353,67 @@ struct RvmSegmenter {
 
 impl RvmSegmenter {
     fn reset(&mut self) {
-        self.recurrent = match self.recurrent {
-            RecurrentState::F32(_) => RecurrentState::F32(empty_f32_recurrent()),
-            RecurrentState::F16(_) => RecurrentState::F16(empty_f16_recurrent()),
-        };
+        match &mut self.recurrent {
+            RecurrentState::F32(state) => state.reset(),
+            RecurrentState::F16(state) => state.reset(),
+        }
     }
 
-    /// Ejecuta RVM sobre un tensor planar ya preparado por `preprocess` y
-    /// devuelve el alfa crudo del modelo.
+    /// Ejecuta RVM sobre RGB planar y devuelve el alfa crudo del modelo.
     fn infer(&mut self, source_f32: Vec<f32>) -> Result<Vec<f32>, String> {
-        let (alpha, next_recurrent) = match &self.recurrent {
-            RecurrentState::F32(recurrent) => {
-                let mut inputs: Vec<(String, DynValue)> = Vec::with_capacity(6);
-                inputs.push((
-                    "src".into(),
-                    Tensor::from_array((vec![1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source_f32))
-                        .map_err(ort_error)?
-                        .into_dyn(),
-                ));
-                for (index, (shape, data)) in recurrent.iter().enumerate() {
-                    inputs.push((
-                        format!("r{}i", index + 1),
-                        Tensor::from_array((shape.clone(), data.clone()))
-                            .map_err(ort_error)?
-                            .into_dyn(),
-                    ));
-                }
-                inputs.push((
-                    "downsample_ratio".into(),
-                    Tensor::from_array(([1], vec![1.0_f32]))
-                        .map_err(ort_error)?
-                        .into_dyn(),
-                ));
-                let mut outputs = self.session.run(inputs).map_err(ort_error)?;
-                let alpha = outputs["pha"]
-                    .try_extract_tensor::<f32>()
-                    .map_err(ort_error)?
-                    .1
-                    .to_vec();
-                let mut next = Vec::with_capacity(4);
-                for index in 1..=4 {
-                    let value = outputs
-                        .remove(format!("r{index}o"))
-                        .ok_or_else(|| format!("RVM no entregó r{index}o"))?;
-                    let (shape, data) = value.try_extract_tensor::<f32>().map_err(ort_error)?;
-                    next.push((shape.to_vec(), data.to_vec()));
-                }
-                (alpha, RecurrentState::F32(next))
+        match &mut self.recurrent {
+            RecurrentState::F32(state) => {
+                infer_rvm(&mut self.session, state, source_f32, |value| value)
             }
-            RecurrentState::F16(recurrent) => {
-                let source_f16: Vec<f16> = source_f32.into_iter().map(f16::from_f32).collect();
-                let mut inputs: Vec<(String, DynValue)> = Vec::with_capacity(6);
-                inputs.push((
-                    "src".into(),
-                    Tensor::from_array((vec![1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source_f16))
-                        .map_err(ort_error)?
-                        .into_dyn(),
-                ));
-                for (index, (shape, data)) in recurrent.iter().enumerate() {
-                    inputs.push((
-                        format!("r{}i", index + 1),
-                        Tensor::from_array((shape.clone(), data.clone()))
-                            .map_err(ort_error)?
-                            .into_dyn(),
-                    ));
-                }
-                inputs.push((
-                    "downsample_ratio".into(),
-                    Tensor::from_array(([1], vec![1.0_f32]))
-                        .map_err(ort_error)?
-                        .into_dyn(),
-                ));
-                let mut outputs = self.session.run(inputs).map_err(ort_error)?;
-                let alpha = outputs["pha"]
-                    .try_extract_tensor::<f16>()
-                    .map_err(ort_error)?
-                    .1
-                    .iter()
-                    .map(|value| value.to_f32())
-                    .collect();
-                let mut next = Vec::with_capacity(4);
-                for index in 1..=4 {
-                    let value = outputs
-                        .remove(format!("r{index}o"))
-                        .ok_or_else(|| format!("RVM no entregó r{index}o"))?;
-                    let (shape, data) = value.try_extract_tensor::<f16>().map_err(ort_error)?;
-                    next.push((shape.to_vec(), data.to_vec()));
-                }
-                (alpha, RecurrentState::F16(next))
+            RecurrentState::F16(state) => {
+                let source = source_f32.into_iter().map(f16::from_f32).collect();
+                infer_rvm(&mut self.session, state, source, |value| value.to_f32())
             }
-        };
-        self.recurrent = next_recurrent;
-        Ok(alpha)
+        }
     }
+}
+
+fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
+    session: &mut Session,
+    state: &mut RecurrentTensors<T>,
+    source: Vec<T>,
+    to_f32: fn(T) -> f32,
+) -> Result<Vec<f32>, String> {
+    let src = Tensor::from_array(([1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source))
+        .map_err(ort_error)?;
+    let ratio = Tensor::from_array(([1], vec![1.0_f32])).map_err(ort_error)?;
+    let recurrent = state.inputs();
+    let mut outputs = session
+        .run(ort::inputs! {
+            "src" => src,
+            "r1i" => &recurrent[0],
+            "r2i" => &recurrent[1],
+            "r3i" => &recurrent[2],
+            "r4i" => &recurrent[3],
+            "downsample_ratio" => ratio,
+        })
+        .map_err(ort_error)?;
+    let alpha = outputs["pha"]
+        .try_extract_tensor::<T>()
+        .map_err(ort_error)?
+        .1
+        .iter()
+        .copied()
+        .map(to_f32)
+        .collect();
+    let mut take = |name| {
+        outputs
+            .remove(name)
+            .ok_or_else(|| format!("RVM no entregó {name}"))?
+            .downcast::<TensorValueType<T>>()
+            .map_err(ort_error)
+    };
+    let next = [take("r1o")?, take("r2o")?, take("r3o")?, take("r4o")?];
+    // Publica el conjunto sólo si todas las salidas son válidas. remove()
+    // comparte la propiedad de OrtValue; no clona los píxeles. Los inputs
+    // anteriores siguen vivos durante run y se liberan al sustituir current.
+    state.current = Some(next);
+    Ok(alpha)
 }
 
 struct InferencePreprocessor {
@@ -860,21 +862,193 @@ mod tests {
         assert_eq!(background.pixels.as_slice(), again.pixels.as_slice());
     }
 
+    // Oráculo con las copias anteriores, independiente de infer_rvm.
+    fn copied_recurrent_infer<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Copy>(
+        session: &mut Session,
+        recurrent: &mut Vec<(Vec<i64>, Vec<T>)>,
+        source: Vec<T>,
+        to_f32: fn(T) -> f32,
+    ) -> Vec<f32> {
+        let mut inputs = vec![(
+            "src".to_string(),
+            Tensor::from_array(([1, 3, INFERENCE_HEIGHT, INFERENCE_WIDTH], source))
+                .unwrap()
+                .into_dyn(),
+        )];
+        for (index, (shape, data)) in recurrent.iter().enumerate() {
+            inputs.push((
+                format!("r{}i", index + 1),
+                Tensor::from_array((shape.clone(), data.clone()))
+                    .unwrap()
+                    .into_dyn(),
+            ));
+        }
+        inputs.push((
+            "downsample_ratio".into(),
+            Tensor::from_array(([1], vec![1.0_f32])).unwrap().into_dyn(),
+        ));
+        let outputs = session.run(inputs).unwrap();
+        let alpha = outputs["pha"]
+            .try_extract_tensor::<T>()
+            .unwrap()
+            .1
+            .iter()
+            .copied()
+            .map(to_f32)
+            .collect();
+        *recurrent = (1..=4)
+            .map(|index| {
+                let (shape, data) = outputs[format!("r{index}o")]
+                    .try_extract_tensor::<T>()
+                    .unwrap();
+                (shape.to_vec(), data.to_vec())
+            })
+            .collect();
+        alpha
+    }
+
+    fn checks_recurrent_lifecycle<
+        T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy + PartialEq,
+    >(
+        model_id: &str,
+        cuda: bool,
+        from_f32: fn(f32) -> T,
+        to_f32: fn(T) -> f32,
+    ) {
+        let path = models::model_path(model_id).unwrap();
+        let descriptor = models::descriptor(model_id).unwrap();
+        let mut loaded = LoadedModel::load(descriptor.clone(), &path, cuda).unwrap();
+        let mut reference = LoadedModel::load(descriptor, &path, cuda).unwrap();
+        if cuda {
+            assert!(loaded.backend.ends_with("CUDA"));
+            assert!(reference.backend.ends_with("CUDA"));
+        }
+        let mut copied = (0..4)
+            .map(|_| (vec![1, 1, 1, 1], vec![T::default()]))
+            .collect();
+        let first_source: Vec<f32> = (0..INFERENCE_WIDTH * INFERENCE_HEIGHT * 3)
+            .map(|index| (index % 251) as f32 / 250.0)
+            .collect();
+        let mut first_alpha = Vec::new();
+        for frame in 0..3 {
+            let source: Vec<_> = first_source
+                .iter()
+                .map(|value| (value + frame as f32 * 0.07).min(1.0))
+                .collect();
+            let expected = copied_recurrent_infer(
+                &mut reference.segmenter.session,
+                &mut copied,
+                source.iter().copied().map(from_f32).collect(),
+                to_f32,
+            );
+            let alpha = loaded.segmenter.infer(source).unwrap();
+            assert_eq!(alpha.len(), INFERENCE_WIDTH * INFERENCE_HEIGHT);
+            assert!(alpha.iter().all(|value| value.is_finite()));
+            assert!(
+                alpha
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| (a - b).abs() <= 1e-5)
+            );
+            if frame == 0 {
+                first_alpha = alpha;
+            }
+        }
+        // Un error de entrada no avanza ni pierde los estados anteriores.
+        assert!(loaded.segmenter.infer(vec![0.0; 1]).is_err());
+        let expected = copied_recurrent_infer(
+            &mut reference.segmenter.session,
+            &mut copied,
+            first_source.iter().copied().map(from_f32).collect(),
+            to_f32,
+        );
+        let actual = loaded.segmenter.infer(first_source.clone()).unwrap();
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() <= 1e-5)
+        );
+        loaded.segmenter.reset();
+        let reset_alpha = loaded.segmenter.infer(first_source).unwrap();
+        assert!(
+            reset_alpha
+                .iter()
+                .zip(first_alpha)
+                .all(|(a, b)| (a - b).abs() <= 1e-5)
+        );
+
+        // Los outputs propietarios mantienen viva su sesión aun al soltar LoadedModel.
+        let retained: Vec<_> = match &mut loaded.segmenter.recurrent {
+            RecurrentState::F32(state) => state
+                .current
+                .take()
+                .unwrap()
+                .into_iter()
+                .map(Tensor::into_dyn)
+                .collect(),
+            RecurrentState::F16(state) => state
+                .current
+                .take()
+                .unwrap()
+                .into_iter()
+                .map(Tensor::into_dyn)
+                .collect(),
+        };
+        let snapshots: Vec<_> = retained
+            .iter()
+            .map(|tensor| {
+                let (shape, data) = tensor.try_extract_tensor::<T>().unwrap();
+                (shape.to_vec(), data.to_vec(), data.as_ptr())
+            })
+            .collect();
+        drop(loaded);
+        for (tensor, (shape, data, pointer)) in retained.iter().zip(snapshots) {
+            let (actual_shape, actual_data) = tensor.try_extract_tensor::<T>().unwrap();
+            assert_eq!(actual_shape.as_ref(), shape.as_slice());
+            assert_eq!(actual_data, data.as_slice());
+            assert_eq!(actual_data.as_ptr(), pointer);
+        }
+    }
+
     #[test]
     fn loads_available_rvm_and_segments_a_frame() {
-        let model_id = "rvm-mobilenetv3-fp32";
-        let Ok(path) = models::model_path(model_id) else {
+        if models::model_path("rvm-mobilenetv3-fp32").is_err() {
             return;
-        };
-        let descriptor = models::descriptor(model_id).unwrap();
-        let mut loaded = LoadedModel::load(descriptor, &path, false).unwrap();
-        let frame = vec![0_u8; INFERENCE_WIDTH * INFERENCE_HEIGHT * 4];
-        let source = InferencePreprocessor::new()
-            .preprocess(&frame, INFERENCE_WIDTH as u32, INFERENCE_HEIGHT as u32)
-            .unwrap();
-        let alpha = loaded.segmenter.infer(source).unwrap();
-        let mask = process_alpha(alpha, 65, 42);
-        assert_eq!(mask.alpha.len(), INFERENCE_WIDTH * INFERENCE_HEIGHT);
+        }
+        checks_recurrent_lifecycle("rvm-mobilenetv3-fp32", false, |value| value, |value| value);
+    }
+
+    #[test]
+    #[ignore = "requiere los pesos FP16 y CUDA, cuBLAS y cuDNN"]
+    fn fp16_cuda_preserves_recurrent_outputs_and_reset() {
+        checks_recurrent_lifecycle("rvm-mobilenetv3-fp16", true, f16::from_f32, |value| {
+            value.to_f32()
+        });
+    }
+
+    #[test]
+    fn recurrent_zero_tensors_keep_their_storage_when_reset() {
+        fn check<
+            T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy + PartialEq,
+        >() {
+            let mut state = RecurrentTensors::<T>::new().unwrap();
+            let pointers = state
+                .initial
+                .each_ref()
+                .map(|tensor| tensor.try_extract_tensor::<T>().unwrap().1.as_ptr());
+            let make = || Tensor::from_array(([1, 2, 1, 1], vec![T::default(); 2])).unwrap();
+            state.current = Some([make(), make(), make(), make()]);
+            state.reset();
+            for (tensor, pointer) in state.inputs().iter().zip(pointers) {
+                let (shape, data) = tensor.try_extract_tensor::<T>().unwrap();
+                assert_eq!(shape.as_ref(), &[1, 1, 1, 1]);
+                assert_eq!(data, &[T::default()]);
+                assert_eq!(data.as_ptr(), pointer);
+            }
+        }
+        check::<f32>();
+        check::<f16>();
     }
 
     #[test]
@@ -1145,12 +1319,18 @@ mod tests {
             .find(|device| !device.is_virtual)
             .unwrap();
         let virtual_camera = maski_linux::maski_virtual_camera().unwrap();
-        let model_id = "rvm-mobilenetv3-fp32";
-        let path = models::model_path(model_id).unwrap();
-        let descriptor = models::descriptor(model_id).unwrap();
-        let prefer_cuda = maski_linux::cuda_available();
+        // Selectores sólo para comparar el mismo pipeline en CPU y CUDA.
+        let model_id =
+            std::env::var("MASKI_SOAK_MODEL").unwrap_or_else(|_| "rvm-mobilenetv3-fp32".into());
+        let path = models::model_path(&model_id).unwrap();
+        let descriptor = models::descriptor(&model_id).unwrap();
+        let prefer_cuda =
+            std::env::var_os("MASKI_SOAK_CPU").is_none() && maski_linux::cuda_available();
         let loaded = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
-        let swap_loaded = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
+        let swap_id = std::env::var("MASKI_SOAK_SWAP_MODEL").unwrap_or(model_id);
+        let swap_path = models::model_path(&swap_id).unwrap();
+        let swap_descriptor = models::descriptor(&swap_id).unwrap();
+        let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, prefer_cuda).unwrap();
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
             selected_camera: Some(physical.path.clone()),
