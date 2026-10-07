@@ -1,7 +1,10 @@
 //! Captura de la webcam. La ruta normal lee V4L2 por mmap y decodifica MJPG o
 //! YUYV en Rust; FFmpeg queda como respaldo para formatos que no soportamos.
 
-use crate::pipeline::{SharedStageMetrics, Stage, record_stage};
+use crate::{
+    frame_pool::FramePool,
+    pipeline::{SharedStageMetrics, Stage, record_stage},
+};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use std::{
     io::{self, Read},
@@ -28,6 +31,9 @@ use zune_jpeg::{
 };
 
 const V4L_BUFFERS: u32 = 4;
+// Dos en captura, uno en composición y dos en inferencia (cola + trabajo),
+// más el slot que se está decodificando. No se bloquea esperando lectores.
+const CAPTURE_FRAME_SLOTS: usize = 6;
 // Corto para que detener la sesión no espere a la cámara. v4l no permite
 // reintentar `next()` tras un timeout, así que el stream se recrea.
 const V4L_POLL_TIMEOUT: Duration = Duration::from_millis(500);
@@ -474,6 +480,7 @@ fn run_direct_capture(
         stride,
     } = layout;
     let frame_bytes = width as usize * height as usize * 4;
+    let mut frames = FramePool::new(CAPTURE_FRAME_SLOTS, frame_bytes);
     let mut previous_timestamp = None::<Duration>;
     let mut jpeg_scratch = Vec::new();
     // Hasta el primer frame válido, el hilo informa a `spawn` si la captura
@@ -521,15 +528,16 @@ fn run_direct_capture(
 
             let used = (meta.bytesused as usize).min(buffer.len());
             let decode_started = Instant::now();
-            let mut frame = vec![0_u8; frame_bytes];
+            let Some(frame) = frames.acquire() else {
+                continue;
+            };
+            let rgba = Arc::get_mut(frame).expect("slot exclusivo de captura");
             let decoded = match format {
                 DirectFormat::Mjpeg => {
                     let jpeg = with_huffman_tables(&buffer[..used], &mut jpeg_scratch);
-                    decode_mjpeg(jpeg, width, height, &mut frame)
+                    decode_mjpeg(jpeg, width, height, rgba)
                 }
-                DirectFormat::Yuyv => {
-                    decode_yuyv(&buffer[..used], width, height, stride, &mut frame)
-                }
+                DirectFormat::Yuyv => decode_yuyv(&buffer[..used], width, height, stride, rgba),
             };
             // Frames MJPG corruptos aparecen ocasionalmente en USB; se descartan.
             if let Err(error) = decoded {
@@ -546,7 +554,7 @@ fn run_direct_capture(
                 let _ = ready_tx.send(Ok(()));
             }
             record_stage(&metrics, Stage::Decode, decode_started.elapsed());
-            match frame_tx.try_send(Arc::new(frame)) {
+            match frame_tx.try_send(Arc::clone(frame)) {
                 Ok(()) | Err(TrySendError::Full(_)) => {}
                 Err(TrySendError::Disconnected(_)) => break 'session,
             }
@@ -558,11 +566,17 @@ fn run_direct_capture(
 /// (OpenDML) fija las del Anexo K.3. Si el frame no trae DHT, se insertan antes
 /// del SOS, como hace FFmpeg.
 fn with_huffman_tables<'a>(jpeg: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
-    let segments = jpeg_segments(jpeg);
-    if segments.iter().any(|(marker, _)| *marker == 0xC4) {
-        return jpeg;
+    let mut start_of_scan = None;
+    for (marker, position) in jpeg_segments(jpeg) {
+        if marker == 0xC4 {
+            return jpeg;
+        }
+        if marker == 0xDA {
+            start_of_scan = Some(position);
+            break;
+        }
     }
-    let Some(&(_, start_of_scan)) = segments.iter().find(|(marker, _)| *marker == 0xDA) else {
+    let Some(start_of_scan) = start_of_scan else {
         return jpeg;
     };
     scratch.clear();
@@ -573,26 +587,29 @@ fn with_huffman_tables<'a>(jpeg: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8]
 }
 
 /// Marcadores y posiciones de los segmentos de cabecera, hasta el SOS incluido.
-fn jpeg_segments(jpeg: &[u8]) -> Vec<(u8, usize)> {
-    let mut segments = Vec::new();
-    if !jpeg.starts_with(&[0xFF, 0xD8]) {
-        return segments;
-    }
+fn jpeg_segments(jpeg: &[u8]) -> impl Iterator<Item = (u8, usize)> + '_ {
     let mut position = 2;
-    while position + 4 <= jpeg.len() && jpeg[position] == 0xFF {
-        let marker = jpeg[position + 1];
-        if marker == 0xFF {
-            position += 1;
-            continue;
+    let mut finished = !jpeg.starts_with(&[0xFF, 0xD8]);
+    std::iter::from_fn(move || {
+        loop {
+            if finished || position + 4 > jpeg.len() || jpeg[position] != 0xFF {
+                return None;
+            }
+            let marker = jpeg[position + 1];
+            if marker == 0xFF {
+                position += 1;
+                continue;
+            }
+            let start = position;
+            if marker == 0xDA {
+                finished = true;
+            } else {
+                let length = u16::from_be_bytes([jpeg[position + 2], jpeg[position + 3]]) as usize;
+                position += 2 + length;
+            }
+            return Some((marker, start));
         }
-        segments.push((marker, position));
-        if marker == 0xDA {
-            break;
-        }
-        let length = u16::from_be_bytes([jpeg[position + 2], jpeg[position + 3]]) as usize;
-        position += 2 + length;
-    }
-    segments
+    })
 }
 
 /// Segmentos DHT del Anexo K.3, tomados del codificador de `image`, que usa
@@ -602,11 +619,9 @@ fn standard_huffman_tables() -> &'static [u8] {
     TABLES.get_or_init(|| {
         let mut jpeg = Vec::new();
         let _ = JpegEncoder::new(&mut jpeg).encode(&[0; 8 * 8 * 3], 8, 8, ExtendedColorType::Rgb8);
-        let segments = jpeg_segments(&jpeg);
-        segments
-            .iter()
+        jpeg_segments(&jpeg)
             .filter(|(marker, _)| *marker == 0xC4)
-            .flat_map(|&(_, start)| {
+            .flat_map(|(_, start)| {
                 let length = u16::from_be_bytes([jpeg[start + 2], jpeg[start + 3]]) as usize;
                 jpeg[start..start + 2 + length].to_vec()
             })
@@ -669,9 +684,15 @@ fn run_ffmpeg_capture(
 ) {
     let frame_bytes = width as usize * height as usize * 4;
     let mut previous_frame = None::<Instant>;
+    let mut frames = FramePool::new(CAPTURE_FRAME_SLOTS, frame_bytes);
+    let mut discarded = vec![0; frame_bytes];
     while !stop.load(Ordering::Acquire) {
-        let mut frame = vec![0_u8; frame_bytes];
-        if stdout.read_exact(&mut frame).is_err() {
+        let mut frame = frames.acquire();
+        let rgba = match frame.as_mut() {
+            Some(slot) => Arc::get_mut(slot).expect("slot exclusivo de captura"),
+            None => &mut discarded,
+        };
+        if stdout.read_exact(rgba).is_err() {
             break;
         }
         let received = Instant::now();
@@ -679,7 +700,8 @@ fn run_ffmpeg_capture(
             record_stage(&metrics, Stage::Capture, received - previous);
         }
         previous_frame = Some(received);
-        match frame_tx.try_send(Arc::new(frame)) {
+        let Some(frame) = frame else { continue };
+        match frame_tx.try_send(Arc::clone(frame)) {
             Ok(()) | Err(TrySendError::Full(_)) => {}
             Err(TrySendError::Disconnected(_)) => break,
         }
@@ -762,6 +784,23 @@ mod tests {
     use super::*;
     use image::RgbImage;
 
+    #[test]
+    fn fallback_capture_drops_full_queue_frames_without_overwriting_readers() {
+        let input: Vec<u8> = (1..=20).flat_map(|value| [value; 8]).collect();
+        let (tx, rx) = mpsc::sync_channel(2);
+        run_ffmpeg_capture(
+            io::Cursor::new(input),
+            2,
+            1,
+            tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(std::sync::Mutex::new(crate::pipeline::StageMetrics::new())),
+        );
+        assert_eq!(rx.recv().unwrap().as_slice(), [1; 8]);
+        assert_eq!(rx.recv().unwrap().as_slice(), [2; 8]);
+        assert!(rx.recv().is_err());
+    }
+
     fn encode_jpeg(image: &RgbImage) -> Vec<u8> {
         let mut jpeg = Vec::new();
         JpegEncoder::new_with_quality(&mut jpeg, 95)
@@ -772,7 +811,7 @@ mod tests {
 
     /// Simula una webcam que omite las tablas Huffman (LifeCam HD-3000).
     fn strip_huffman_tables(jpeg: &[u8]) -> Vec<u8> {
-        let segments = jpeg_segments(jpeg);
+        let segments: Vec<_> = jpeg_segments(jpeg).collect();
         let mut stripped = jpeg.to_vec();
         for &(_, start) in segments.iter().rev().filter(|(marker, _)| *marker == 0xC4) {
             let length = u16::from_be_bytes([jpeg[start + 2], jpeg[start + 3]]) as usize;
@@ -785,11 +824,7 @@ mod tests {
     fn decodes_mjpeg_frames_without_huffman_tables() {
         let jpeg = encode_jpeg(&RgbImage::from_pixel(16, 8, image::Rgb([30, 160, 220])));
         let stripped = strip_huffman_tables(&jpeg);
-        assert!(
-            !jpeg_segments(&stripped)
-                .iter()
-                .any(|(marker, _)| *marker == 0xC4)
-        );
+        assert!(!jpeg_segments(&stripped).any(|(marker, _)| marker == 0xC4));
 
         let mut scratch = Vec::new();
         let mut rgba = vec![0; 16 * 8 * 4];

@@ -1,5 +1,6 @@
 mod capture;
 mod commands;
+mod frame_pool;
 mod models;
 mod output;
 mod pipeline;

@@ -84,3 +84,23 @@ crear y restauración de foco; error de guardado, conservación del nombre y
 reintento con Enter. `npm run test:ui` pasa las siete pruebas con el Chromium
 local indicado en el plan. Son pruebas de navegador con IPC simulado; no
 acreditan persistencia real ni comportamiento en WebKitGTK o hardware.
+
+## Buffers reutilizables, Fase 1.4 (07-10-2026)
+
+Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` y
+`cargo test --workspace`: 37 pruebas aprobadas y tres de hardware ignoradas.
+Las cuatro pruebas nuevas cubren frames retenidos en cola/trabajo, respaldo
+con cola llena, reutilización del destino al perder máscara y actualización
+del tono y de la caché uniforme por color/tamaño.
+
+Se ejecuta la prueba release de 40 s antes y después con la misma LifeCam,
+CUDA, 1280×720/30 y Fluidez. Ambas pasan y reportan 30/30,0/30 FPS;
+composición 3,7/10,6 → 3,1/6,0 ms p50/p95 y RSS final +16,8 MiB entre
+ejecuciones, estable dentro de cada muestra (+72 KiB). La tabla completa,
+condiciones y límites están en
+[`PLAN_MEJORAS.md`](PLAN_MEJORAS.md#resultados-de-14--buffers-reutilizables-07-10-2026).
+Se comprobó que Maski estaba cerrado y `/dev/video0` y `/dev/video10` libres
+antes de cada ejecución. No se ejecuta una revisión manual nueva ni una
+prueba con vista previa nativa o consumidor real. El criterio de diez minutos
+en CPU permanece pendiente.

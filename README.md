@@ -120,6 +120,11 @@ El backend carga el modelo fuera del bucle de video y puede intercambiarlo en
 vivo sin detener la cámara. La máscara se calcula a resolución reducida,
 reutiliza los estados temporales de RVM y se compone sobre cada frame capturado.
 
+Los buffers RGBA de captura y composición se reutilizan en conjuntos acotados.
+Un frame permanece intacto mientras inferencia o vista previa conserve su `Arc`;
+el tono usa un buffer persistente y los fondos uniformes se cachean por tamaño
+y color. Sin máscara, el compositor publica únicamente el fondo elegido.
+
 ## Comandos útiles
 
 ```bash

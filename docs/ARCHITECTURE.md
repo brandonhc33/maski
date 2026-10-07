@@ -103,6 +103,21 @@ limitado con `yuvutils-rs` y se escribe en `/dev/video10` con `write()`, que en
 v4l2loopback publica cada frame en el acto. Rust mantiene colas acotadas,
 inferencia ONNX y composición paralela.
 
+La captura conserva seis buffers RGBA en `FramePool` para la cola de dos
+frames, el frame del bucle principal y los dos de inferencia (cola y trabajo),
+más el frame en decodificación. Composición conserva tres: dos pueden estar
+en vista previa (cola de capacidad uno y codificación) y uno en escritura.
+`Arc::get_mut` permite reutilizar únicamente slots sin lectores externos; si
+no hay uno libre se descarta el frame, sin bloquear ni hacer crecer el pool.
+La vista previa sigue recibiendo uno de cada dos frames por `try_send`.
+
+El compositor escribe en un destino prestado, conserva un scratch de tono y
+recalcula la LUT sólo al cambiar brillo o contraste. La caché de fondos
+uniformes guarda un único color RGBA al tamaño fijo del compositor, incluido
+el negro del modo transparente. Al perder la máscara, sobrescribe el destino
+completo con el fondo. El decodificador JPEG y el escalado aún usan memoria
+temporal propia.
+
 La salida virtual permanece abierta mientras el servicio está activo. Maski
 inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un
 consumidor, excluyendo el descriptor propio del productor (abierto con

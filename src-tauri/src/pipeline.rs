@@ -1,5 +1,6 @@
 use crate::{
     capture::{CaptureSession, CaptureTarget, ExposureUpdate, FrameRateExposure},
+    frame_pool::FramePool,
     models::ModelDescriptor,
     output::VirtualCameraOutput,
     types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
@@ -107,7 +108,7 @@ pub(crate) struct StageMetrics {
 }
 
 impl StageMetrics {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             windows: std::array::from_fn(|_| LatencyWindow::new(LATENCY_WINDOW_SAMPLES)),
         }
@@ -880,6 +881,63 @@ mod tests {
         assert_eq!(output, vec![30, 60, 90, 255]);
     }
 
+    #[test]
+    fn reused_output_clears_the_person_without_a_mask_and_updates_tone() {
+        let mut compositor = Compositor::new(1, 1);
+        let frame = [64, 100, 200, 255];
+        let mask = Mask::opaque(INFERENCE_WIDTH as u32, INFERENCE_HEIGHT as u32);
+        let mut output = [0; 4];
+        let scratch_pointer = compositor.adjusted_foreground.as_ptr();
+        let mut settings = NativeEffectSettings {
+            background: BackgroundSource::Color([30, 60, 90]),
+            brightness: 150,
+            ..NativeEffectSettings::default()
+        };
+        compositor.compose_into(&frame, Some(&mask), &settings, &mut output);
+        assert_eq!(output, [96, 150, 255, 255]);
+
+        // Un frame previo con persona no puede quedar en el buffer reutilizado
+        // al perder la máscara ni al cambiar el fondo.
+        compositor.compose_into(&frame, None, &settings, &mut output);
+        assert_eq!(output, [30, 60, 90, 255]);
+        settings.background = BackgroundSource::Transparent;
+        compositor.compose_into(&frame, None, &settings, &mut output);
+        assert_eq!(output, [0, 0, 0, 255]);
+
+        settings.brightness = 100;
+        settings.contrast = 150;
+        compositor.compose_into(&frame, Some(&mask), &settings, &mut output);
+        assert_eq!(output, [32, 86, 236, 255]);
+        settings.contrast = 100;
+        compositor.compose_into(&frame, Some(&mask), &settings, &mut output);
+        assert_eq!(output, frame);
+        assert_eq!(compositor.adjusted_foreground.as_ptr(), scratch_pointer);
+    }
+
+    #[test]
+    fn uniform_background_cache_tracks_color_transparency_and_size() {
+        let mut compositor = Compositor::new(2, 1);
+        let color = [30, 60, 90, 255];
+        let first = compositor.flat_background(color);
+        let repeated = compositor.flat_background(color);
+        assert!(Arc::ptr_eq(&first.pixels, &repeated.pixels));
+        assert_eq!(first.pixels.as_slice(), color.repeat(2));
+
+        let transparent = compositor.flat_background([0; 4]);
+        assert_eq!(transparent.pixels.as_slice(), [0; 8]);
+        assert!(Arc::ptr_eq(
+            &transparent.pixels,
+            &compositor.flat_background([0; 4]).pixels
+        ));
+        let changed = compositor.flat_background([1, 2, 3, 255]);
+        assert_eq!(changed.pixels.as_slice(), [1, 2, 3, 255].repeat(2));
+        assert_eq!(first.pixels.as_slice(), color.repeat(2));
+
+        let resized = Compositor::new(1, 3).flat_background(color);
+        assert_eq!((resized.width, resized.height), (1, 3));
+        assert_eq!(resized.pixels.as_slice(), color.repeat(3));
+    }
+
     fn current_rss_kib() -> Option<u64> {
         std::fs::read_to_string("/proc/self/status")
             .ok()?
@@ -1177,6 +1235,9 @@ fn run_pipeline(
     // esa ventana y no encontrarla.
     let mut startup_reported = false;
     let mut compositor = Compositor::new(config.width, config.height);
+    // Vista previa puede conservar dos frames (cola + codificación). El tercero
+    // queda para composición; ningún slot se sobrescribe mientras tenga lectores.
+    let mut composed_frames = FramePool::new(3, width * height * 4);
     let mut frames = 0_u32;
     let mut fps_started = Instant::now();
     let mut camera_connected = false;
@@ -1283,9 +1344,17 @@ fn run_pipeline(
             }
         }
         let compose_started = Instant::now();
-        let composed = compositor.compose(&frame, mask.as_ref(), &settings);
+        let Some(composed) = composed_frames.acquire() else {
+            continue;
+        };
+        compositor.compose_into(
+            &frame,
+            mask.as_ref(),
+            &settings,
+            Arc::get_mut(composed).expect("slot exclusivo de composición"),
+        );
         let convert_started = Instant::now();
-        let published = output.convert(&composed).and_then(|()| {
+        let published = output.convert(composed).and_then(|()| {
             let write_started = Instant::now();
             output.write()?;
             Ok(write_started)
@@ -1307,7 +1376,7 @@ fn run_pipeline(
             startup_reported = true;
         }
         if config.preview_enabled.load(Ordering::Acquire) && frames.is_multiple_of(2) {
-            let _ = preview_tx.try_send(Arc::new(composed));
+            let _ = preview_tx.try_send(Arc::clone(composed));
         }
         frames += 1;
         if fps_started.elapsed() >= Duration::from_secs(1) {
@@ -1547,6 +1616,10 @@ struct Compositor {
     cached_image_key: usize,
     cached_image: Option<Arc<Vec<u8>>>,
     cached_blur: Option<BackgroundFrame>,
+    cached_flat: Option<([u8; 4], BackgroundFrame)>,
+    adjusted_foreground: Vec<u8>,
+    tone_key: (u8, u8),
+    tone: [u8; 256],
     cached_blur_strength: u8,
     blur_frame: u8,
     mask_x: Vec<(usize, usize, u32)>,
@@ -1571,6 +1644,10 @@ impl Compositor {
             cached_image_key: 0,
             cached_image: None,
             cached_blur: None,
+            cached_flat: None,
+            adjusted_foreground: vec![0; width as usize * height as usize * 4],
+            tone_key: (100, 100),
+            tone: tone_lut(100, 100),
             cached_blur_strength: 0,
             blur_frame: 0,
             mask_x: interpolation_map(width as usize, INFERENCE_WIDTH),
@@ -1585,26 +1662,34 @@ impl Compositor {
         }
     }
 
-    fn compose(
+    fn compose_into(
         &mut self,
         foreground: &[u8],
         mask: Option<&Mask>,
         settings: &NativeEffectSettings,
-    ) -> Vec<u8> {
-        let tone = tone_lut(settings.brightness, settings.contrast);
-        let adjusted_foreground = if settings.brightness != 100 || settings.contrast != 100 {
-            let mut adjusted = foreground.to_vec();
-            apply_tone(&mut adjusted, &tone);
-            Some(adjusted)
+        output: &mut [u8],
+    ) {
+        assert_eq!(output.len(), self.width as usize * self.height as usize * 4);
+        assert_eq!(foreground.len(), output.len());
+        let tone_key = (settings.brightness, settings.contrast);
+        if self.tone_key != tone_key {
+            self.tone = tone_lut(tone_key.0, tone_key.1);
+            self.tone_key = tone_key;
+        }
+        // Se aparta el scratch para poder consultar la caché de fondos mientras
+        // se usa como fuente. take() no asigna; al terminar vuelve al compositor.
+        let mut adjusted = std::mem::take(&mut self.adjusted_foreground);
+        let foreground = if tone_key != (100, 100) {
+            adjusted.copy_from_slice(foreground);
+            apply_tone(&mut adjusted, &self.tone);
+            &adjusted
         } else {
-            None
+            foreground
         };
-        let foreground = adjusted_foreground.as_deref().unwrap_or(foreground);
         let background = self.background(foreground, settings);
         // Sin máscara (al iniciar o tras reconectar la webcam) se publica sólo
         // el fondo elegido: nunca la habitación real sin efecto.
         let mask = mask.unwrap_or(&self.hidden_mask);
-        let mut output = vec![0_u8; foreground.len()];
         let width = self.width as usize;
         output
             .par_chunks_mut(width * 4)
@@ -1669,29 +1754,25 @@ impl Compositor {
                     row[index + 3] = 255;
                 }
             });
+        self.adjusted_foreground = adjusted;
+    }
+
+    #[cfg(test)]
+    fn compose(
+        &mut self,
+        foreground: &[u8],
+        mask: Option<&Mask>,
+        settings: &NativeEffectSettings,
+    ) -> Vec<u8> {
+        let mut output = vec![0; foreground.len()];
+        self.compose_into(foreground, mask, settings, &mut output);
         output
     }
 
     fn background(&mut self, frame: &[u8], settings: &NativeEffectSettings) -> BackgroundFrame {
         match &settings.background {
-            BackgroundSource::Transparent => BackgroundFrame {
-                pixels: Arc::new(vec![0; frame.len()]),
-                width: self.width as usize,
-                height: self.height as usize,
-            },
-            BackgroundSource::Color(color) => BackgroundFrame {
-                pixels: Arc::new(
-                    color
-                        .iter()
-                        .copied()
-                        .chain([255])
-                        .cycle()
-                        .take(frame.len())
-                        .collect(),
-                ),
-                width: self.width as usize,
-                height: self.height as usize,
-            },
+            BackgroundSource::Transparent => self.flat_background([0; 4]),
+            BackgroundSource::Color([r, g, b]) => self.flat_background([*r, *g, *b, 255]),
             BackgroundSource::Blur => {
                 if settings.blur_strength == 0 {
                     return BackgroundFrame {
@@ -1754,6 +1835,27 @@ impl Compositor {
                 }
             }
         }
+    }
+
+    fn flat_background(&mut self, color: [u8; 4]) -> BackgroundFrame {
+        if let Some((cached_color, background)) = &self.cached_flat
+            && *cached_color == color
+        {
+            return background.clone();
+        }
+        // El tamaño forma parte de la instancia del compositor y no cambia.
+        // Sólo se conserva un color para que los ajustes no hagan crecer la caché.
+        let mut pixels = vec![0; self.width as usize * self.height as usize * 4];
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&color);
+        }
+        let background = BackgroundFrame {
+            pixels: Arc::new(pixels),
+            width: self.width as usize,
+            height: self.height as usize,
+        };
+        self.cached_flat = Some((color, background.clone()));
+        background
     }
 }
 

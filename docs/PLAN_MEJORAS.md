@@ -114,9 +114,13 @@ captura, así que se empieza por ahí.
    1,8 MB (0,2 ms). La detección de consumidores ignora el descriptor propio
    (`O_RDWR`), no todo el proceso. Elimina el FFmpeg de salida, su stderr sin
    leer y el zombie de `output.kill()` sin `wait()`.
-4. [ ] **Buffers reutilizables:** sin asignaciones por frame en captura
-   (`1366`), tono (`1660`), salida (`1671`) ni fondos de color/transparente
-   (`1741-1758`); estos últimos se cachean por tamaño y color.
+4. [x] **Buffers reutilizables:** buffers RGBA de captura directa y respaldo
+   FFmpeg en un pool de seis slots; composición en tres slots para salida y
+   vista previa. Sólo se escribe en un `Arc` exclusivo, sin copias al retenerlo
+   otro hilo. Tono en scratch persistente y LUT cacheada por brillo/contraste;
+   fondos de color/transparente cacheados por tamaño y color. La salida ya
+   reutilizaba sus buffers. No elimina las asignaciones internas de zune-jpeg,
+   ni las de escalado/desenfoque (1.5) o inferencia (1.6–1.7).
 5. [ ] **`fast_image_resize`:** desenfoque, fondos, vista previa JPEG y
    preproceso de inferencia (hoy vecino más cercano, con aliasing).
 6. [ ] **ONNX Runtime:** fijar `intra_threads` (hoy compite con rayon por todos
@@ -129,6 +133,74 @@ captura, así que se empieza por ahí.
 
 Criterio: 1280×720/30 sostenido 10 min en CPU (`sustains_processed_frames_for_ten_minutes`)
 y sin procesos FFmpeg en el camino normal.
+
+### Resultados de 1.4 — Buffers reutilizables (07-10-2026)
+
+`FramePool` reserva seis slots RGBA para captura y tres para composición.
+El pool mantiene cada `Arc<Vec<u8>>`; `Arc::get_mut` comprueba la exclusividad
+antes de decodificar o componer. No usa `Arc::make_mut`, no crece ni bloquea
+esperando un lector. La vista previa conserva el canal de capacidad uno y un
+envío cada dos frames. El respaldo FFmpeg reutiliza los mismos buffers y un
+scratch para drenar frames descartados. El análisis de cabeceras Huffman usa
+un iterador sin el `Vec` anterior y conserva la inserción para la LifeCam.
+
+`compose_into` escribe todo el destino prestado. El tono reutiliza su scratch
+y cachea la LUT por brillo/contraste; la caché uniforme guarda sólo el último
+color RGBA al tamaño fijo del compositor, incluido transparente. La salida
+V4L2 conserva `write()`, buffers reutilizados y BT.601 de rango limitado.
+Las pruebas verifican lectores retenidos, reutilización de la misma memoria,
+cola llena en el respaldo, actualización del tono/caché y que al perder la
+máscara no quede la persona del frame anterior en el destino.
+
+Comparación release antes (`8badc25`, código de pipeline idéntico a `4af65ac`)
+y después de 1.4 en esta continuación. Misma LifeCam `/dev/video0`, salida
+`/dev/video10`, RVM MobileNetV3 FP32/CUDA, MJPG 1280×720/30, Fluidez,
+desenfoque 48, brillo/contraste 100, sensibilidad 65, bordes 42, temporal 65,
+sin espejos, sin vista previa ni consumidor. Ambas ejecuciones duran 40 s y
+cambian el modelo a los 2 s como hace la prueba existente. Antes de cada una
+se comprobó que Maski estaba cerrado y ambos nodos libres. Comando idéntico:
+
+```bash
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+```
+
+Las latencias son el resumen final de las ventanas móviles de 300 muestras
+por etapa; no percentiles calculados sobre todos los frames de los 40 s.
+
+| Etapa | Antes p50/p95 ms | Después p50/p95 ms |
+| --- | --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 | 32,0 / 36,0 |
+| Decodificación | 2,8 / 4,9 | 2,8 / 3,0 |
+| Preproceso | 0,1 / 0,4 | 0,1 / 0,2 |
+| Inferencia | 10,0 / 16,6 | 7,9 / 12,5 |
+| Posproceso | 0,4 / 0,8 | 0,4 / 0,7 |
+| Composición | 3,7 / 10,6 | 3,1 / 6,0 |
+| Conversión | 0,3 / 0,8 | 0,4 / 0,6 |
+| Escritura | 0,2 / 0,3 | 0,2 / 0,3 |
+
+| Resultado | Antes | Después |
+| --- | --- | --- |
+| FPS min/prom/max (muestras a 32 y 40 s) | 30 / 30,0 / 30 | 30 / 30,0 / 30 |
+| RSS a 32 / 40 s | 1 165 072 / 1 165 080 KiB | 1 182 296 / 1 182 304 KiB |
+| Variación RSS entre esas muestras | +72 KiB | +72 KiB |
+
+La reserva de memoria aumenta el RSS final observado en 17 224 KiB
+(≈16,8 MiB) a cambio de evitar asignar los buffers RGBA por frame. Estas dos
+muestras cortas mantienen la cadencia y muestran menor tiempo de composición;
+no establecen una ganancia estadística ni atribuyen a buffers la variación de
+inferencia. No ejercitan la vista previa real ni los ajustes de tono/color en
+hardware: esas rutas se verifican por pruebas de memoria y compositor. No se
+afirma cero asignaciones en todo el pipeline: zune-jpeg tiene scratch interno
+y el escalado/desenfoque e inferencia siguen pendientes de sus puntos.
+
+Validación: `cargo fmt --all --check`, clippy estricto y `cargo test --workspace`
+pasan (**37 pruebas aprobadas**, tres de hardware ignoradas en la suite normal).
+La prueba de hardware de 40 s pasa antes y después con CUDA. TypeScript,
+ESLint, build y las siete pruebas Chromium con IPC simulado se completaron
+para el diálogo pendiente, sin repetirlas después de los cambios sólo Rust.
+El criterio de diez minutos en CPU continúa pendiente. FFmpeg sigue siendo
+obligatorio al iniciar, sin cambiar la decisión pendiente del usuario.
+El siguiente punto es **1.5, escalado SIMD**.
 
 ## Fase 2 — Interfaz compacta sin scroll
 
