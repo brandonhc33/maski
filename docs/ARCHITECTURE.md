@@ -267,3 +267,13 @@ Las descargas usan `ureq` en `spawn_blocking`, HTTPS, timeouts y buffers de
 `model-download-progress` y serializan las descargas por separado del ciclo
 de vida. inotify emite `video-devices-changed` tras agrupar eventos de videoN;
 la ventana escucha el catálogo y conserva la consulta manual asíncrona.
+
+## Fondos de imagen
+
+La caché LRU en AppState conserva 16 fuentes decodificadas / 128 MiB por id y
+presta el mismo Arc para ajustes sucesivos. La eliminación invalida la entrada
+sin modificar lectores activos. La preparación de efectos se ejecuta en un
+worker; una revisión impide que una carga antigua sobrescriba ajustes nuevos.
+El compositor prepara una vez por fuente un recorte centrado cover con
+Lanczos3 F32; el scratch se libera después. Su coste inicial sigue en el hilo
+de composición. La memoria de lectores/scratch no pertenece al límite LRU.

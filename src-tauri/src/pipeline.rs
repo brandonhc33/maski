@@ -1274,24 +1274,17 @@ mod tests {
     }
 
     #[test]
-    fn background_image_cache_tracks_source_and_keeps_stretched_geometry() {
+    fn background_image_cache_tracks_source_and_crops_proportionally() {
         let mut compositor = Compositor::new(4, 2);
-        let first = Arc::new(RgbaImage::from_fn(1, 2, |_, y| {
-            image::Rgba([0, (y * 200) as u8, 0, 0])
+        let first = Arc::new(RgbaImage::from_fn(4, 4, |_, y| {
+            image::Rgba([0, if y == 1 || y == 2 { 200 } else { 0 }, 0, 0])
         }));
         let mut settings = NativeEffectSettings {
             background: BackgroundSource::Image(Arc::clone(&first)),
             ..NativeEffectSettings::default()
         };
         let background = compositor.background(&[0; 32], &settings);
-        assert_eq!(
-            background.pixels.as_slice(),
-            [0, 0, 0, 0]
-                .repeat(4)
-                .into_iter()
-                .chain([0, 200, 0, 0].repeat(4))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(background.pixels.as_slice(), [0, 200, 0, 0].repeat(8));
         let again = compositor.background(&[0; 32], &settings);
         assert!(Arc::ptr_eq(&background.pixels, &again.pixels));
         settings.background = BackgroundSource::Image(Arc::new(RgbaImage::from_pixel(
@@ -3471,12 +3464,11 @@ impl Compositor {
                     // El scratch F32 sólo se necesita al cambiar de imagen;
                     // liberarlo evita retener una copia flotante de un fondo grande.
                     RgbaResizer::default()
-                        .resize_into(
+                        .cover_into(
                             image.as_raw(),
                             (image.width(), image.height()),
                             &mut pixels,
                             (self.width, self.height),
-                            FilterType::Lanczos3,
                         )
                         .expect("el fondo importado y el compositor tienen dimensiones válidas");
                     self.cached_image = Some(Arc::new(pixels));

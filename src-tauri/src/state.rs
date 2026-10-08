@@ -2,7 +2,10 @@ use crate::{
     pipeline::{NativeEffectSettings, PipelineHandle},
     types::EngineStatus,
 };
-use std::sync::{Arc, Mutex, RwLock, atomic::AtomicBool};
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, AtomicU64},
+};
 use tauri::menu::MenuItem;
 
 pub struct TrayUi {
@@ -16,6 +19,8 @@ pub struct AppState {
     /// Nunca lo necesitan las consultas ni los hilos del pipeline.
     pub engine_operation: Mutex<()>,
     pub model_download: Mutex<()>,
+    pub backgrounds: Mutex<crate::background_cache::BackgroundCache>,
+    pub options_revision: AtomicU64,
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub pipeline: Mutex<Option<PipelineHandle>>,
@@ -29,6 +34,8 @@ impl Default for AppState {
         Self {
             engine_operation: Mutex::new(()),
             model_download: Mutex::new(()),
+            backgrounds: Mutex::new(crate::background_cache::BackgroundCache::default()),
+            options_revision: AtomicU64::new(0),
             device_monitor: Mutex::new(None),
             engine: Arc::new(Mutex::new(EngineStatus::default())),
             pipeline: Mutex::new(None),

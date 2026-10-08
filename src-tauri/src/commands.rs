@@ -15,7 +15,7 @@ use serde::Deserialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -168,17 +168,36 @@ pub fn save_background_image(
 }
 
 #[tauri::command]
-pub fn delete_background_image(background_id: String, app: AppHandle) -> Result<(), String> {
-    let file_name = Path::new(&background_id)
+pub async fn delete_background_image(background_id: String, app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        delete_background_image_impl(&background_id, &app, &state)
+    })
+    .await
+    .map_err(|error| format!("La eliminación se interrumpió: {error}"))?
+}
+
+fn delete_background_image_impl(
+    background_id: &str,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<(), String> {
+    let file_name = Path::new(background_id)
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| *value == background_id)
         .ok_or("El identificador del fondo no es válido")?;
-    let path = background_directory(&app)?.join(file_name);
+    let path = background_directory(app)?.join(file_name);
     if !path.is_file() {
         return Err("La imagen ya no existe en la biblioteca".into());
     }
-    fs::remove_file(path).map_err(|error| format!("No se pudo eliminar la imagen: {error}"))
+    let mut cache = state
+        .backgrounds
+        .lock()
+        .map_err(|_| "No se pudo acceder a la caché de fondos")?;
+    fs::remove_file(path).map_err(|error| format!("No se pudo eliminar la imagen: {error}"))?;
+    cache.invalidate(background_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -643,19 +662,55 @@ fn parse_color(value: &str) -> Result<[u8; 3], String> {
 }
 
 #[tauri::command]
-pub fn set_processing_options(
+pub async fn set_processing_options(
     options: ProcessingOptionsRequest,
     app: AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<(), String> {
-    apply_processing_options(options, &app, &state)
+    let revision = app
+        .state::<AppState>()
+        .options_revision
+        .fetch_add(1, Ordering::AcqRel)
+        + 1;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        apply_processing_options(options, &app, &state, revision)
+    })
+    .await
+    .map_err(|error| format!("La actualización de efectos se interrumpió: {error}"))?
 }
 
 fn apply_processing_options(
     options: ProcessingOptionsRequest,
     app: &AppHandle,
     state: &AppState,
+    revision: u64,
 ) -> Result<(), String> {
+    let prepared = prepare_processing_options(options, app, state);
+    commit_processing_options(state, revision, prepared)
+}
+
+fn commit_processing_options(
+    state: &AppState,
+    revision: u64,
+    prepared: Result<NativeEffectSettings, String>,
+) -> Result<(), String> {
+    let mut settings = state
+        .settings
+        .write()
+        .map_err(|_| "No se pudieron actualizar los efectos")?;
+    // Una decodificación lenta no debe sobrescribir un ajuste posterior.
+    if revision != state.options_revision.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    *settings = prepared?;
+    Ok(())
+}
+
+fn prepare_processing_options(
+    options: ProcessingOptionsRequest,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<NativeEffectSettings, String> {
     let background = match options.mode.as_str() {
         "transparent" => BackgroundSource::Transparent,
         "blur" => BackgroundSource::Blur,
@@ -664,26 +719,17 @@ fn apply_processing_options(
             let id = options
                 .background_id
                 .ok_or("Selecciona una imagen de fondo")?;
-            let file_name = Path::new(&id)
-                .file_name()
-                .and_then(|value| value.to_str())
-                .ok_or("Fondo inválido")?;
-            if file_name != id {
-                return Err("Fondo inválido".into());
-            }
-            let path = background_directory(app)?.join(file_name);
-            let image = image::open(&path)
-                .map_err(|error| format!("No se pudo abrir el fondo: {error}"))?
-                .to_rgba8();
-            BackgroundSource::Image(Arc::new(image))
+            let directory = background_directory(app)?;
+            let image = state
+                .backgrounds
+                .lock()
+                .map_err(|_| "No se pudo acceder a la caché de fondos")?
+                .load(&directory, &id)?;
+            BackgroundSource::Image(image)
         }
         _ => return Err(format!("Modo de fondo desconocido: {}", options.mode)),
     };
-    let mut settings = state
-        .settings
-        .write()
-        .map_err(|_| "No se pudieron actualizar los efectos")?;
-    *settings = NativeEffectSettings {
+    Ok(NativeEffectSettings {
         background,
         blur_strength: options.blur_strength.min(100),
         detection_sensitivity: options.detection_sensitivity.min(100),
@@ -699,8 +745,7 @@ fn apply_processing_options(
             options.camera_brightness_mode,
             options.camera_brightness,
         ),
-    };
-    Ok(())
+    })
 }
 
 #[tauri::command]
@@ -756,7 +801,13 @@ pub(crate) fn toggle_engine_impl(
 
 fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
     let profile = preferences::last_active(app)?;
-    apply_processing_options(ProcessingOptionsRequest::from(&profile), app, state)?;
+    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+    apply_processing_options(
+        ProcessingOptionsRequest::from(&profile),
+        app,
+        state,
+        revision,
+    )?;
     start_engine_locked(
         app,
         state,
@@ -784,6 +835,25 @@ pub fn get_virtual_camera_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_old_background_cannot_replace_newer_effects_or_errors() {
+        let state = AppState::default();
+        let old = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let latest = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let settings = NativeEffectSettings {
+            brightness: 120,
+            ..NativeEffectSettings::default()
+        };
+        commit_processing_options(&state, latest, Ok(settings)).unwrap();
+        commit_processing_options(&state, old, Ok(NativeEffectSettings::default())).unwrap();
+        commit_processing_options(&state, old, Err("fondo antiguo inválido".into())).unwrap();
+        assert_eq!(state.settings.read().unwrap().brightness, 120);
+        assert!(
+            commit_processing_options(&state, latest, Err("fondo actual inválido".into())).is_err()
+        );
+        assert_eq!(state.settings.read().unwrap().brightness, 120);
+    }
 
     #[test]
     fn writes_exported_diagnostics_without_overwriting_other_files() {

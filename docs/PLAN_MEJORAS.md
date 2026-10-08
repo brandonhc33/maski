@@ -1468,16 +1468,49 @@ pero **no se declara Fase 3 completa** sin esas comprobaciones manuales.
 
 ## Fase 4 — Biblioteca de fondos
 
-- [ ] Cachear la imagen decodificada por `background_id` en `AppState`. Hoy cada
-  ajuste de slider la relee del disco (`set_processing_options`) y fuerza un
-  Lanczos3 SIMD a resolución completa en el hilo de tiempo real (`Compositor::background`).
-- [ ] Recorte proporcional tipo *cover*: hoy las imágenes se estiran al tamaño
-  de salida (`Compositor::background`).
+- [x] Cachear la imagen decodificada por `background_id` en `AppState`. Caché LRU
+  acotada que conserva el mismo `Arc` durante los ajustes; el compositor
+  reutiliza su imagen escalada.
+- [x] Recorte proporcional tipo *cover*: recorte centrado sin deformar, con
+  Lanczos3 SIMD F32 (`Compositor::background`).
 - [ ] Miniaturas generadas al importar y servidas por protocolo de assets; hoy
   cada imagen completa (hasta 12 MB) viaja en base64.
 - [ ] Importación binaria por IPC (`tauri::ipc::Request`); hoy se envía como
   `Array.from(bytes)` en JSON.
 - [ ] Definir una CSP mínima (`csp: null` actualmente).
+
+### Caché decodificada y cover (07-10-2026)
+
+`AppState::backgrounds` conserva hasta **16 imágenes / 128 MiB** en una LRU
+por identificador. Los archivos importados se tratan como inmutables; eliminar
+un id invalida su entrada. Los lectores activos conservan su `Arc`. Una
+petición repetida presta el mismo objeto, por lo que el compositor reconoce
+la fuente y evita repetir el escalado al mover sliders. El límite mide la
+caché, no todo el RSS: lectores retenidos y scratch del escalador pueden
+ocupar memoria adicional. Antes de decodificar se comprueban dimensiones
+(máximo 8192 por eje y 128 MiB de RGBA) y se fijan límites del decoder.
+
+Los efectos y la eliminación son ahora asíncronos con worker. La preparación
+no retiene el RwLock de efectos; una revisión monotónica descarta resultados
+y errores antiguos si terminó antes un ajuste posterior. La bandeja registra
+su revisión por la misma ruta. La invalidación/eliminación se serializa con
+la carga en el mutex de caché, fuera de la WebView.
+
+El compositor usa `fit_into_destination` centrado, conservando Lanczos3 F32
+y el filtrado de canales sin premultiplicar alfa. Se recorta el eje sobrante
+antes de escalar; no se estira ni se añaden bandas. El primer uso de una imagen
+nueva todavía prepara el fondo escalado en el compositor; no se afirma haber
+eliminado ese coste ni todas las asignaciones.
+
+Pasan formato, clippy estricto, compilación del workspace y **72 pruebas Rust**
+(siete ignoradas). Las nuevas verifican caché sin tocar disco en ajustes
+repetidos, invalidación con lectores activos, LRU, identificadores inválidos,
+archivos corruptos/dimensiones excesivas, resultados tardíos y recorte de
+ambos ejes. Se adapta la prueba del compositor de estiramiento a cover;
+espejos y privacidad siguen pasando. No cambia el frontend ni se repite
+Chromium. No se mide rendimiento con una biblioteca grande ni se acredita
+una revisión nativa del encuadre. Miniaturas, IPC binario y CSP son el bloque
+siguiente; **Fase 4 continúa abierta**.
 
 ## Fase 5 — Cámara virtual
 
