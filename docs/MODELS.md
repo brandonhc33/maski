@@ -29,10 +29,24 @@ Desventajas:
 Buena calidad de matting en imágenes, arquitectura relativamente sencilla. Hay
 que revisar cuidadosamente la procedencia y licencia de cada conversión ONNX.
 
-### MediaPipe Selfie Segmentation
+### MediaPipe Selfie Segmentation (integrado)
 
-Ligero y fácil de ejecutar, pero el detalle de cabello y bordes suele ser menor.
-Puede servir como modo de bajo consumo.
+Maski ofrece `mediapipe-selfie-fp32` como modo de bajo consumo y opción sin
+GPL. Es el modelo cuadrado de Google MediaPipe (Apache-2.0) exportado a ONNX
+por Qualcomm AI Hub Models v0.64.0, cuya tarjeta y `LICENSE` declaran
+Apache-2.0 y remiten a la licencia de MediaPipe. Se descarga del ZIP fijo de
+esa versión (`mediapipe_selfie-onnx-float.zip`, SHA-256 `11a27ef3…`) y se
+instalan sólo `mediapipe_selfie.onnx` y sus pesos externos
+`mediapipe_selfie.data`, cada uno con su SHA-256 del registro.
+
+- Entrada `image` RGB NCHW 0..1 de 256×256 y salida `mask` sigmoide; el frame
+  se escala sin conservar la proporción, como hace el grafo de MediaPipe.
+- Sin memoria temporal: el suavizado temporal de Maski es el único filtro
+  entre frames. La calidad del perfil no cambia su entrada.
+- Corre siempre en CPU (pocos milisegundos) y no carga CUDA, aunque esté
+  disponible.
+- El detalle de cabello y bordes suele ser menor que con RVM; conviene
+  compararlo en la cámara y escena reales.
 
 ### Modelo propio
 

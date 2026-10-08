@@ -2,7 +2,8 @@
 // Validación nativa de Maski en Tauri/WebKitGTK mediante WebKitWebDriver.
 //
 // Uso: node scripts/native-validation/run.mjs <escenario...>
-// Escenarios: engine, cycles, errors, diagnostics, download, library, csp, hmr, browsers.
+// Escenarios: engine, cycles, errors, diagnostics, download, library, csp, hmr,
+// browsers, mediapipe.
 // `hmr` usa el binario de depuración (MASKI_BINARY=target/debug/maski-app) y Vite.
 // Requisitos: `npx tauri build --no-bundle` (o `cargo build -p maski-app` para
 // `hmr`), WebKitWebDriver, v4l2-ctl, ffmpeg, gdbus, python3 con Pillow/numpy y,
@@ -950,6 +951,79 @@ async function cspScenario() {
   } finally { await app.close(); }
 }
 
+// MediaPipe Selfie: descarga al elegirlo en Recorte (ZIP oficial verificado),
+// calidad fija y cambio en vivo frente a RVM con la misma captura.
+async function mediapipeScenario() {
+  requireIdleHardware();
+  const before = cameraControls();
+  const registry = JSON.parse(fs.readFileSync(path.join(root, "models/registry.json"), "utf8")).models;
+  const selfie = registry.find((model) => model.id === "mediapipe-selfie-fp32");
+  const blocked = [];
+  const app = await launch({
+    prepare: (dirs) => {
+      // Impide copiar los archivos del repositorio para descargarlo desde la UI.
+      const models = path.join(dirs.data, "cl.brandonhc.maski/models");
+      fs.mkdirSync(models, { recursive: true });
+      for (const { file } of selfie.archive.files) {
+        fs.rmSync(path.join(models, file), { recursive: true, force: true });
+        fs.mkdirSync(path.join(models, file));
+        blocked.push(path.join(models, file));
+      }
+    },
+  });
+  try {
+    await waitReady(app);
+    for (const directory of blocked) fs.rmdirSync(directory);
+    const models = path.join(app.dirs.data, "cl.brandonhc.maski/models");
+    await app.run("await __mv.selectTab('Recorte'); return true;");
+    const option = await app.exec(`return document.querySelector('select[aria-label="Modelo de segmentación"] option[value="${selfie.id}"]')?.textContent ?? null;`);
+    check("Recorte ofrece descargar MediaPipe Selfie", /descargar 0\.3 MB/.test(option ?? ""), option ?? "");
+    await app.exec(`setTimeout(() => __mv.setSelect(document.querySelector('select[aria-label="Modelo de segmentación"]'), ${JSON.stringify(selfie.id)}), 0); return true;`);
+    const license = await app.alert(true);
+    const downloaded = await app.run(`
+      const select = document.querySelector('select[aria-label="Modelo de segmentación"]');
+      const started = performance.now();
+      await __mv.until(() => select.value === ${JSON.stringify(selfie.id)} && !select.disabled, 60000);
+      const quality = document.getElementById("segmentation-quality");
+      return { seconds: (performance.now() - started) / 1000, value: select.value, qualityDisabled: quality.disabled,
+        help: document.getElementById("segmentation-quality-help").textContent,
+        error: document.querySelector('.model-selector [role=alert]')?.textContent ?? "" };`);
+    const files = selfie.archive.files.map(({ file, sha256: expected }) => fs.existsSync(path.join(models, file)) && expected === sha256(path.join(models, file)));
+    check("Descarga, extracción y verificación del ZIP desde la UI", files.every(Boolean) && !downloaded.error && downloaded.value === selfie.id
+      && !fs.readdirSync(models).some((name) => name.endsWith(".part")),
+      `${downloaded.seconds.toFixed(1)} s · licencia «${license.split("\n")[0]}» · ${fs.readdirSync(models).filter((name) => name.startsWith("mediapipe")).join(", ")}`);
+    check("La calidad queda fija en 256×256", downloaded.qualityDisabled && /256×256/.test(downloaded.help), downloaded.help);
+
+    const sample = async (label) => {
+      const rss = [];
+      for (let index = 0; index < 8; index++) { rss.push(rssKiB(app.pid)); await sleep(500); }
+      const engine = await app.run("return await __mv.invoke('get_engine_status');");
+      log(`${label}: ${engine.backend} · ${engine.fps} FPS · inferencia p50/p95 ${engine.latency.inference?.p50Ms?.toFixed(1)}/${engine.latency.inference?.p95Ms?.toFixed(1)} ms · preproceso p50 ${engine.latency.preprocess?.p50Ms?.toFixed(1)} · posproceso p50 ${engine.latency.postprocess?.p50Ms?.toFixed(1)} · RSS ${Math.round(Math.max(...rss) / 1024)} MiB`);
+      return engine;
+    };
+    await app.run(`__mv.button("Iniciar cámara").click(); return await __mv.until(async () => (await __mv.state()) === "running");`);
+    await sleep(6000);
+    const first = await sample("MediaPipe");
+    check("El motor publica con MediaPipe en CPU", first.state === "running" && /MediaPipe Selfie.*CPU/.test(first.backend) && first.fps > 0);
+    const swap = async (id) => app.run(`
+      const select = document.querySelector('select[aria-label="Modelo de segmentación"]');
+      __mv.setSelect(select, ${JSON.stringify(id)});
+      return await __mv.until(() => !select.disabled && select.value === ${JSON.stringify(id)}, 60000);`);
+    await swap("rvm-mobilenetv3-fp32");
+    await sleep(6000);
+    const rvm = await sample("RVM FP32 (cambio en vivo)");
+    await swap(selfie.id);
+    await sleep(6000);
+    const back = await sample("MediaPipe (de vuelta)");
+    check("Cambio en vivo RVM ↔ MediaPipe sin detener", rvm.state === "running" && back.state === "running" && /MediaPipe/.test(back.backend));
+    await app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+  } finally { await app.close(); }
+  await sleep(500);
+  check("Nodos libres tras MediaPipe", nodesFree());
+  const after = cameraControls();
+  check("Controles restaurados tras MediaPipe", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
+}
+
 // Matriz de compatibilidad: Google Chrome del sistema, con un perfil temporal,
 // abre la salida por WebRTC mientras Maski publica
 // un color conocido. Mide la detección del consumidor al abrir y al cerrar.
@@ -1125,7 +1199,7 @@ async function hmrScenario() {
   check("src/styles.css queda intacto", fs.readFileSync(stylesheet).equals(original));
 }
 
-const scenarios = { engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
+const scenarios = { engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario, mediapipe: mediapipeScenario };
 const selected = process.argv.slice(2);
 if (!selected.length || selected.some((name) => !scenarios[name])) {
   console.error(`Escenarios: ${Object.keys(scenarios).join(", ")}`);

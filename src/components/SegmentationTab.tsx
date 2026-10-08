@@ -15,6 +15,7 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
   const { models, modelSwitching, modelDownloading, modelError, downloadProgress, downloadableModel, changeModel, downloadAvailableModel } = runtime;
   const activeModel = models.find((model) => model.id === camera.modelId);
   const quality = qualityOptions.find((option) => option.value === options.segmentationQuality) ?? qualityOptions[0];
+  const fixedInput = activeModel?.fixedInput;
   return <section className="panel-section">
     <div className="section-title"><Cpu size={18} /><h2>Modelo y recorte</h2></div>
     <div className="field-group model-selector">
@@ -23,8 +24,8 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
       </div>
       <select aria-label="Modelo de segmentación" value={camera.modelId} onChange={(event) => void changeModel(event.target.value)} disabled={modelSwitching || modelDownloading || runtime.operationBusy || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
         {!camera.modelId && <option value="">{models.length ? "Descarga un modelo para comenzar" : "Sin modelos registrados"}</option>}
-        {models.map((model) => <option key={model.id} value={model.id} disabled={!model.available || !model.compatible}>
-          {model.name}{!model.available ? " · no descargado" : !model.compatible ? " · requiere CUDA" : ""}
+        {models.map((model) => <option key={model.id} value={model.id} disabled={!model.compatible}>
+          {model.name}{!model.compatible ? " · requiere CUDA" : !model.available ? ` · descargar ${(model.sizeBytes / 1024 / 1024).toFixed(1)} MB` : ""}
         </option>)}
       </select>
       <small className="field-help">{activeModel?.unavailableReason ?? activeModel?.recommendedFor ?? "Descarga un modelo compatible para activar los efectos."}</small>
@@ -40,11 +41,13 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
     </div>
     <div className="field-group">
       <label className="field-header" htmlFor="segmentation-quality"><span>Calidad del recorte</span></label>
-      <select id="segmentation-quality" value={quality.value} aria-describedby="segmentation-quality-help"
+      <select id="segmentation-quality" value={quality.value} aria-describedby="segmentation-quality-help" disabled={Boolean(fixedInput)}
         onChange={(event) => updateOptions({ segmentationQuality: event.target.value as SegmentationQuality })}>
         {qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-      <small id="segmentation-quality-help" className="field-help">{quality.help}</small>
+      <small id="segmentation-quality-help" className="field-help">{fixedInput
+        ? `${activeModel?.name} usa siempre ${fixedInput[0]}×${fixedInput[1]}; la calidad sólo cambia los modelos RVM.`
+        : quality.help}</small>
     </div>
     <ControlSlider label="Sensibilidad de la persona" value={options.detectionSensitivity} onChange={(detectionSensitivity) => updateOptions({ detectionSensitivity })}
       help="Bájalo si incluye objetos; súbelo si elimina cabello, manos o ropa." />

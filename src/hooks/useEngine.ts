@@ -182,6 +182,12 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   }
   async function changeModel(modelId: string) {
     if (!modelId || modelId === camera.modelId) return;
+    // Elegir un modelo sin descargar pide aceptar su licencia y lo descarga.
+    const model = models.find((item) => item.id === modelId);
+    if (model && !model.available) {
+      await downloadAvailableModel(model);
+      return;
+    }
     setModelSwitching(true);
     setModelError("");
     try {

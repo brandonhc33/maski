@@ -1751,7 +1751,7 @@ Revisión de alternativas a octubre de 2026:
 - [x] Hacer que `RvmSegmenter` implemente `SegmentationEngine` de `maski-core`;
   hoy esa abstracción no se usa.
 - [x] Describir entradas y salidas por familia en `models/registry.json`.
-- [ ] Integrar MediaPipe Selfie (ONNX con procedencia verificada y SHA-256).
+- [x] Integrar MediaPipe Selfie (ONNX con procedencia verificada y SHA-256).
   Además de bajo consumo, ofrece una opción sin GPL para distribuir.
 
 ### 6.1 — RVM detrás de `SegmentationEngine` (08-10-2026)
@@ -1800,6 +1800,50 @@ suya; una sesión con nombres de otra familia o salidas incompletas se
 rechaza. Pasan la carga real de RVM FP32 en CPU y las dos ignoradas FP32/FP16
 con CUDA, formato, clippy estricto y **82 pruebas Rust** (ocho ignoradas);
 `manage-models.sh list` y `verify` funcionan con el nuevo formato.
+
+### 6.3 — MediaPipe Selfie (08-10-2026)
+
+**Procedencia.** Modelo cuadrado de Google MediaPipe exportado a ONNX por
+Qualcomm AI Hub Models **v0.64.0**: la tarjeta de Hugging Face y su `LICENSE`
+declaran Apache-2.0 y remiten a la licencia de MediaPipe; `release_assets.json`
+de esa versión enlaza el ZIP fijo de S3. Se registran el SHA-256 del ZIP
+(278 122 bytes) y de los dos archivos que se instalan: `mediapipe_selfie.onnx`
+(211 188 bytes, opset 21, IR 10) y sus pesos externos `mediapipe_selfie.data`
+(410 048 bytes). `metadata.json` y cualquier otra entrada del ZIP se ignoran.
+
+**Contrato.** Inspeccionado con ONNX Runtime: `image` [1,3,256,256] float32 y
+`mask` [1,1,256,256]; el código de Qualcomm confirma RGB en 0..1 y sigmoide
+final (persona > 0,5). Familia `mediapipe-selfie` con `fixedSize` 256×256.
+El frame se escala sin conservar la proporción, como el grafo de MediaPipe.
+
+**Implementación.**
+- `FrameSegmenter`: motor genérico por frame, sin estado, guiado por la
+  familia (nombres y tamaño), en CPU siempre y sin contexto CUDA; la calidad
+  del perfil no cambia su entrada. `LoadedModel` despacha por familia.
+- Descarga de ZIP: verifica tamaño y SHA-256 del ZIP, extrae sólo los
+  archivos declarados con nombres seguros, verifica cada uno y los publica
+  juntos; un fallo no deja parciales. La disponibilidad, la migración desde
+  `models/` y `model_path` exigen todos los archivos. La licencia del aviso
+  sale del modelo. `manage-models.sh` descarga, extrae y verifica ZIP, y sólo
+  pide `MASKI_ACCEPT_RVM_GPL` para modelos GPL.
+- Interfaz: elegir en Recorte un modelo compatible sin descargar muestra su
+  licencia y lo descarga (antes sólo había botón cuando no existía ningún
+  modelo); la calidad queda deshabilitada con «usa siempre 256×256».
+
+**Pruebas.** Rust: extracción correcta (ignora entradas no declaradas y
+rutas `../`), sin parciales ante hash, tamaño, entrada o nombre inválidos,
+licencia por modelo y carga real: CPU aunque se prefiera CUDA, 256×256,
+misma máscara para el mismo frame y rechazo del archivo con la familia RVM.
+Chromium: cancelar la licencia no descarga; aceptar descarga, selecciona y
+fija la calidad. Pasan formato, clippy estricto, **86 pruebas Rust** (ocho
+ignoradas), TypeScript/ESLint y **18 Chromium**.
+
+Con ONNX Runtime 1.30 en Python y entrada sintética (con Maski abierto en
+paralelo), la inferencia en CPU tarda p50 3,6 / 2,1 / 1,7 ms con 1 / 2 / 4
+hilos, frente a ~20 ms de RVM FP32 en CPU. **Pendiente:** la descarga desde
+la UI nativa, el cambio en vivo con la webcam y su medición de FPS, CPU y RSS
+(escenario `mediapipe` del arnés), que requieren Maski cerrado, y la
+comparación visual del usuario frente a RVM.
 
 Fuentes: [MediaPipe Selfie (Qualcomm AI Hub)](https://huggingface.co/qualcomm/MediaPipe-Selfie-Segmentation),
 [rendimiento MediaPipe](https://www.forasoft.com/learn/ai-for-video-engineering/articles-ai/mediapipe-selfie-segmentation-webgpu-background-blur),

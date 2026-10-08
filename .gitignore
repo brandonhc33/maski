@@ -11,6 +11,7 @@ Thumbs.db
 !.env.example
 models/*.onnx
 models/*.ort
+models/*.data
 models/*.part
 models/model.json
 !models/README.md

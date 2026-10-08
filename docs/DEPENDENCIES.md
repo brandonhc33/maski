@@ -12,6 +12,9 @@
 - `fast_image_resize` 6.1 para escalado SIMD de desenfoque, fondos, vista previa
   y preproceso de inferencia.
 - `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
+- `ureq` (rustls) y `sha2` para descargar y verificar modelos; `zip` 8.6 sólo
+  con `deflate-flate2` (reutiliza `flate2`/`miniz_oxide`) para extraer los
+  modelos publicados como ZIP.
 - FFmpeg opcional como respaldo si falla la captura directa o para formatos
   distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.

@@ -34,6 +34,58 @@ pub struct ModelDescriptor {
     pub compatible: bool,
     #[serde(default)]
     pub unavailable_reason: Option<String>,
+    /// Modelos publicados como ZIP: `downloadUrl`, `sizeBytes` y `sha256` se
+    /// refieren al ZIP y `file` es el ONNX extraído junto a sus pesos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveSpec>,
+    /// Entrada fija de su familia: la calidad del perfil no la cambia.
+    #[serde(default)]
+    pub fixed_input: Option<[usize; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveSpec {
+    pub files: Vec<ArchiveFile>,
+}
+
+/// Archivo declarado dentro del ZIP y el nombre con el que se instala.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveFile {
+    pub path: String,
+    pub file: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+impl ModelDescriptor {
+    /// Archivos que deben estar juntos: ONNX Runtime busca los pesos externos
+    /// junto al modelo.
+    pub fn installed_files(&self) -> Vec<&str> {
+        match &self.archive {
+            Some(archive) => archive
+                .files
+                .iter()
+                .map(|entry| entry.file.as_str())
+                .collect(),
+            None => vec![self.file.as_str()],
+        }
+    }
+
+    fn installed_in(&self, directory: &Path) -> bool {
+        self.installed_files()
+            .iter()
+            .all(|file| directory.join(file).is_file())
+    }
+}
+
+/// Sólo nombres simples: nada del registro puede escribir fuera del directorio.
+fn safe_file_name(name: &str) -> Result<&str, String> {
+    Path::new(name)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| *value == name && !name.starts_with('.'))
+        .ok_or_else(|| format!("El nombre de archivo del modelo no es seguro: {name}"))
 }
 
 /// Contrato de entradas y salidas de una familia de modelos. Al cargar un
@@ -201,16 +253,17 @@ fn migrate_development_models(destination: &Path) -> Result<(), String> {
         return Ok(());
     }
     let models = registry_file()?.models;
-    for model in models {
-        let source_path = source.join(&model.file);
-        let destination_path = destination.join(&model.file);
-        if source_path.is_file() && !destination_path.exists() {
-            fs::copy(&source_path, &destination_path).map_err(|error| {
-                format!(
-                    "No se pudo migrar {} al directorio de Maski: {error}",
-                    model.name
-                )
-            })?;
+    for model in models.iter().filter(|model| model.installed_in(&source)) {
+        for file in model.installed_files() {
+            let destination_path = destination.join(file);
+            if !destination_path.exists() {
+                fs::copy(source.join(file), &destination_path).map_err(|error| {
+                    format!(
+                        "No se pudo migrar {} al directorio de Maski: {error}",
+                        model.name
+                    )
+                })?;
+            }
         }
     }
     let source_manifest = source.join("model.json");
@@ -227,11 +280,17 @@ pub fn active_model_id() -> Option<String> {
 }
 
 pub fn registry() -> Result<Vec<ModelDescriptor>, String> {
-    let mut models = registry_file()?.models;
+    let RegistryFile {
+        families,
+        mut models,
+    } = registry_file()?;
     let active_id = active_model_id_from_manifest();
     let cuda_available = maski_linux::cuda_available();
     for model in &mut models {
-        model.available = models_directory().join(&model.file).is_file();
+        model.available = model.installed_in(&models_directory());
+        model.fixed_input = families
+            .get(&model.family)
+            .and_then(|family| family.image.fixed_size);
         model.active = active_id.as_deref() == Some(model.id.as_str());
         model.compatible = model.precision != "fp16" || cuda_available;
         model.unavailable_reason = (!model.compatible).then(|| {
@@ -270,13 +329,10 @@ pub fn descriptor(model_id: &str) -> Result<ModelDescriptor, String> {
 
 pub fn model_path(model_id: &str) -> Result<PathBuf, String> {
     let model = descriptor(model_id)?;
-    let path = models_directory().join(&model.file);
-    if path.is_file() {
-        return Ok(path);
-    }
-    let development_path = development_models_directory().join(&model.file);
-    if development_path.is_file() {
-        return Ok(development_path);
+    for directory in [models_directory(), development_models_directory()] {
+        if model.installed_in(&directory) {
+            return Ok(directory.join(&model.file));
+        }
     }
     Err(format!(
         "El modelo {} no está descargado. Puedes descargarlo desde Maski.",
@@ -323,25 +379,29 @@ pub fn download(
     license_accepted: bool,
     mut progress: impl FnMut(DownloadProgress),
 ) -> Result<ModelDescriptor, String> {
-    if !license_accepted {
-        return Err("Debes aceptar la licencia GPL-3.0 del modelo antes de descargarlo".into());
-    }
     let mut model = descriptor(model_id)?;
+    if !license_accepted {
+        return Err(format!(
+            "Debes aceptar la licencia {} del modelo antes de descargarlo",
+            model.license
+        ));
+    }
     if !model.compatible {
         return Err(model
             .unavailable_reason
             .unwrap_or_else(|| "El modelo no es compatible con este equipo".into()));
     }
-    let file_name = Path::new(&model.file)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .filter(|value| *value == model.file)
-        .ok_or("El nombre de archivo del modelo no es seguro")?;
+    let file_name = safe_file_name(&model.file)?;
+    let download_name = if model.archive.is_some() {
+        format!("{file_name}.zip")
+    } else {
+        file_name.to_string()
+    };
     let directory = models_directory();
     fs::create_dir_all(&directory)
         .map_err(|error| format!("No se pudo crear el directorio de modelos: {error}"))?;
     let destination = directory.join(file_name);
-    let temporary = directory.join(format!("{file_name}.part"));
+    let temporary = directory.join(format!("{download_name}.part"));
     let report = |bytes, stage| DownloadProgress {
         model_id: model_id.into(),
         downloaded_bytes: bytes,
@@ -371,8 +431,13 @@ pub fn download(
         )?;
         progress(report(bytes, "verifying"));
         validate_download(bytes, &hash, &model)?;
-        fs::rename(&temporary, &destination)
-            .map_err(|error| format!("No se pudo guardar el modelo descargado: {error}"))?;
+        if let Some(archive) = &model.archive {
+            extract_archive(&temporary, &directory, archive)?;
+            let _ = fs::remove_file(&temporary);
+        } else {
+            fs::rename(&temporary, &destination)
+                .map_err(|error| format!("No se pudo guardar el modelo descargado: {error}"))?;
+        }
         progress(report(bytes, "complete"));
         Ok(())
     })();
@@ -423,6 +488,47 @@ fn stream_model(
     Ok((received, format!("{:x}", hasher.finalize())))
 }
 
+/// Extrae sólo los archivos declarados, con los nombres del registro, y los
+/// publica cuando todos coinciden en tamaño y SHA-256. Un fallo no deja
+/// archivos parciales.
+fn extract_archive(zip_path: &Path, directory: &Path, archive: &ArchiveSpec) -> Result<(), String> {
+    let file = fs::File::open(zip_path)
+        .map_err(|error| format!("No se pudo abrir el modelo descargado: {error}"))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|error| format!("El modelo descargado no es un ZIP válido: {error}"))?;
+    let mut prepared = Vec::new();
+    let result = (|| {
+        for entry in &archive.files {
+            let name = safe_file_name(&entry.file)?;
+            let mut source = zip
+                .by_name(&entry.path)
+                .map_err(|_| format!("El ZIP del modelo no contiene {}", entry.path))?;
+            if source.size() != entry.size_bytes {
+                return Err(format!("El tamaño de {name} dentro del ZIP no coincide"));
+            }
+            let temporary = directory.join(format!("{name}.part"));
+            prepared.push(temporary.clone());
+            let output = fs::File::create(&temporary)
+                .map_err(|error| format!("No se pudo extraer {name}: {error}"))?;
+            let (bytes, hash) = stream_model(&mut source, output, entry.size_bytes, |_| {})?;
+            if bytes != entry.size_bytes || hash != entry.sha256 {
+                return Err(format!("La verificación SHA-256 de {name} falló"));
+            }
+        }
+        for (entry, temporary) in archive.files.iter().zip(&prepared) {
+            fs::rename(temporary, directory.join(&entry.file))
+                .map_err(|error| format!("No se pudo instalar {}: {error}", entry.file))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for temporary in &prepared {
+            let _ = fs::remove_file(temporary);
+        }
+    }
+    result
+}
+
 fn validate_download(bytes: u64, hash: &str, model: &ModelDescriptor) -> Result<(), String> {
     if bytes != model.size_bytes {
         return Err(format!(
@@ -453,6 +559,135 @@ mod tests {
                 model.id
             );
         }
+    }
+
+    #[test]
+    fn archive_models_install_their_onnx_with_safe_names() {
+        for model in registry_file().unwrap().models {
+            safe_file_name(&model.file).unwrap();
+            let files = model.installed_files();
+            assert!(files.contains(&model.file.as_str()), "{}", model.id);
+            for file in files {
+                safe_file_name(file).unwrap();
+            }
+        }
+        assert!(safe_file_name("../modelo.onnx").is_err());
+        assert!(safe_file_name(".oculto").is_err());
+    }
+
+    struct TempDirectory(PathBuf);
+    impl TempDirectory {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("maski-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn archive_file(path: &str, file: &str, data: &[u8]) -> ArchiveFile {
+        ArchiveFile {
+            path: path.into(),
+            file: file.into(),
+            size_bytes: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        }
+    }
+
+    fn installed(directory: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "modelo.zip")
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn extracts_only_declared_files_after_verifying_each_hash() {
+        let directory = TempDirectory::new("archive-ok");
+        let zip_path = directory.0.join("modelo.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("pkg/metadata.json", b"{}"),
+                ("pkg/modelo.onnx", b"grafo onnx"),
+                ("pkg/modelo.data", &[7; 70_000]),
+                ("../fuera.onnx", b"no"),
+            ],
+        );
+        let archive = ArchiveSpec {
+            files: vec![
+                archive_file("pkg/modelo.onnx", "modelo.onnx", b"grafo onnx"),
+                archive_file("pkg/modelo.data", "modelo.data", &[7; 70_000]),
+            ],
+        };
+        extract_archive(&zip_path, &directory.0, &archive).unwrap();
+        assert_eq!(installed(&directory.0), ["modelo.data", "modelo.onnx"]);
+        assert_eq!(
+            fs::read(directory.0.join("modelo.onnx")).unwrap(),
+            b"grafo onnx"
+        );
+        assert_eq!(
+            fs::read(directory.0.join("modelo.data")).unwrap(),
+            [7; 70_000]
+        );
+    }
+
+    #[test]
+    fn failed_archive_extraction_leaves_no_partial_model() {
+        let directory = TempDirectory::new("archive-error");
+        let zip_path = directory.0.join("modelo.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("pkg/modelo.onnx", b"grafo onnx"),
+                ("pkg/modelo.data", b"pesos"),
+            ],
+        );
+        let onnx = archive_file("pkg/modelo.onnx", "modelo.onnx", b"grafo onnx");
+        let mut wrong_hash = archive_file("pkg/modelo.data", "modelo.data", b"pesos");
+        wrong_hash.sha256 = "0".repeat(64);
+        let mut wrong_size = archive_file("pkg/modelo.data", "modelo.data", b"pesos");
+        wrong_size.size_bytes += 1;
+        let cases = [
+            wrong_hash,
+            wrong_size,
+            archive_file("pkg/falta.data", "modelo.data", b"pesos"),
+            archive_file("pkg/modelo.data", "../modelo.data", b"pesos"),
+        ];
+        for second in cases {
+            let archive = ArchiveSpec {
+                files: vec![onnx.clone(), second],
+            };
+            assert!(extract_archive(&zip_path, &directory.0, &archive).is_err());
+            assert!(
+                installed(&directory.0).is_empty(),
+                "{:?}",
+                installed(&directory.0)
+            );
+        }
+        fs::write(&zip_path, b"no es un zip").unwrap();
+        let archive = ArchiveSpec { files: vec![onnx] };
+        assert!(extract_archive(&zip_path, &directory.0, &archive).is_err());
     }
 
     #[test]
@@ -514,10 +749,17 @@ mod tests {
                 .contains("sin red")
         );
         assert!(progress.is_empty());
-        assert!(
-            download("unknown", false, |_| {})
-                .unwrap_err()
-                .contains("licencia")
-        );
+        // Sin aceptar la licencia no se abre ninguna conexión.
+        for (id, license) in [
+            ("rvm-mobilenetv3-fp32", "GPL-3.0"),
+            ("mediapipe-selfie-fp32", "Apache-2.0"),
+        ] {
+            assert!(
+                download(id, false, |_| {})
+                    .unwrap_err()
+                    .contains(&format!("licencia {license}"))
+            );
+        }
+        assert!(download("unknown", true, |_| {}).is_err());
     }
 }
