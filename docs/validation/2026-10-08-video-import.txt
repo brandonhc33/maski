@@ -1,0 +1,294 @@
+Punto 7.2 — importación de fondos de video — 08-10-2026
+
+Fuentes de la misma toma, 12,233333 s / 30 FPS:
+https://disk.sample.cat/samples/mp4/1416529-hd_1920_1080_30fps.mp4
+SHA-256: 2bf2c1154916b8d433da8838e645ab296615313452a177000d7a72fa09646020
+https://disk.sample.cat/samples/mp4/1416529-uhd_3840_2160_30fps.mp4
+SHA-256: 30513f61352bba3dde774b2da791a2ab3db76e721c795164709899ee61e781eb
+
+FFmpeg n9.0.2. Normalización por CPU, una tras otra, sin compilaciones
+concurrentes ni motor de cámara activo. El intervalo entre primer progreso
+y último progreso=1 incluye ffprobe inicial, codificación y ffprobe de las
+variantes; excluye copia IPC, miniatura y publicación. Sin comparación con
+las mediciones CPU de 7.1. Reproducción: muestras cortas con vista previa,
+LifeCam MJPG 1280×720/30, Fluidez y RVM MobileNetV3 FP16/CUDA.
+
+Comando:
+MASKI_NATIVE_DIR=/tmp/maski-native-video-72-final MASKI_NATIVE_VIDEO_1080=/tmp/maski-video-input/mar-1080p.mp4 MASKI_NATIVE_VIDEO_4K=/tmp/maski-video-input/mar-4k.mp4 node scripts/native-validation/run.mjs video
+
+=== Validación nativa (binario final; datos aislados) ===
+[   0.0 s] Binario /home/brandonhc/proyectos/maski/target/release/maski-app · datos aislados en /tmp/maski-native-video-72-final · webcam /dev/video0 · salida /dev/video10
+[   0.0 s] === video ===
+[   1.1 s] PASA · Video corrupto rechazado sin subida ni temporales · El archivo no es un video válido: /tmp/maski-native-video-72-final/data/cl.brandonhc.maski/backgrounds/uploads/1791474277782.processing: Invalid data found when processing input
+[   9.9 s] PASA · Importación nativa mar-1080p.mp4 · {"done":true,"error":"","progress":[0,0.029972780108250142,0.0953678772579803,0.1580381241972241,0.21798368441372437,0.2915531687071708,0.3569482658569009,0.42234336300663117,0.4877384601563613,0.5531335573060915,0.6103542673121054,0.6730245142513491,0.7384196114010794,0.8038147085508095,0.8692098057005397,0.92915536591704,0.9945504630667701,1],"normalizingMs":8171,"badge":"0:12","imported":{"asset":{"thumbnailPath":"/tmp/maski-native-video-72-final/data/cl.brandonhc.maski/backgrounds/thumbnails/1791474278350168897000000-mar-1080p.video.png","durationSeconds":12.233333,"id":"1791474278350168897000000-mar-1080p.video","kind":"video","videoHeights":[720,1080],"name":"mar-1080p"},"ms":8395},"thumbnail":320}
+[   9.9 s] mar-1080p.mp4 · original 7519144 bytes · normalización/sondeo 8171 ms · importación con copia 8395 ms · variantes [{"width":1280,"height":720,"file":"720.mp4","bytes":9983182},{"width":1920,"height":1080,"file":"1080.mp4","bytes":17701586}]
+[   9.9 s] PASA · Dos variantes, miniatura e insignia
+[   9.9 s] PASA · Progreso de normalización recibido
+[   9.9 s] PASA · Subida y temporales retirados
+[   9.9 s] PASA · Variante 720.mp4 H.264 sin audio
+[  10.0 s] PASA · Variante 1080.mp4 H.264 sin audio
+[  21.6 s] PASA · Importación nativa mar-4k.mp4 · {"done":true,"error":"","progress":[0,0.04087193571858135,0.0953678772579803,0.14986373705350783,0.20163491012629184,0.25885562013230573,0.31607633013831965,0.3760218086109484,0.43324251861696234,0.4877384601563613,0.5449591701623753,0.5994550299579027,0.6566757399639167,0.7111716815033156,0.7683923915093295,0.8201634828382421,0.877384192844256,0.9400545215273711,0.9945504630667701,1],"normalizingMs":9664,"badge":"0:12","imported":{"asset":{"thumbnailPath":"/tmp/maski-native-video-72-final/data/cl.brandonhc.maski/backgrounds/thumbnails/1791474288658110436000001-mar-4k.video.png","durationSeconds":12.233333,"id":"1791474288658110436000001-mar-4k.video","kind":"video","videoHeights":[720,1080],"name":"mar-4k"},"ms":10045},"thumbnail":320}
+[  21.6 s] mar-4k.mp4 · original 33398127 bytes · normalización/sondeo 9664 ms · importación con copia 10045 ms · variantes [{"width":1280,"height":720,"file":"720.mp4","bytes":10608877},{"width":1920,"height":1080,"file":"1080.mp4","bytes":21894135}]
+[  21.6 s] PASA · Dos variantes, miniatura e insignia
+[  21.6 s] PASA · Progreso de normalización recibido
+[  21.6 s] PASA · Subida y temporales retirados
+[  21.7 s] PASA · Variante 720.mp4 H.264 sin audio
+[  21.8 s] PASA · Variante 1080.mp4 H.264 sin audio
+[  26.8 s] PASA · Selector 720 cambia el decodificador · ffmpeg -hide_banner -loglevel error -nostdin -stream_loop -1 -i /tmp/maski-native-video-72-final/data/cl.brandonhc.maski/backgrounds/1791474288658110436000001-mar-4k.video/720.mp4 -an -vf scale=1280:720:force_original_aspect_ratio=increase:flags=bilinear,crop=1280:720,format=rgba -f rawvideo -
+[  26.8 s] PASA · Reproducción 720 conserva el motor y la vista previa · 30 FPS · RVM MobileNetV3 FP16 · ONNX Runtime · CUDA
+[  27.3 s] PASA · Salida 720 contiene el video · [[27,31,44],[173,167,165],[35,40,53],[176,179,155]]
+[  30.8 s] PASA · Selector 1080 cambia el decodificador · ffmpeg -hide_banner -loglevel error -nostdin -stream_loop -1 -i /tmp/maski-native-video-72-final/data/cl.brandonhc.maski/backgrounds/1791474288658110436000001-mar-4k.video/1080.mp4 -an -vf scale=1280:720:force_original_aspect_ratio=increase:flags=bilinear,crop=1280:720,format=rgba -f rawvideo -
+[  30.8 s] PASA · Reproducción 1080 conserva el motor y la vista previa · 30 FPS · RVM MobileNetV3 FP16 · ONNX Runtime · CUDA
+[  31.2 s] PASA · Salida 1080 contiene el video · [[27,31,45],[171,159,153],[44,48,58],[166,171,144]]
+[  34.7 s] PASA · Selector auto cambia el decodificador · ffmpeg -hide_banner -loglevel error -nostdin -stream_loop -1 -i /tmp/maski-native-video-72-final/data/cl.brandonhc.maski/backgrounds/1791474288658110436000001-mar-4k.video/720.mp4 -an -vf scale=1280:720:force_original_aspect_ratio=increase:flags=bilinear,crop=1280:720,format=rgba -f rawvideo -
+[  34.7 s] PASA · Reproducción auto conserva el motor y la vista previa · 30 FPS · RVM MobileNetV3 FP16 · ONNX Runtime · CUDA
+[  35.1 s] PASA · Salida auto contiene el video · [[26,31,40],[155,145,141],[53,59,66],[125,123,101]]
+[  37.7 s] PASA · El fondo avanza entre capturas · diferencia media 50.39
+[  37.8 s] PASA · Detener recoge el decodificador
+[  37.8 s] PASA · Sin infracciones CSP durante la sesión · []
+[  37.8 s] PASA · Controles restaurados · brillo 189, exposición 1, tiempo 156
+[  37.8 s] PASA · Nodos libres después del video
+[  37.9 s] Resultado: 27/27 comprobaciones pasan
+
+=== cargo fmt --all --check ===
+PASA (sin salida)
+
+=== cargo clippy --workspace --all-targets -- -D warnings ===
+Checking maski-app v0.1.0 (/home/brandonhc/proyectos/maski/src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.81s
+
+=== cargo test --workspace ===
+Compiling maski-app v0.1.0 (/home/brandonhc/proyectos/maski/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.57s
+     Running unittests src/lib.rs (target/debug/deps/maski_lib-c065a4e175a8f33f)
+
+running 92 tests
+test background_library::tests::failed_imports_do_not_leave_originals_or_partial_thumbnails ... ok
+test background_cache::tests::caches_by_id_and_invalidation_preserves_active_readers ... ok
+test capture::tests::applies_and_restores_automatic_exposure ... ignored, requiere una webcam libre con exposición automática
+test capture::tests::automatic_brightness_converges_without_overshooting ... ok
+test background_cache::tests::evicts_the_least_recently_used_image_and_rejects_invalid_inputs ... ok
+test background_video::tests::loads_manifest_variants_and_prefers_the_smallest_that_covers_the_output ... ok
+test capture::tests::automatic_brightness_stays_near_the_factory_value ... ok
+test capture::tests::decodes_mjpeg_frames_to_rgba ... ok
+test capture::tests::decodes_yuyv_gray_to_rgba ... ok
+test capture::tests::decodes_mjpeg_frames_without_huffman_tables ... ok
+test capture::tests::fallback_capture_drops_full_queue_frames_without_overwriting_readers ... ok
+test capture::tests::fallback_capture_reuses_frames_across_sessions_with_live_readers ... ok
+test capture::tests::maps_brightness_percentages_to_the_camera_range ... ok
+test capture::tests::prefers_aperture_priority_for_automatic_exposure ... ok
+test capture::tests::gives_up_when_shorter_exposures_do_not_help ... ok
+test capture::tests::starts_on_the_lifecam_exposure_scale ... ok
+test capture::tests::keeps_jpeg_frames_that_already_have_huffman_tables ... ok
+test commands::tests::camera_brightness_mode_selects_the_control ... ok
+test commands::tests::import_accepts_binary_bytes_and_encoded_names_without_json_arrays ... ok
+test commands::tests::a_slow_old_background_cannot_replace_newer_effects_or_errors ... ok
+test commands::tests::segmentation_quality_defaults_to_automatic ... ok
+test capture::tests::shortens_exposure_until_the_camera_keeps_the_frame_rate ... ok
+test capture::tests::prefers_mjpeg_for_ffmpeg_fallback_names ... ok
+test commands::tests::writes_exported_diagnostics_without_overwriting_other_files ... ok
+test capture::tests::rejects_mjpeg_frames_with_unexpected_size ... ok
+test diagnostics::tests::history_bounds_messages_and_coalesces_consecutive_errors ... ok
+test frame_pool::tests::keeps_queued_and_in_use_frames_immutable_and_reuses_released_storage ... ok
+test models::tests::every_model_has_a_supported_family ... ok
+test models::tests::rejects_a_failed_read_without_reporting_completion ... ok
+test ffmpeg_stderr::tests::keeps_a_bounded_tail_with_lossy_utf8 ... ok
+test models::tests::rejects_sessions_from_another_family ... ok
+test output::tests::converts_gray_rgba_to_limited_range_yuyv ... ok
+test capture::tests::missing_ffmpeg_is_reported_only_when_spawning_the_fallback ... ok
+test output::tests::publishes_frames_and_ignores_its_own_descriptor ... ignored, requiere v4l2loopback y FFmpeg; ocupa temporalmente la cámara virtual
+test output::tests::yuyv_round_trip_preserves_colors ... ok
+test pipeline::tests::applies_brightness_and_contrast_without_changing_alpha ... ok
+test pipeline::tests::applies_tone_to_camera_before_composing_the_background ... ok
+test pipeline::tests::background_image_cache_tracks_source_and_crops_proportionally ... ok
+test pipeline::tests::automatic_policy_refines_only_on_cuda_with_enough_capture ... ok
+test pipeline::tests::calculates_latency_percentiles_with_nearest_rank ... ok
+test pipeline::tests::blur_reuses_pixels_and_refreshes_at_existing_cadence ... ok
+test pipeline::tests::compositor_samples_masks_of_any_size_over_the_whole_frame ... ok
+test ffmpeg_stderr::tests::waits_for_natural_exit_and_keeps_the_error_tail ... ok
+test pipeline::tests::exports_refiner_comparison ... ignored, requiere una webcam; guarda imágenes de la cámara en MASKI_REFINER_COMPARISON_DIR
+test pipeline::tests::fp16_cuda_preserves_recurrent_outputs_and_reset ... ignored, requiere los pesos FP16 y CUDA, cuBLAS y cuDNN
+test pipeline::tests::fp32_cuda_preserves_recurrent_outputs_and_reset ... ignored, requiere los pesos FP32 y CUDA, cuBLAS y cuDNN
+test pipeline::tests::consumer_detection_is_debounced_in_both_directions ... ok
+test ffmpeg_stderr::tests::drains_large_stderr_and_reaps_the_child ... ok
+test models::tests::streams_with_bounded_bytes_progress_and_incremental_hash ... ok
+test pipeline::tests::maximum_sensitivity_can_recover_weak_details ... ok
+test pipeline::tests::mirrors_camera_and_mask_together ... ok
+test pipeline::tests::mirrors_only_the_imported_background ... ok
+test pipeline::tests::neutral_sensitivity_rejects_weak_false_positives ... ok
+test pipeline::tests::person_luma_weights_the_mask_and_falls_back_to_the_frame ... ok
+test pipeline::tests::inference_preprocess_keeps_planar_rgb_and_reuses_scratch_after_errors ... ok
+test pipeline::tests::recurrent_zero_tensors_keep_their_storage_when_reset ... ok
+test pipeline::tests::inference_preprocess_filters_high_frequency_detail_before_reducing ... ok
+test pipeline::tests::reused_output_clears_the_person_without_a_mask_and_updates_tone ... ok
+test background_library::tests::migrates_legacy_thumbnails_once_without_changing_identifiers_or_originals ... ok
+test pipeline::tests::stage_metrics_report_only_recorded_stages ... ok
+test pipeline::tests::sustains_processed_frames_for_ten_minutes ... ignored, requiere una webcam, v4l2loopback y 10 minutos
+test pipeline::tests::temporal_smoothing_reduces_abrupt_alpha_changes ... ok
+test pipeline::tests::temporal_smoothing_restarts_when_mask_size_changes ... ok
+test pipeline::tests::uniform_background_cache_tracks_color_transparency_and_size ... ok
+test pipeline::tests::without_a_mask_publishes_only_the_background ... ok
+test pipeline::tests::zero_temporal_smoothing_preserves_the_current_mask ... ok
+test preferences::tests::default_store_is_versioned_and_empty ... ok
+test preferences::tests::old_profiles_receive_the_default_temporal_smoothing ... ok
+test preferences::tests::rejects_invalid_capture_formats ... ok
+test preferences::tests::segmentation_quality_round_trips_with_lowercase_names ... ok
+test preferences::tests::video_resolution_round_trips_and_selects_the_requested_variant ... ok
+test resize::tests::cover_crops_both_axes_at_the_center_instead_of_stretching ... ok
+test resize::tests::matches_existing_filters_without_premultiplying_alpha ... ok
+test resize::tests::rejects_invalid_buffers_before_touching_destination ... ok
+test video_import::tests::copies_uploads_without_exceeding_the_limit ... ok
+test pipeline::tests::refined_alpha_keeps_its_size_and_scales_edge_radii ... ok
+test background_library::tests::keeps_accented_names_and_bounds_identifiers ... ok
+test video_import::tests::parses_frame_rates ... ok
+test background_library::tests::import_keeps_original_and_serves_a_thumbnail_path_without_base64 ... ok
+test video_import::tests::removes_only_stale_partial_uploads ... ok
+test video_import::tests::upload_offsets_limit_and_claim_do_not_corrupt_accepted_bytes ... ok
+test commands::tests::model_selection_waits_for_lifecycle_without_locking_queries_or_effects ... ok
+test pipeline::tests::preview_preserves_dimensions_and_updates_reused_buffers ... ok
+test pipeline::tests::composes_the_latest_video_frame_mirrored_and_stops_it_on_mode_change ... ok
+test pipeline::tests::sliding_mask_filters_match_the_previous_implementation ... ok
+test background_video::tests::publishes_covered_frames_at_the_video_rate_and_loops ... ok
+test video_import::tests::rejects_long_or_invalid_videos_before_encoding ... ok
+test background_video::tests::stopping_reaps_ffmpeg_and_invalid_files_leave_no_frames ... ok
+test pipeline::tests::loads_available_rvm_and_segments_a_frame ... ok
+test background_library::tests::imports_lists_regenerates_and_deletes_video_directories ... ok
+test video_import::tests::keeps_small_and_portrait_videos_without_upscaling_or_cropping ... ok
+test video_import::tests::normalizes_large_videos_into_two_variants_without_audio ... ok
+
+test result: ok. 86 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.69s
+
+     Running unittests src/main.rs (target/debug/deps/maski_app-e16c65b01294c868)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/maski_core-35a834c551a47802)
+
+running 3 tests
+test tests::noop_segmenter_reports_changes_and_returns_opaque_alpha ... ok
+test tests::segmentation_quality_keeps_the_profile_format ... ok
+test tests::validates_alpha_dimensions ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/maski_linux-a9f14ae3fbb38092)
+
+running 9 tests
+test tests::detects_a_real_v4l2_consumer ... ignored, requiere v4l2loopback y FFmpeg; ocupa temporalmente la cámara virtual
+test tests::accepts_video_capture_capability ... ok
+test tests::distinguishes_v4l2_readers_from_the_writer_using_fd_flags ... ok
+test tests::exclusive_caps_never_announce_capture_and_output_together ... ok
+test tests::reads_exclusive_caps_from_the_real_virtual_camera ... ignored, requiere v4l2loopback con la cámara virtual de Maski
+test tests::parses_discrete_v4l2_formats_and_frame_rates ... ok
+test tests::rejects_metadata_and_output_capabilities ... ok
+test tests::watches_video_node_creation_and_deletion_without_irrelevant_events ... ok
+test tests::selects_only_the_exact_virtual_camera_label ... ok
+
+test result: ok. 7 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maski_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maski_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maski_linux
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== npm run check ===
+> maski@0.1.0 check
+> tsc --noEmit && npm run lint
+
+
+> maski@0.1.0 lint
+> eslint src --max-warnings 0
+
+=== npm run test:ui ===
+> maski@0.1.0 test:ui
+> npm run build && playwright test
+
+
+> maski@0.1.0 build
+> tsc && vite build
+
+vite v8.1.5 building client environment for production...
+[2K
+transforming...✓ 1797 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.77 kB │ gzip:  0.39 kB
+dist/assets/index-BPT7POY7.css   13.90 kB │ gzip:  3.82 kB
+dist/assets/index-DqwXnlPd.js   251.03 kB │ gzip: 78.33 kB
+
+✓ built in 156ms
+[WebServer] (node:37159) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 20 tests using 6 workers
+
+(node:37215) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37207) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37214) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37226) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37232) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37208) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   4 tests/ui.spec.js:157:1 › las pestañas se recorren por teclado y funcionan sin Tauri (786ms)
+  ✓   3 tests/ui.spec.js:130:3 › la ventana cabe en 1366×768 con una biblioteca de 30 fondos (1.2s)
+  ✓   1 tests/ui.spec.js:130:3 › la ventana cabe en 1280×720 con una biblioteca de 30 fondos (1.2s)
+  ✓   6 tests/ui.spec.js:130:3 › la ventana cabe en 960×640 con una biblioteca de 30 fondos (1.2s)
+  ✓   2 tests/ui.spec.js:197:1 › el diálogo conserva el error de guardado y permite crear con Enter (1.5s)
+  ✓   5 tests/ui.spec.js:174:1 › el diálogo de perfil selecciona el nombre, cancela y devuelve el foco (1.5s)
+  ✓   9 tests/ui.spec.js:289:1 › los avisos de dispositivos actualizan cámaras sin sondeo periódico (738ms)
+  ✓  10 tests/ui.spec.js:302:1 › muestra el último error y permite exportar diagnóstico (770ms)
+  ✓   8 tests/ui.spec.js:269:1 › inicio y detención pendientes conservan navegación y bloquean solicitudes duplicadas (1.3s)
+  ✓  12 tests/ui.spec.js:332:1 › la descarga muestra progreso de bytes y conserva la navegación (1.1s)
+  ✓  13 tests/ui.spec.js:350:1 › elegir un modelo sin descargar acepta su licencia y lo descarga (800ms)
+  ✓  14 tests/ui.spec.js:370:1 › la descarga fallida muestra el detalle del error de Rust (797ms)
+  ✓  11 tests/ui.spec.js:311:1 › explica cuándo falta exclusive_caps o la cámara virtual de Maski (1.5s)
+  ✓  15 tests/ui.spec.js:381:1 › la biblioteca carga sin retrasar cámaras, modelos ni perfiles (670ms)
+  ✓  16 tests/ui.spec.js:396:1 › sin perfil elige el primer fondo cuando termina la biblioteca (556ms)
+  ✓  17 tests/ui.spec.js:409:1 › importa bytes binarios y usa la miniatura servida como asset (735ms)
+  ✓  18 tests/ui.spec.js:431:1 › la CSP de producción permite app, assets y vista previa y bloquea imágenes remotas (707ms)
+  ✓  20 tests/ui.spec.js:485:1 › un video sin variante 1080 la deshabilita y un fallo de importación permite reintentar (554ms)
+  ✓   7 tests/ui.spec.js:215:1 › los efectos, el perfil y el arranque comparten las mismas opciones (4.3s)
+  ✓  19 tests/ui.spec.js:454:1 › importar un video usa fragmentos, muestra progreso y guarda la variante por perfil (3.3s)
+
+  20 passed (7.8s)
+
+=== npx tauri build --no-bundle ===
+Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `npm run build`
+
+> maski@0.1.0 build
+> tsc && vite build
+
+vite v8.1.5 building client environment for production...
+[2K
+transforming...✓ 1797 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.77 kB │ gzip:  0.39 kB
+dist/assets/index-BPT7POY7.css   13.90 kB │ gzip:  3.82 kB
+dist/assets/index-DqwXnlPd.js   251.03 kB │ gzip: 78.33 kB
+
+✓ built in 539ms
+   Compiling maski-app v0.1.0 (/home/brandonhc/proyectos/maski/src-tauri)
+    Finished `release` profile [optimized] target(s) in 1m 03s
+       Built application at: /home/brandonhc/proyectos/maski/target/release/maski-app

@@ -1835,14 +1835,14 @@ Depende de las fases 1 (buffers y escalado) y 4 (caché y *cover*).
 
 - [x] `BackgroundSource::Video` con hilo decodificador que publica el último
   frame; el compositor nunca espera al video.
-- [ ] Normalizar al importar con FFmpeg: resolución de salida, sin audio, límite
+- [x] Normalizar al importar con FFmpeg: resolución de salida, sin audio, límite
   de duración y tamaño. Decidido por el usuario: H.264 sin audio, 60 s y
   200 MB como máximo, y dos variantes (1280×720 y, si el original lo permite,
   1920×1080) elegibles por perfil o automáticamente según la salida.
 - [ ] Decodificación por hardware (VAAPI/NVDEC) cuando exista.
 - [ ] Pausar la decodificación sin consumidor (`consumer_connected`).
-- [ ] Miniatura con el primer frame; admitir GIF y WebP animados con el mismo
-  mecanismo.
+- [ ] Admitir GIF y WebP animados con el mismo mecanismo. La miniatura con el
+  primer frame queda completada en 7.2.
 
 Criterio: fondo de video 720p sin bajar los FPS medidos en la fase 1.
 
@@ -1881,3 +1881,72 @@ sin frames, manifiesto con variantes ordenadas y elección por altura, rechazo
 de rutas fuera de la carpeta, y composición con negro hasta el primer frame,
 espejo y detención al cambiar de modo. Las pruebas que necesitan FFmpeg se
 omiten si no está instalado.
+
+### 7.2 — Importación y variantes por perfil (08-10-2026)
+
+Se importan MP4, WebM, MOV y MKV desde «Importar imagen o video». Subida
+binaria secuencial de 8 MiB con id numérico seguro, offset exacto y máximo
+acumulado de **200 MiB** del original. Los `.part` de más de 24 horas se
+retiran al iniciar otra subida; una importación reclama el archivo antes de
+normalizar y la limpieza del frontend retira fragmentos ante fallos.
+`ffprobe` comprueba dimensiones/FPS y duración: máximo **60 s**, con 0,5 s
+de margen en metadatos y salida limitada a 60 s efectivos.
+
+FFmpeg decodifica una sola vez y reparte la salida a dos codificadores H.264
+(sin audio, YUV420P, CRF 23, veryfast, máximo 30 FPS): hasta **1280×720**
+siempre y hasta **1920×1080** cuando el original supera la primera caja.
+Conserva proporción, sin ampliar ni recortar; redondea a dimensiones pares.
+La normalización, el manifiesto y la miniatura ocurren fuera del mutex de
+biblioteca; el renombrado final publica la carpeta completa bajo el mutex.
+Un error elimina subida, variantes temporales y miniatura. `FfmpegCapture`
+puede esperar el final natural y recoger stderr sin matar el codificador.
+
+La biblioteca lista/elimina carpetas `.video`, devuelve tipo, variantes y
+duración, y regenera miniaturas ausentes desde el primer frame. La UI muestra
+«Copiando N %» / «Normalizando N %», insignia y duración. El selector
+**Resolución del video** guarda `videoResolution: auto | 720 | 1080` por
+perfil; perfiles anteriores usan `auto`. Automática elige según la altura de
+salida. La opción explícita selecciona la caja correspondiente aunque su
+altura real sea menor (verticales/panorámicos); 1080 se deshabilita si falta
+esa variante. El texto del espejo se refiere al fondo importado.
+
+**Medición de importación.** Misma [toma del mar de Vincenzo Malagoli,
+distribuida por Sample.Cat](https://sample.cat/en/mp4), en 1920×1080 y
+3840×2160, **12,233333 s / 30 FPS**. Importadas una tras otra por la UI nativa
+Tauri/WebKitGTK, motor de cámara detenido, FFmpeg n9.0.2 por CPU, sin
+compilaciones concurrentes. Los tiempos entre el primer evento de progreso y
+el último al 100 % incluyen sondeo inicial, normalización y sondeo de las
+variantes; excluyen descarga, copia IPC, miniatura y publicación.
+
+| Original | Tamaño original | Normalización + sondeo | Variante 720 | Variante 1080 | Total final¹ |
+| --- | --- | --- | --- | --- | --- |
+| 1080p | 7,17 MiB | **8,171 s** | 9,52 MiB | 16,88 MiB | **26,55 MiB** |
+| 4K | 31,85 MiB | **9,664 s** | 10,12 MiB | 20,88 MiB | **31,15 MiB** |
+
+¹ Ambas variantes, `video.json` y miniatura. CRF 23 no garantiza un archivo
+más pequeño que el original: la toma contiene agua en movimiento. La
+importación completa desde el inicio de la copia tarda 8,395 y 10,045 s,
+respectivamente. Son dos muestras, sin inferir una mejora estadística ni
+compararlas con mediciones CPU de 7.1.
+
+**Reproducción nativa.** LifeCam MJPG 1280×720/30, Fluidez, RVM MobileNetV3
+FP16/CUDA y vista previa activa. Selección 720 → 1080 → Automática desde la
+UI: un único FFmpeg usa `720.mp4` → `1080.mp4` → `720.mp4`; el perfil guarda
+la opción y las tres muestras cortas, tomadas 3 s después de cada cambio,
+marcan **30 FPS**. Capturas de `/dev/video10` muestran el video y confirman
+movimiento entre frames. Detener recoge el decodificador, restaura controles
+189/1/156 y deja los nodos libres, sin FFmpeg huérfanos.
+
+**Validación.** Pasan `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace` (**96 aprobadas, 8 ignoradas**), `npm run check`,
+`npm run test:ui` (**20 Chromium**) y build de producción.
+El escenario nativo `video` pasa **27/27 comprobaciones**, incluido archivo
+corrupto sin temporales. Pruebas Rust cubren offsets/reintentos, límite de
+200 MiB, reclamación/cancelación y limpieza de subidas antiguas; variantes
+sin audio/FPS limitados, videos pequeños/verticales sin ampliar ni recortar,
+rechazo de duración/corrupción, listado/eliminación/regeneración de miniatura
+y limpieza si falla su publicación. Chromium verifica fragmentos/progreso,
+filtrado por id, resolución persistida, opción 1080 deshabilitada y reintento
+tras error. También se revisó visualmente la biblioteca en WebKitGTK.
+Registro: [`validation/2026-10-08-video-import.txt`](validation/2026-10-08-video-import.txt).

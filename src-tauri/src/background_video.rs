@@ -43,6 +43,7 @@ pub struct VideoSource {
     /// Ordenadas de menor a mayor altura.
     pub variants: Vec<VideoVariant>,
     pub fps: f64,
+    pub preferred_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,12 +90,25 @@ impl VideoSource {
         Ok(Self {
             variants,
             fps: manifest.fps,
+            preferred_height: None,
         })
     }
 
     /// La variante más pequeña que cubre la salida o, si ninguna llega, la
     /// mayor: se reduce en lugar de ampliar siempre que se pueda.
     pub(crate) fn variant_for(&self, height: u32) -> &VideoVariant {
+        if let Some(preferred) = self.preferred_height {
+            let file = format!("{preferred}.mp4");
+            if let Some(variant) = self.variants.iter().find(|variant| {
+                variant
+                    .path
+                    .file_name()
+                    .is_some_and(|name| name == file.as_str())
+            }) {
+                return variant;
+            }
+        }
+        let height = self.preferred_height.unwrap_or(height);
         self.variants
             .iter()
             .find(|variant| variant.height >= height)
@@ -302,6 +316,7 @@ pub(crate) mod tests {
         VideoSource {
             variants: vec![VideoVariant { height: 720, path }],
             fps,
+            preferred_height: None,
         }
     }
 
@@ -415,7 +430,7 @@ pub(crate) mod tests {
             r#"{"width":1920,"height":1080,"file":"1080.mp4"},{"width":1280,"height":720,"file":"720.mp4"}"#,
             29.97,
         );
-        let source = VideoSource::load(&directory.0).unwrap();
+        let mut source = VideoSource::load(&directory.0).unwrap();
         assert_eq!(source.fps, 29.97);
         let heights: Vec<_> = source
             .variants
@@ -428,6 +443,16 @@ pub(crate) mod tests {
         assert!(source.variant_for(1080).path.ends_with("1080.mp4"));
         // Sin una variante suficiente se usa la mayor.
         assert!(source.variant_for(2160).path.ends_with("1080.mp4"));
+
+        source.preferred_height = Some(720);
+        assert!(source.variant_for(1080).path.ends_with("720.mp4"));
+        source.preferred_height = Some(1080);
+        assert!(source.variant_for(480).path.ends_with("1080.mp4"));
+        // Una variante panorámica mide menos que la altura de su caja máxima.
+        source.variants[0].height = 400;
+        source.variants[1].height = 600;
+        source.preferred_height = Some(720);
+        assert!(source.variant_for(1080).path.ends_with("720.mp4"));
 
         for (variants, fps) in [
             (r#"{"width":1280,"height":720,"file":"720.mp4"}"#, 0.0),

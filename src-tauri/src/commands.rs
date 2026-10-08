@@ -8,6 +8,7 @@ use crate::{
     },
     preferences::{
         self, CameraBrightnessMode, CameraProfile, PreferencesStore, SegmentationQuality,
+        VideoResolution,
     },
     state::AppState,
     types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
@@ -92,6 +93,131 @@ pub async fn save_background_image(
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
         crate::background_library::save(&background_directory(&app)?, &file_name, &bytes)
+    })
+    .await
+    .map_err(|error| format!("La importación se interrumpió: {error}"))?
+}
+
+#[tauri::command]
+pub async fn begin_video_upload(app: AppHandle) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        crate::video_import::begin_upload(&background_directory(&app)?)
+    })
+    .await
+    .map_err(|error| format!("La subida se interrumpió: {error}"))?
+}
+
+#[tauri::command]
+pub async fn append_video_upload(
+    request: tauri::ipc::Request<'_>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let header = |name| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or("Cabecera de subida inválida")
+    };
+    let id = header("x-maski-upload-id")?;
+    let offset = header("x-maski-offset")?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("La subida requiere un cuerpo binario".into());
+    };
+    if bytes.is_empty() || bytes.len() as u64 > crate::video_import::MAX_VIDEO_BYTES {
+        return Err("El video debe pesar entre 1 byte y 200 MB".into());
+    }
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        crate::video_import::append_upload(&background_directory(&app)?, id, offset, &bytes)
+    })
+    .await
+    .map_err(|error| format!("La subida se interrumpió: {error}"))?
+}
+
+#[tauri::command]
+pub async fn cancel_video_upload(upload_id: u64, app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        crate::video_import::cancel_upload(&background_directory(&app)?, upload_id)
+    })
+    .await
+    .map_err(|error| format!("La limpieza de la subida se interrumpió: {error}"))?
+}
+
+#[tauri::command]
+pub async fn import_background_video(
+    upload_id: u64,
+    file_name: String,
+    app: AppHandle,
+) -> Result<BackgroundAsset, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let directory = background_directory(&app)?;
+        let upload = {
+            let _operation = state
+                .background_library_operation
+                .lock()
+                .map_err(|_| "No se pudo acceder a la biblioteca")?;
+            crate::video_import::claim_upload(&directory, upload_id)?
+        };
+        let result = (|| {
+            if file_name.is_empty() || file_name.len() > 4096 {
+                return Err("El nombre del archivo no es válido".into());
+            }
+            #[derive(Clone, serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Progress {
+                upload_id: u64,
+                stage: &'static str,
+                fraction: f64,
+            }
+            let progress = |fraction| {
+                let _ = app.emit(
+                    "background-import-progress",
+                    Progress {
+                        upload_id,
+                        stage: "normalizing",
+                        fraction,
+                    },
+                );
+            };
+            progress(0.0);
+            let (id, temporary, asset) = crate::background_library::prepare_video(
+                &directory, &file_name, &upload, progress,
+            )?;
+            let publish = (|| {
+                let _operation = state
+                    .background_library_operation
+                    .lock()
+                    .map_err(|_| "No se pudo acceder a la biblioteca")?;
+                fs::rename(&temporary, directory.join(&id))
+                    .map_err(|error| format!("No se pudo publicar el video: {error}"))
+            })();
+            if let Err(error) = publish {
+                let _ = fs::remove_dir_all(temporary);
+                let _ = fs::remove_file(&asset.thumbnail_path);
+                return Err(error);
+            }
+            Ok(asset)
+        })();
+        let _ = fs::remove_file(upload);
+        result
     })
     .await
     .map_err(|error| format!("La importación se interrumpió: {error}"))?
@@ -528,6 +654,8 @@ pub struct ProcessingOptionsRequest {
     contrast: u8,
     background_id: Option<String>,
     #[serde(default)]
+    video_resolution: VideoResolution,
+    #[serde(default)]
     mirror_camera: bool,
     #[serde(default)]
     mirror_background: bool,
@@ -553,6 +681,7 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
             brightness: profile.brightness,
             contrast: profile.contrast,
             background_id: profile.background_id.clone(),
+            video_resolution: profile.video_resolution,
             mirror_camera: profile.mirror_camera,
             mirror_background: profile.mirror_background,
             prioritize_frame_rate: profile.prioritize_frame_rate,
@@ -660,7 +789,9 @@ fn prepare_processing_options(
                 .is_some_and(|extension| extension == VIDEO_EXTENSION)
             {
                 let id = safe_background_id(&id)?;
-                BackgroundSource::Video(Arc::new(VideoSource::load(&directory.join(id))?))
+                let mut source = VideoSource::load(&directory.join(id))?;
+                source.preferred_height = options.video_resolution.preferred_height();
+                BackgroundSource::Video(Arc::new(source))
             } else {
                 let image = state
                     .backgrounds
@@ -904,6 +1035,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(request.segmentation_quality, SegmentationQuality::Auto);
+        assert_eq!(request.video_resolution, VideoResolution::Auto);
         assert_eq!(request.camera_brightness_mode, CameraBrightnessMode::Camera);
         assert_eq!(request.camera_brightness, 50);
     }

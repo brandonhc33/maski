@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from "react";
-import { deleteBackgroundImage, saveBackgroundImage } from "../lib/api";
+import { deleteBackgroundImage, saveBackgroundImage, saveBackgroundVideo } from "../lib/api";
 import type { BackgroundAsset, ProcessingOptions } from "../lib/types";
 
 export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch: Partial<ProcessingOptions>) => void) {
   const [backgrounds, setBackgrounds] = useState<BackgroundAsset[]>([]);
   const [backgroundsLoading, setBackgroundsLoading] = useState(true);
   const [backgroundImporting, setBackgroundImporting] = useState(false);
+  const [backgroundProgress, setBackgroundProgress] = useState("");
   const [backgroundDeletingId, setBackgroundDeletingId] = useState("");
   const [backgroundError, setBackgroundError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -21,9 +22,11 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
   async function importBackground(file: File | undefined) {
     if (!file) return;
     setBackgroundImporting(true);
+    setBackgroundProgress("Copiando…");
     setBackgroundError("");
     try {
-      const imported = await saveBackgroundImage(file);
+      const video = file.type.startsWith("video/") || /\.(mp4|webm|mov|mkv)$/i.test(file.name);
+      const imported = video ? await saveBackgroundVideo(file, setBackgroundProgress) : await saveBackgroundImage(file);
       setBackgrounds((current) => [imported, ...current.filter((item) => item.id !== imported.id)]);
       updateOptions({ backgroundId: imported.id, mode: "image" });
     } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
@@ -46,6 +49,6 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
     } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
     finally { setBackgroundDeletingId(""); }
   }
-  return { backgrounds, backgroundsLoading, backgroundImporting, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, importBackground, removeBackground };
+  return { backgrounds, backgroundsLoading, backgroundImporting, backgroundProgress, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, importBackground, removeBackground };
 }
 export type BackgroundsController = ReturnType<typeof useBackgrounds>;

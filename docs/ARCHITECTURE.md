@@ -314,8 +314,13 @@ leyendo `tauri.conf.json`. La vista previa conserva sus JPEG por evento.
 Un video de la biblioteca es una carpeta `<id>.video` con `video.json`
 (FPS, duración y variantes por resolución) y sus archivos normalizados.
 `BackgroundSource::Video` comparte un `VideoSource` por valor: los ajustes se
-reconstruyen con cada slider sin reiniciar el reproductor. El compositor elige
-la variante más pequeña que cubre la salida y lanza `VideoPlayer`: FFmpeg en
+reconstruyen con cada slider sin reiniciar el reproductor. `videoResolution`
+por perfil (`auto`, `720`, `1080`, predeterminado `auto` en perfiles anteriores)
+rellena `preferred_height`: en automático el compositor elige la variante más
+pequeña que cubre la altura de salida; la elección explícita selecciona la caja
+máxima correspondiente (`720.mp4` / `1080.mp4`), aunque la altura real sea menor
+por la proporción del original. Si no existe, recurre a la mayor disponible.
+El compositor lanza `VideoPlayer`: FFmpeg en
 bucle (`-stream_loop -1`), sin audio, con recorte *cover* al tamaño de salida
 y RGBA por stdout. Un hilo lee cada frame en un pool de tres slots, lo publica
 como último frame y marca el ritmo del video; el pipe frena a FFmpeg, que
@@ -323,3 +328,30 @@ decodifica a lo sumo un frame por delante. El compositor sólo consulta el
 último frame, nunca espera: hasta el primero (o si FFmpeg falla, con el error
 en el diagnóstico) publica negro. Cambiar de modo o detener el motor mata
 FFmpeg y recoge el proceso.
+
+La importación de MP4, WebM, MOV y MKV se hace por cuerpos IPC binarios de
+8 MiB: `begin_video_upload` reserva un id seguro para JavaScript y elimina
+`.part` de más de 24 horas; `append_video_upload` comprueba el offset exacto y
+el máximo acumulado de 200 MiB antes de escribir en `backgrounds/uploads`.
+`cancel_video_upload` retira la subida si el frontend falla. Al importar se
+renombra a `.processing` bajo el mutex de biblioteca, para rechazar nuevos
+fragmentos y una segunda importación del mismo id.
+
+`import_background_video` ejecuta `ffprobe`, valida hasta 60 s (medio segundo
+de margen en los metadatos) y codifica con FFmpeg fuera del mutex: una sola
+decodificación y un filtro `fps` / `split` para ambas variantes. Salida H.264
+YUV420P, CRF 23, preset veryfast, sin audio, máximo 30 FPS y 60 s efectivos;
+siempre una caja de hasta 1280×720 y otra de hasta 1920×1080 sólo cuando el
+original supera la primera. Conserva la proporción, sin ampliar ni recortar,
+y redondea a dimensiones pares para H.264. Genera `video.json` y la miniatura
+320×180 con el primer frame; sólo el renombrado `<id>.video.tmp` → `<id>.video`
+se publica bajo el mutex. Un error retira variantes temporales, miniatura y
+subida. El proceso FFmpeg drena stderr y espera su terminación natural.
+
+`background-import-progress` lleva el id de subida, `stage: normalizing` y la
+fracción de FFmpeg; la UI distingue la copia de la normalización y filtra por
+id. El listado incluye carpetas `.video` con `kind`, `videoHeights` (cajas
+máximas disponibles) y `durationSeconds`; reconstruye miniaturas ausentes y
+la eliminación retira la carpeta completa. React conserva assets locales
+para las miniaturas, muestra insignia y duración, y guarda la resolución en
+el perfil. GIF y WebP animado quedan para 7.5.

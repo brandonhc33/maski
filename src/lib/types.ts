@@ -17,6 +17,9 @@ export type BackgroundAsset = {
   id: string;
   name: string;
   dataUrl: string;
+  kind: "image" | "video";
+  videoHeights: number[];
+  durationSeconds: number | null;
 };
 
 export type SystemStatus = {
@@ -55,6 +58,8 @@ export type SegmentationQuality = "auto" | "performance" | "detail";
 /** Control `brightness` de la webcam: sin cambios, manual o automático. */
 export type CameraBrightnessMode = "camera" | "manual" | "auto";
 
+export type VideoResolution = "auto" | "720" | "1080";
+
 export type ProcessingOptions = {
   mode: "transparent" | "blur" | "color" | "image";
   color: string;
@@ -65,6 +70,7 @@ export type ProcessingOptions = {
   brightness: number;
   contrast: number;
   backgroundId: string | null;
+  videoResolution: VideoResolution;
   mirrorCamera: boolean;
   mirrorBackground: boolean;
   prioritizeFrameRate: boolean;

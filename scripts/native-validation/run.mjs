@@ -2,7 +2,7 @@
 // Validación nativa de Maski en Tauri/WebKitGTK mediante WebKitWebDriver.
 //
 // Uso: node scripts/native-validation/run.mjs <escenario...>
-// Escenarios: engine, cycles, errors, diagnostics, download, library, csp, hmr, browsers.
+// Escenarios: engine, cycles, errors, diagnostics, download, library, video, csp, hmr, browsers.
 // `hmr` usa el binario de depuración (MASKI_BINARY=target/debug/maski-app) y Vite.
 // Requisitos: `npx tauri build --no-bundle` (o `cargo build -p maski-app` para
 // `hmr`), WebKitWebDriver, v4l2-ctl, ffmpeg, gdbus, python3 con Pillow/numpy y,
@@ -1125,7 +1125,110 @@ async function hmrScenario() {
   check("src/styles.css queda intacto", fs.readFileSync(stylesheet).equals(original));
 }
 
-const scenarios = { engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
+// Importación real por la UI y reproducción con ambas variantes. Las fuentes
+// son archivos locales; la medición excluye su descarga y la subida por IPC.
+async function videoScenario() {
+  requireIdleHardware();
+  const before = cameraControls();
+  const inputs = [process.env.MASKI_NATIVE_VIDEO_1080, process.env.MASKI_NATIVE_VIDEO_4K];
+  if (inputs.some((file) => !file || !fs.existsSync(file))) throw new Error("Define MASKI_NATIVE_VIDEO_1080 y MASKI_NATIVE_VIDEO_4K con videos de menos de 60 s");
+  const app = await launch();
+  const frames = [];
+  try {
+    await waitReady(app);
+    await app.run(`
+      await __mv.selectTab("Fondo"); __mv.button("Imagen").click();
+      await __mv.until(() => document.querySelector('input[type=file]'));
+      window.__videoProgress = [];
+      const callback = window.__TAURI_INTERNALS__.transformCallback(({ payload }) => window.__videoProgress.push({ at: performance.now(), ...payload }));
+      await __mv.invoke("plugin:event|listen", { event: "background-import-progress", target: { kind: "Any" }, handler: callback });
+      return true;`);
+    const paths = libraryPaths(app.dirs);
+    const rejected = await app.run(`
+      const transfer = new DataTransfer(); transfer.items.add(new File(["video corrupto"], "corrupto.mp4", { type: "video/mp4" }));
+      const input = document.querySelector('input[type=file]'); input.files = transfer.files; input.dispatchEvent(new Event("change", { bubbles: true }));
+      await __mv.until(() => document.querySelector('.panel-section > [role=alert]'), 5000);
+      await __mv.until(() => !__mv.button("Importar imagen o video")?.disabled, 5000);
+      return document.querySelector('.panel-section > [role=alert]')?.textContent;`);
+    check("Video corrupto rechazado sin subida ni temporales", Boolean(rejected) && fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0
+      && !fs.readdirSync(paths.backgrounds).some((name) => name.endsWith(".tmp")), rejected);
+    for (const source of inputs) {
+      const bytes = fs.readFileSync(source);
+      const previous = await app.run("return (await __mv.invoke('list_background_images')).map((asset) => asset.id);");
+      const outcome = await app.run(`
+        const [name, base64, previous] = arguments;
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], name, { type: "video/mp4" }));
+        const input = document.querySelector('input[type=file]'); input.files = transfer.files;
+        const started = performance.now();
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await __mv.sleep(20);
+        const done = await __mv.until(() => __mv.button("Importar imagen o video") && !__mv.button("Importar imagen o video").disabled, 120000, 20);
+        const asset = (await __mv.invoke("list_background_images")).find((asset) => !previous.includes(asset.id));
+        const imported = asset ? { asset, ms: performance.now() - started } : null;
+        const progress = window.__videoProgress.filter((event) => event.uploadId === window.__videoProgress.at(-1)?.uploadId);
+        const first = progress[0]; const last = progress.filter((event) => event.fraction === 1).at(-1);
+        const error = document.querySelector('.panel-section > [role=alert]')?.textContent ?? "";
+        await __mv.until(() => document.querySelector('.background-item.active img')?.complete, 5000);
+        return { done, error, imported, progress: progress.map((event) => event.fraction), normalizingMs: last && first ? last.at - first.at : null,
+          thumbnail: document.querySelector('.background-item.active img')?.naturalWidth,
+          badge: document.querySelector('.background-item.active .video-badge')?.textContent };`, path.basename(source), bytes.toString("base64"), previous);
+      check(`Importación nativa ${path.basename(source)}`, outcome.done && !outcome.error && outcome.imported?.asset.kind === "video", JSON.stringify(outcome));
+      if (!outcome.imported) throw new Error(outcome.error || "Importación sin resultado");
+      const { asset, ms } = outcome.imported;
+      const dir = path.join(paths.backgrounds, asset.id);
+      const manifest = JSON.parse(fs.readFileSync(path.join(dir, "video.json"), "utf8"));
+      const sizes = manifest.variants.map((variant) => ({ ...variant, bytes: fs.statSync(path.join(dir, variant.file)).size }));
+      log(`${path.basename(source)} · original ${bytes.length} bytes · normalización/sondeo ${outcome.normalizingMs?.toFixed(0)} ms · importación con copia ${ms.toFixed(0)} ms · variantes ${JSON.stringify(sizes)}`);
+      check("Dos variantes, miniatura e insignia", asset.videoHeights.join() === "720,1080" && outcome.thumbnail === 320 && Boolean(outcome.badge));
+      check("Progreso de normalización recibido", outcome.progress.length >= 2 && outcome.progress.includes(1));
+      check("Subida y temporales retirados", fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0 && !fs.readdirSync(paths.backgrounds).some((name) => name.endsWith(".tmp")));
+      for (const variant of sizes) {
+        const encoded = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-of", "json", path.join(dir, variant.file)], { encoding: "utf8" }));
+        check(`Variante ${variant.file} H.264 sin audio`, encoded.streams.length === 1 && encoded.streams[0].codec_name === "h264" && manifest.fps <= 30);
+      }
+    }
+    fs.writeFileSync(path.join(work, "video-biblioteca.png"), Buffer.from(await wd("GET", `/session/${app.id}/screenshot`), "base64"));
+    await app.run(`
+      await __mv.selectTab("Cámara");
+      const fluidez = __mv.button("Fluidez"); if (fluidez.getAttribute("aria-pressed") !== "true") fluidez.click();
+      await __mv.selectTab("Fondo"); await __mv.sleep(300);
+      __mv.button("Iniciar cámara").click();
+      return await __mv.until(async () => (await __mv.state()) === "running", 30000);`);
+    for (const resolution of ["720", "1080", "auto"]) {
+      await app.run(`
+        const select = [...document.querySelectorAll('.background-library select')][0];
+        __mv.setSelect(select, arguments[0]);
+        return await __mv.until(async () => (await __mv.invoke("get_preferences")).profiles.some((profile) => profile.videoResolution === arguments[0]), 5000);`, resolution);
+      await sleep(3000);
+      const decoders = childrenOf(app.pid).filter((child) => child.comm === "ffmpeg");
+      const commands = decoders.map((child) => fs.readFileSync(`/proc/${child.pid}/cmdline`, "utf8").replaceAll("\0", " "));
+      const expected = resolution === "1080" ? "1080.mp4" : "720.mp4";
+      check(`Selector ${resolution} cambia el decodificador`, commands.length === 1 && commands[0].includes(`/${expected}`), commands.join(" | "));
+      const engine = await app.run("return await __mv.invoke('get_engine_status');");
+      check(`Reproducción ${resolution} conserva el motor y la vista previa`, engine.state === "running" && engine.fps >= 27 && (await app.exec("return document.querySelector('img.effect-preview').naturalWidth;")) > 0, `${engine.fps} FPS · ${engine.backend}`);
+      const frame = path.join(work, `salida-video-${resolution}.png`); frames.push(frame);
+      captureOutputFrame(frame);
+      const points = [[20, 20], [1260, 20], [20, 700], [1260, 700]];
+      const pixels = pixelsOf(frame, points);
+      check(`Salida ${resolution} contiene el video`, pixels.some((pixel) => pixel.some((channel) => channel > 20)), JSON.stringify(pixels));
+    }
+    const first = path.join(work, "salida-movimiento-1.png"); frames.push(first); captureOutputFrame(first);
+    await sleep(2000);
+    const second = path.join(work, "salida-movimiento-2.png"); frames.push(second); captureOutputFrame(second);
+    const movement = Number(execFileSync("python3", ["-c", "from PIL import Image,ImageChops,ImageStat\nimport sys\na=Image.open(sys.argv[1]).crop((0,0,200,720)).convert('RGB')\nb=Image.open(sys.argv[2]).crop((0,0,200,720)).convert('RGB')\nprint(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3)", first, second], { encoding: "utf8" }));
+    check("El fondo avanza entre capturas", movement > 0.5, `diferencia media ${movement.toFixed(2)}`);
+    await app.run("await __mv.invoke('stop_engine'); return true;");
+    check("Detener recoge el decodificador", !childrenOf(app.pid).some((child) => child.comm === "ffmpeg"));
+  } finally {
+    await app.close();
+    if (process.env.MASKI_NATIVE_KEEP_FRAMES !== "1") for (const frame of frames) fs.rmSync(frame, { force: true });
+    check("Controles restaurados", JSON.stringify(cameraControls()) === JSON.stringify(before), controlsText(cameraControls()));
+    check("Nodos libres después del video", nodesFree());
+  }
+}
+
+const scenarios = { video: videoScenario, engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
 const selected = process.argv.slice(2);
 if (!selected.length || selected.some((name) => !scenarios[name])) {
   console.error(`Escenarios: ${Object.keys(scenarios).join(", ")}`);

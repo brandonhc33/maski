@@ -6,6 +6,16 @@ pub struct BackgroundAsset {
     pub id: String,
     pub name: String,
     pub thumbnail_path: String,
+    pub kind: BackgroundKind,
+    pub video_heights: Vec<u32>,
+    pub duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundKind {
+    Image,
+    Video,
 }
 
 #[derive(Debug, Clone, Serialize)]

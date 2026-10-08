@@ -1,7 +1,9 @@
 use crate::{
     background_cache::{decode_background, decode_background_bytes, safe_background_id},
+    background_video::{VideoManifest, VideoSource},
     resize::RgbaResizer,
-    types::BackgroundAsset,
+    types::{BackgroundAsset, BackgroundKind},
+    video_import,
 };
 use image::RgbaImage;
 use std::{
@@ -118,6 +120,9 @@ fn asset(directory: &Path, id: &str, thumbnail: &Path) -> BackgroundAsset {
         id: id.into(),
         name,
         thumbnail_path: thumbnail.to_string_lossy().into_owned(),
+        kind: BackgroundKind::Image,
+        video_heights: Vec::new(),
+        duration_seconds: None,
     }
 }
 
@@ -127,11 +132,12 @@ pub(crate) fn list(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file()
-                && matches!(
-                    path.extension().and_then(|ext| ext.to_str()),
-                    Some("png" | "jpg" | "jpeg" | "webp")
-                )
+            (path.is_dir() && path.extension().is_some_and(|ext| ext == "video"))
+                || (path.is_file()
+                    && matches!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("png" | "jpg" | "jpeg" | "webp")
+                    ))
         })
         .collect();
     paths.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
@@ -140,6 +146,13 @@ pub(crate) fn list(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
         let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
+        if path.is_dir() {
+            match video_asset(directory, id) {
+                Ok(asset) => assets.push(asset),
+                Err(error) => crate::diagnostics::record_error(&format!("Video de {id}: {error}")),
+            }
+            continue;
+        }
         let thumbnail = thumbnail_path(directory, id);
         let prepared = if thumbnail.is_file() {
             Ok(thumbnail)
@@ -196,8 +209,13 @@ pub(crate) fn save(
 
 pub(crate) fn delete(directory: &Path, id: &str) -> Result<(), String> {
     let id = safe_background_id(id)?;
-    fs::remove_file(directory.join(id))
-        .map_err(|error| format!("No se pudo eliminar la imagen: {error}"))?;
+    let path = directory.join(id);
+    if path.extension().is_some_and(|ext| ext == "video") {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+    .map_err(|error| format!("No se pudo eliminar el fondo: {error}"))?;
     if let Err(error) = fs::remove_file(thumbnail_path(directory, id))
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -206,6 +224,91 @@ pub(crate) fn delete(directory: &Path, id: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Prepara el video sin bloquear las operaciones de la biblioteca. La carpeta
+/// temporal sólo se publica con el mutex tomado en el comando.
+pub(crate) fn prepare_video(
+    directory: &Path,
+    file_name: &str,
+    upload: &Path,
+    progress: impl FnMut(f64),
+) -> Result<(String, PathBuf, BackgroundAsset), String> {
+    let probe = video_import::probe(upload)?;
+    video_import::validate(&probe)?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("No se pudo generar el identificador: {error}"))?
+        .as_nanos();
+    let id = format!(
+        "{timestamp}{:06}-{}.video",
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        safe_file_stem(file_name)
+    );
+    let temporary = directory.join(format!("{id}.tmp"));
+    fs::create_dir(&temporary).map_err(|error| format!("No se pudo preparar el video: {error}"))?;
+    let result = (|| {
+        let manifest = video_import::normalize(upload, &temporary, &probe, progress)?;
+        fs::write(
+            temporary.join("video.json"),
+            serde_json::to_vec(&manifest).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| format!("No se pudo guardar el manifiesto: {error}"))?;
+        let first = &manifest.variants[0];
+        let frame =
+            video_import::first_frame(&temporary.join(&first.file), first.width, first.height)?;
+        let thumbnail = write_thumbnail(directory, &id, &frame)?;
+        Ok(video_metadata(asset(directory, &id, &thumbnail), &manifest))
+    })();
+    match result {
+        Ok(asset) => Ok((id, temporary, asset)),
+        Err(error) => {
+            let _ = fs::remove_dir_all(temporary);
+            let _ = fs::remove_file(thumbnail_path(directory, &id));
+            Err(error)
+        }
+    }
+}
+
+fn video_metadata(mut asset: BackgroundAsset, manifest: &VideoManifest) -> BackgroundAsset {
+    asset.kind = BackgroundKind::Video;
+    // Las opciones describen las cajas máximas, también en videos verticales.
+    asset.video_heights = manifest
+        .variants
+        .iter()
+        .map(|variant| match variant.file.as_str() {
+            "720.mp4" => 720,
+            "1080.mp4" => 1080,
+            _ => variant.height,
+        })
+        .collect();
+    asset.video_heights.sort_unstable();
+    asset.video_heights.dedup();
+    asset.duration_seconds = Some(manifest.duration_seconds);
+    asset
+}
+
+fn video_asset(directory: &Path, id: &str) -> Result<BackgroundAsset, String> {
+    let path = directory.join(id);
+    let source = VideoSource::load(&path)?;
+    let manifest: VideoManifest = serde_json::from_slice(
+        &fs::read(path.join("video.json")).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let thumbnail = thumbnail_path(directory, id);
+    if !thumbnail.is_file() {
+        let first = source.variant_for(0);
+        // El tamaño del primer frame conserva su proporción para el cover.
+        let dimensions = manifest
+            .variants
+            .iter()
+            .find(|variant| path.join(&variant.file) == first.path)
+            .ok_or("Falta la variante de la miniatura")?;
+        let frame = video_import::first_frame(&first.path, dimensions.width, dimensions.height)?;
+        write_thumbnail(directory, id, &frame)?;
+    }
+    Ok(video_metadata(asset(directory, id, &thumbnail), &manifest))
 }
 
 #[cfg(test)]
@@ -241,6 +344,56 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn imports_lists_regenerates_and_deletes_video_directories() {
+        use crate::background_video::tests::{ffmpeg_available, write_test_video};
+        if !ffmpeg_available() {
+            return;
+        }
+        let directory = TempDirectory::new();
+        let original = directory.0.join("original.mp4");
+        write_test_video(&original, 64, 36, 30, 12);
+        let (id, temporary, saved) =
+            prepare_video(&directory.0, "mi video.mp4", &original, |_| {}).unwrap();
+        assert!(list(&directory.0).unwrap().is_empty());
+        fs::rename(temporary, directory.0.join(&id)).unwrap();
+        let assets = list(&directory.0).unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].name, "mi video");
+        assert!(matches!(assets[0].kind, BackgroundKind::Video));
+        assert_eq!(assets[0].video_heights, [720]);
+        assert!((assets[0].duration_seconds.unwrap() - 0.4).abs() < 0.05);
+        fs::remove_file(&saved.thumbnail_path).unwrap();
+        assert_eq!(list(&directory.0).unwrap().len(), 1);
+        let thumbnail = image::open(&saved.thumbnail_path).unwrap();
+        assert_eq!((thumbnail.width(), thumbnail.height()), THUMBNAIL_SIZE);
+        delete(&directory.0, &id).unwrap();
+        assert!(!directory.0.join(id).exists());
+        assert!(!Path::new(&saved.thumbnail_path).exists());
+        assert!(original.exists());
+        assert!(
+            prepare_video(
+                &directory.0,
+                "corrupto.mp4",
+                &original.with_extension("missing"),
+                |_| {}
+            )
+            .is_err()
+        );
+        assert!(list(&directory.0).unwrap().is_empty());
+        // Un fallo al publicar la miniatura retira también las variantes.
+        fs::remove_dir_all(directory.0.join("thumbnails")).unwrap();
+        fs::write(directory.0.join("thumbnails"), b"bloquea la carpeta").unwrap();
+        assert!(prepare_video(&directory.0, "fallido.mp4", &original, |_| {}).is_err());
+        assert!(
+            !fs::read_dir(&directory.0)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"))
+        );
+        assert!(original.exists());
     }
 
     #[test]

@@ -32,6 +32,28 @@ pub enum CameraBrightnessMode {
     Auto,
 }
 
+/// Variante del fondo de video elegida por perfil.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoResolution {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "720")]
+    Hd,
+    #[serde(rename = "1080")]
+    FullHd,
+}
+
+impl VideoResolution {
+    pub(crate) fn preferred_height(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::Hd => Some(720),
+            Self::FullHd => Some(1080),
+        }
+    }
+}
+
 fn default_camera_brightness() -> u8 {
     50
 }
@@ -59,6 +81,8 @@ pub struct CameraProfile {
     #[serde(default = "default_tone")]
     pub contrast: u8,
     pub background_id: Option<String>,
+    #[serde(default)]
+    pub video_resolution: VideoResolution,
     #[serde(default)]
     pub mirror_camera: bool,
     #[serde(default)]
@@ -265,6 +289,7 @@ mod tests {
             brightness: 100,
             contrast: 100,
             background_id: None,
+            video_resolution: VideoResolution::Auto,
             mirror_camera: false,
             mirror_background: false,
             prioritize_frame_rate: false,
@@ -297,9 +322,27 @@ mod tests {
         .unwrap();
 
         assert_eq!(profile.temporal_smoothing, 65);
+        assert_eq!(profile.video_resolution, VideoResolution::Auto);
         assert_eq!(profile.segmentation_quality, SegmentationQuality::Auto);
         assert_eq!(profile.camera_brightness_mode, CameraBrightnessMode::Camera);
         assert_eq!(profile.camera_brightness, 50);
+    }
+
+    #[test]
+    fn video_resolution_round_trips_and_selects_the_requested_variant() {
+        for (value, name, height) in [
+            (VideoResolution::Auto, "auto", None),
+            (VideoResolution::Hd, "720", Some(720)),
+            (VideoResolution::FullHd, "1080", Some(1080)),
+        ] {
+            let json = serde_json::to_value(value).unwrap();
+            assert_eq!(json, name);
+            assert_eq!(
+                serde_json::from_value::<VideoResolution>(json).unwrap(),
+                value
+            );
+            assert_eq!(value.preferred_height(), height);
+        }
     }
 
     #[test]

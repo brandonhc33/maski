@@ -19,6 +19,7 @@ export function createProcessingOptions(source: Partial<ProcessingOptions> = {})
     brightness: percentage(source.brightness ?? 100, 50, 150),
     contrast: percentage(source.contrast ?? 100, 50, 150),
     backgroundId: source.backgroundId ?? null,
+    videoResolution: source.videoResolution === "720" || source.videoResolution === "1080" ? source.videoResolution : "auto",
     mirrorCamera: source.mirrorCamera ?? false,
     mirrorBackground: source.mirrorBackground ?? false,
     prioritizeFrameRate: source.prioritizeFrameRate ?? false,

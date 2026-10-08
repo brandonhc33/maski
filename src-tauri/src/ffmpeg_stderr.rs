@@ -2,7 +2,7 @@
 use std::{
     collections::VecDeque,
     io::{self, Read},
-    process::Child,
+    process::{Child, ExitStatus},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
 };
@@ -79,6 +79,15 @@ impl FfmpegCapture {
         self.child.try_wait().ok().flatten().is_some()
     }
 
+    /// Espera la terminación natural y recoge el lector sin matar al hijo.
+    pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.child.wait()?;
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        Ok(status)
+    }
+
     pub(crate) fn finish(&mut self) -> Option<String> {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -124,6 +133,19 @@ mod tests {
         assert!(process.tail.lock().unwrap().0.len() <= MAX_STDERR_BYTES);
         assert!(process.reader.is_none());
         assert!(process.child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn waits_for_natural_exit_and_keeps_the_error_tail() {
+        let child = Command::new("sh")
+            .args(["-c", "printf 'error final' >&2; exit 7"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut process = FfmpegCapture::new(child).unwrap();
+        assert_eq!(process.wait().unwrap().code(), Some(7));
+        assert!(process.reader.is_none());
+        assert_eq!(process.finish().as_deref(), Some("error final"));
     }
 
     #[test]

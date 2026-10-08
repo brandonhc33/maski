@@ -168,3 +168,4 @@ input[type="range"] { width: 100%; margin: 0; accent-color: #8a62ee; }
 .download-progress progress { width: 100%; accent-color: var(--accent); }
 
 .diagnostics-error { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; }
+.video-badge { position: absolute; left: 5px; bottom: 5px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 5px; border-radius: 4px; background: rgba(10,12,18,.85); color: #fff; font-size: 10px; pointer-events: none; }

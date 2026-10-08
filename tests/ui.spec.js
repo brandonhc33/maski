@@ -57,14 +57,30 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
           case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
           case "list_video_devices": return [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
           case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
-          case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, thumbnailPath: `/library/thumbnails/bg-${index}.png` }));
+          case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/thumbnails/bg-${index}.png` }));
           case "save_background_image": {
             if (window.__MASKI_TEST__.failNextImport) {
               window.__MASKI_TEST__.failNextImport = false;
               throw "No se pudo decodificar el fondo: imagen corrupta";
             }
             if (!(args instanceof Uint8Array)) throw "La importación requiere bytes binarios";
-            return { id: "bg-imported", name: "Fondo año", thumbnailPath: "/library/thumbnails/bg-imported.png" };
+            return { id: "bg-imported", name: "Fondo año", kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: "/library/thumbnails/bg-imported.png" };
+          }
+          case "begin_video_upload": return 42;
+          case "cancel_video_upload": return;
+          case "append_video_upload": {
+            if (!(args instanceof Uint8Array)) throw "La subida requiere bytes binarios";
+            if (window.__MASKI_TEST__.holdChunk) {
+              window.__MASKI_TEST__.holdChunk = false;
+              await new Promise((resolve) => { window.__MASKI_TEST__.releaseChunk = resolve; });
+            }
+            return;
+          }
+          case "import_background_video": {
+            window.__MASKI_TEST__.emit("background-import-progress", { uploadId: args.uploadId, stage: "normalizing", fraction: 0.4 });
+            if (window.__MASKI_TEST__.holdImport) await new Promise((resolve) => { window.__MASKI_TEST__.releaseImport = resolve; });
+            if (window.__MASKI_TEST__.failVideo) throw "El video dura 62 s; el máximo es 60 s";
+            return { id: "bg-video.video", name: "Parque", kind: "video", videoHeights: window.__MASKI_TEST__.videoOnly720 ? [720] : [720, 1080], durationSeconds: 12, thumbnailPath: "/library/thumbnails/bg-video.png" };
           }
           case "delete_background_image": return;
           case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet];
@@ -369,11 +385,11 @@ test("la biblioteca carga sin retrasar cámaras, modelos ni perfiles", async ({ 
   await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
   await expect(page.getByRole("combobox", { name: "Cámara", exact: true })).toHaveValue("/dev/video0");
   await expect(page.getByRole("status").filter({ hasText: "Cargando biblioteca y preparando miniaturas…" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Importar imagen local" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeDisabled();
   await page.evaluate(() => window.__MASKI_TEST__.releaseLibrary());
   await expect(page.locator(".background-tile")).toHaveCount(30);
-  await expect(page.getByRole("button", { name: "Importar imagen local" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
@@ -432,4 +448,54 @@ test("la CSP de producción permite app, assets y vista previa y bloquea imágen
   expect(await page.evaluate(() => window.__CSP_VIOLATIONS__)).toEqual([]);
   await page.evaluate(() => { const image = new Image(); image.src = "https://example.invalid/maski-test.png"; document.body.append(image); });
   await expect.poll(() => page.evaluate(() => window.__CSP_VIOLATIONS__.some(({ uri }) => uri === "https://example.invalid/maski-test.png"))).toBe(true);
+});
+
+
+test("importar un video usa fragmentos, muestra progreso y guarda la variante por perfil", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeEnabled();
+  await page.evaluate(() => { window.__MASKI_TEST__.holdChunk = true; window.__MASKI_TEST__.holdImport = true; });
+  await page.locator('input[type="file"]').setInputFiles({ name: "Parque.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(9 * 1024 * 1024, 1) });
+  await expect(page.getByRole("button", { name: "Copiando 0 %" })).toBeDisabled();
+  await page.evaluate(() => window.__MASKI_TEST__.releaseChunk());
+  await expect(page.getByRole("button", { name: "Normalizando 40 %" })).toBeDisabled();
+  await page.evaluate(() => window.__MASKI_TEST__.emit("background-import-progress", { uploadId: 99, stage: "normalizing", fraction: 0.9 }));
+  await expect(page.getByRole("button", { name: "Normalizando 40 %" })).toBeDisabled();
+  const chunks = await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "append_video_upload")
+    .map(({ args, options }) => ({ binary: args instanceof Uint8Array, length: args.length, headers: options.headers })));
+  expect(chunks).toEqual([
+    { binary: true, length: 8 * 1024 * 1024, headers: { "x-maski-upload-id": "42", "x-maski-offset": "0" } },
+    { binary: true, length: 1024 * 1024, headers: { "x-maski-upload-id": "42", "x-maski-offset": String(8 * 1024 * 1024) } },
+  ]);
+  await page.evaluate(() => window.__MASKI_TEST__.releaseImport());
+  await expect(page.getByLabel("Video, 12 segundos", { exact: true })).toHaveText("0:12");
+  const resolution = page.getByRole("combobox", { name: "Resolución del video" });
+  await expect(resolution).toHaveValue("auto");
+  await assertWindowFits(page);
+  await resolution.selectOption("1080");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "save_profile").at(-1).args.profile.videoResolution)).toBe("1080");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "set_processing_options").at(-1).args.options.videoResolution)).toBe("1080");
+  await resolution.selectOption("720");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "save_profile").at(-1).args.profile.videoResolution)).toBe("720");
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command, args }) => command === "plugin:event|unlisten" && args.event === "background-import-progress").length)).toBe(1);
+});
+
+test("un video sin variante 1080 la deshabilita y un fallo de importación permite reintentar", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeEnabled();
+  const file = { name: "Parque.webm", mimeType: "video/webm", buffer: Buffer.from("video") };
+  await page.evaluate(() => window.__MASKI_TEST__.failVideo = true);
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await expect(page.getByRole("alert")).toHaveText("El video dura 62 s; el máximo es 60 s");
+  await expect(page.getByRole("combobox", { name: "Resolución del video" })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.some(({ command, args }) => command === "cancel_video_upload" && args.uploadId === 42))).toBe(true);
+  await page.evaluate(() => { window.__MASKI_TEST__.failVideo = false; window.__MASKI_TEST__.videoOnly720 = true; });
+  await page.locator('input[type="file"]').setInputFiles(file);
+  const resolution = page.getByRole("combobox", { name: "Resolución del video" });
+  await expect(resolution).toBeVisible();
+  await expect(resolution.locator('option[value="1080"]')).toHaveAttribute("disabled", "");
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

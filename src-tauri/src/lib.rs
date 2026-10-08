@@ -15,10 +15,12 @@ mod resize;
 mod state;
 mod tray;
 mod types;
+mod video_import;
 
 use commands::{
-    delete_background_image, delete_profile, download_model, export_diagnostics, get_engine_status,
-    get_preferences, get_recent_errors, get_system_status, get_virtual_camera_command,
+    append_video_upload, begin_video_upload, cancel_video_upload, delete_background_image,
+    delete_profile, download_model, export_diagnostics, get_engine_status, get_preferences,
+    get_recent_errors, get_system_status, get_virtual_camera_command, import_background_video,
     list_background_images, list_models, list_video_devices, list_video_formats,
     save_background_image, save_profile, select_model, set_processing_options, start_engine,
     stop_engine,
@@ -75,6 +77,10 @@ pub fn run() {
             set_processing_options,
             list_background_images,
             save_background_image,
+            begin_video_upload,
+            cancel_video_upload,
+            append_video_upload,
+            import_background_video,
             delete_background_image,
             get_preferences,
             save_profile,
