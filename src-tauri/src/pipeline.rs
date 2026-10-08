@@ -1,5 +1,8 @@
 use crate::{
-    capture::{CameraBrightness, CaptureSession, CaptureTarget, ExposureUpdate, FrameRateExposure},
+    capture::{
+        AutomaticExposure, CameraBrightness, CaptureSession, CaptureTarget, ExposureUpdate,
+        FrameRateExposure,
+    },
     frame_pool::FramePool,
     models::ModelDescriptor,
     output::VirtualCameraOutput,
@@ -2221,22 +2224,27 @@ mod tests {
             Ok(percent) => CameraBrightnessSetting::Manual(percent.parse().unwrap()),
             Err(_) => CameraBrightnessSetting::Unchanged,
         };
-        let brightness_control = |path: &str| match v4l::Device::with_path(path)
+        // brightness y auto_exposure de la webcam, para comprobar que se restauran.
+        let camera_path = physical.path.clone();
+        let camera_control = move |id: u32| match v4l::Device::with_path(&camera_path)
             .unwrap()
-            .control(0x0098_0900)
+            .control(id)
             .unwrap()
             .value
         {
             v4l::control::Value::Integer(value) => value,
-            other => panic!("brillo inesperado: {other:?}"),
+            other => panic!("control inesperado: {other:?}"),
         };
-        let original_brightness = brightness_control(&physical.path);
+        let original_controls = (camera_control(0x0098_0900), camera_control(0x009a_0901));
         let settings = Arc::new(RwLock::new(NativeEffectSettings {
             prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
             rvm_input,
             camera_brightness,
             ..NativeEffectSettings::default()
         }));
+        // Revisión de exposición en vivo: cambia Fluidez cada diez segundos.
+        let toggle_fluidity = std::env::var_os("MASKI_SOAK_TOGGLE_FLUIDITY").is_some();
+        let mut next_fluidity_toggle = Duration::from_secs(10);
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
             selected_camera: Some(physical.path.clone()),
@@ -2271,11 +2279,12 @@ mod tests {
         while started.elapsed() < Duration::from_secs(duration_seconds) {
             let remaining = Duration::from_secs(duration_seconds).saturating_sub(started.elapsed());
             // Con brillo de webcam se muestrea más a menudo para ver su trayectoria.
-            let interval = if camera_brightness == CameraBrightnessSetting::Unchanged {
-                30
-            } else {
-                5
-            };
+            let interval =
+                if camera_brightness == CameraBrightnessSetting::Unchanged && !toggle_fluidity {
+                    30
+                } else {
+                    5
+                };
             thread::sleep(remaining.min(Duration::from_secs(interval)));
             let measured_fps = engine.lock().unwrap().fps;
             if started.elapsed() >= Duration::from_secs(10) {
@@ -2286,12 +2295,32 @@ mod tests {
                 rss_samples.push(rss_kib);
             }
             eprintln!(
-                "soak: {} s, {measured_fps} FPS, RSS {} KiB, brillo {:?}, luminancia {:?}",
+                "soak: {} s, {measured_fps} FPS, RSS {} KiB, brillo {:?}, luminancia {:?}, modo de exposición {}",
                 started.elapsed().as_secs(),
                 current_rss_kib().unwrap_or_default(),
                 handle.camera_brightness(),
-                handle.person_luma().map(|luma| luma.round())
+                handle.person_luma().map(|luma| luma.round()),
+                camera_control(0x009a_0901)
             );
+            if toggle_fluidity {
+                let prioritize_fps = settings.read().unwrap().prioritize_frame_rate;
+                let mode = camera_control(0x009a_0901);
+                assert!(
+                    if prioritize_fps {
+                        mode == 1
+                    } else {
+                        [0, 3].contains(&mode)
+                    },
+                    "Fluidez {prioritize_fps} no se aplicó: modo {mode}"
+                );
+                if started.elapsed() >= next_fluidity_toggle
+                    && started.elapsed() < Duration::from_secs(duration_seconds)
+                {
+                    settings.write().unwrap().prioritize_frame_rate = !prioritize_fps;
+                    eprintln!("cambio en vivo: Fluidez {}", !prioritize_fps);
+                    next_fluidity_toggle += Duration::from_secs(10);
+                }
+            }
         }
         assert!(engine.lock().unwrap().message.contains("Modelo cambiado"));
         let backend = engine.lock().unwrap().backend.clone();
@@ -2299,8 +2328,11 @@ mod tests {
         let rvm_width = handle.rvm_width();
         engine.lock().unwrap().state = EngineState::Stopping;
         handle.stop();
-        // Detener restaura el brillo que tenía la cámara.
-        assert_eq!(brightness_control(&physical.path), original_brightness);
+        // Detener restaura el brillo y el modo de exposición de la cámara.
+        assert_eq!(
+            (camera_control(0x0098_0900), camera_control(0x009a_0901)),
+            original_controls
+        );
         let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
         let max_fps = fps_samples.iter().copied().max().unwrap_or_default();
         let average_fps = fps_samples.iter().map(|value| *value as u64).sum::<u64>() as f64
@@ -2327,9 +2359,15 @@ mod tests {
             RvmInputPolicy::Automatic => RvmInput::BASE,
         };
         assert_eq!(rvm_width, expected.width);
+        // Sin Fluidez la cámara puede bajar los FPS con poca luz; sólo en ese
+        // caso tiene sentido relajar el mínimo.
+        let required_fps = std::env::var("MASKI_SOAK_MIN_FPS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(27);
         assert!(
-            min_fps >= 27,
-            "el pipeline no sostuvo 30 FPS (tolerancia del 10%)"
+            min_fps >= required_fps,
+            "el pipeline no sostuvo {required_fps} FPS"
         );
         assert!(
             rss_delta_kib <= 64 * 1024,
@@ -2449,6 +2487,10 @@ fn run_pipeline(
     let mut brightness = None::<CameraBrightness>;
     let mut brightness_unavailable = false;
     let mut brightness_settling = false;
+    // Sin Fluidez la cámara elige la exposición: mejor imagen con poca luz a
+    // costa de FPS. También se restaura al soltarla.
+    let mut auto_exposure = None::<AutomaticExposure>;
+    let mut auto_exposure_unavailable = false;
     if config
         .settings
         .read()
@@ -2459,6 +2501,14 @@ fn run_pipeline(
             Err(error) => {
                 exposure_unavailable = true;
                 publish_exposure_message(&config.engine, config.app.as_ref(), &error);
+            }
+        }
+    } else {
+        match AutomaticExposure::apply(&config.camera_path) {
+            Ok(applied) => auto_exposure = Some(applied),
+            Err(error) => {
+                auto_exposure_unavailable = true;
+                publish_auto_exposure_message(&config.engine, config.app.as_ref(), &error);
             }
         }
     }
@@ -2718,6 +2768,8 @@ fn run_pipeline(
                 );
                 exposure = None;
                 exposure_unavailable = false;
+                auto_exposure = None;
+                auto_exposure_unavailable = false;
                 brightness = None;
                 brightness_unavailable = false;
                 next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
@@ -2743,27 +2795,51 @@ fn run_pipeline(
             .read()
             .map(|value| value.clone())
             .unwrap_or_default();
+        // Se suelta un control antes de aplicar el otro: cada uno restaura el
+        // modo que encontró y ambos parten del estado original de la cámara.
+        let mut restart_capture = false;
         if !settings.prioritize_frame_rate {
-            exposure = None;
+            // Soltar Fluidez también cambia el modo. Aunque apply encuentre
+            // ya el automático restaurado, la LifeCam necesita otro stream.
+            restart_capture = exposure.take().is_some();
             exposure_unavailable = false;
+            if auto_exposure.is_none() && !auto_exposure_unavailable {
+                match AutomaticExposure::apply(&current_camera_path) {
+                    Ok(applied) => {
+                        restart_capture |= applied.changed();
+                        auto_exposure = Some(applied);
+                    }
+                    Err(error) => {
+                        auto_exposure_unavailable = true;
+                        publish_auto_exposure_message(&config.engine, config.app.as_ref(), &error);
+                    }
+                }
+            }
         } else if exposure.is_none() && !exposure_unavailable {
+            restart_capture = auto_exposure
+                .take()
+                .is_some_and(|control| control.changed());
+            auto_exposure_unavailable = false;
             match FrameRateExposure::apply(&current_camera_path, config.fps) {
                 Ok(applied) => {
                     exposure = Some(applied);
-                    respawn_capture(
-                        &mut capture,
-                        (config.width, config.height, config.fps),
-                        &current_camera_path,
-                        &stop,
-                        &metrics,
-                    );
-                    last_capture_frame = Instant::now();
+                    restart_capture = true;
                 }
                 Err(error) => {
                     exposure_unavailable = true;
                     publish_exposure_message(&config.engine, config.app.as_ref(), &error);
                 }
             }
+        }
+        if restart_capture {
+            respawn_capture(
+                &mut capture,
+                (config.width, config.height, config.fps),
+                &current_camera_path,
+                &stop,
+                &metrics,
+            );
+            last_capture_frame = Instant::now();
         }
         // Al volver a «Sin cambios», desconectar o detener, soltar el control
         // restaura el brillo que tenía la cámara.
@@ -2911,6 +2987,7 @@ fn run_pipeline(
 
     stop.store(true, Ordering::Release);
     drop(exposure);
+    drop(auto_exposure);
     drop(brightness);
     if let Some(capture) = capture.take() {
         capture.stop();
@@ -2990,21 +3067,32 @@ fn respawn_capture(
     stop: &Arc<AtomicBool>,
     metrics: &SharedStageMetrics,
 ) {
-    if let Some(session) = capture.take() {
-        session.stop();
-    }
-    *capture = CaptureSession::spawn(
+    let frames = capture.take().and_then(CaptureSession::stop_and_recycle);
+    *capture = CaptureSession::spawn_with_frames(
         width,
         height,
         fps,
         camera_path,
         Arc::clone(stop),
         Arc::clone(metrics),
+        frames,
     )
     .ok();
     if let Ok(mut metrics) = metrics.lock() {
         metrics.clear(&[Stage::Capture]);
     }
+}
+
+fn publish_auto_exposure_message(
+    engine: &Arc<Mutex<EngineStatus>>,
+    app: Option<&AppHandle>,
+    detail: &str,
+) {
+    let status = engine.lock().ok().map(|mut engine| {
+        engine.message = format!("Exposición automática: {detail}");
+        engine.clone()
+    });
+    emit_engine_status(app, status);
 }
 
 fn publish_brightness_message(

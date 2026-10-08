@@ -6,7 +6,7 @@ import { ControlSlider } from "./ControlSlider";
 const brightnessModes: { value: CameraBrightnessMode; label: string; help: string }[] = [
   { value: "camera", label: "Sin cambios", help: "Maski no toca el brillo de la webcam." },
   { value: "manual", label: "Manual", help: "Fija el brillo de la webcam. Se restaura al detener la cámara." },
-  { value: "auto", label: "Automático", help: "Mide el brillo de la persona y ajusta la webcam cada segundo. Se restaura al detener la cámara." },
+  { value: "auto", label: "Automático", help: "Mide el brillo de la persona y ajusta la webcam cada segundo, sin alejarse mucho del valor de fábrica. Se restaura al detener la cámara." },
 ];
 
 export function CameraTab({ profiles }: { profiles: ProfilesController }) {
@@ -29,8 +29,10 @@ export function CameraTab({ profiles }: { profiles: ProfilesController }) {
     <p className="field-help">Brillo y contraste de imagen se aplican a la señal publicada; no cambian el recorte.</p>
     <button type="button" className={options.prioritizeFrameRate ? "mirror-button active" : "mirror-button"}
       onClick={() => updateOptions({ prioritizeFrameRate: !options.prioritizeFrameRate })} aria-pressed={options.prioritizeFrameRate}
-      title="Fija la exposición para que la cámara no baje los FPS con poca luz. La imagen puede verse más oscura: compénsala con el brillo de la webcam.">
-      <Gauge size={17} /><span><strong>Fluidez</strong><small>Prioriza FPS con exposición fija.</small></span><b>{options.prioritizeFrameRate ? "Sí" : "No"}</b>
+      title="Sí: exposición fija para mantener los FPS con poca luz, con más ruido. No: la webcam elige la exposición; mejor imagen con poca luz, pero puede bajar los FPS.">
+      <Gauge size={17} /><span><strong>Fluidez</strong><small>{options.prioritizeFrameRate
+        ? "Prioriza FPS con exposición fija."
+        : "Exposición automática: mejor imagen, puede bajar los FPS."}</small></span><b>{options.prioritizeFrameRate ? "Sí" : "No"}</b>
     </button>
   </section>;
 }

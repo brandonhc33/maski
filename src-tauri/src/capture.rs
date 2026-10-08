@@ -94,7 +94,9 @@ impl CaptureTarget {
 
 const CID_EXPOSURE_AUTO: u32 = 0x009a_0901;
 const CID_EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
+const EXPOSURE_AUTO: i64 = 0;
 const EXPOSURE_MANUAL: i64 = 1;
+const EXPOSURE_APERTURE_PRIORITY: i64 = 3;
 // `exposure_time_absolute` se expresa en unidades de 100 µs.
 const EXPOSURE_UNITS_PER_SECOND: i64 = 10_000;
 // Cada ajuste espera este tiempo y estas muestras antes de evaluar la cadencia.
@@ -299,19 +301,39 @@ fn brightness_from_percent(minimum: i64, maximum: i64, step: i64, percent: u8) -
     snap_to_step(value, minimum, maximum, step)
 }
 
+/// Límites del modo automático: ±25 % del rango alrededor del valor de
+/// fábrica. En la LifeCam el control desplaza más que amplifica; con poca luz
+/// el automático llegó a 255 y lavó la imagen, haciendo visible el ruido.
+fn auto_brightness_limits(minimum: i64, maximum: i64, step: i64, default: i64) -> (i64, i64) {
+    let quarter = (maximum - minimum) / 4;
+    let center = default.clamp(minimum, maximum);
+    (
+        snap_to_step(center - quarter, minimum, maximum, step),
+        snap_to_step(center + quarter, minimum, maximum, step),
+    )
+}
+
 /// Siguiente brillo para acercar la luminancia medida al objetivo, o `None`
-/// dentro de la zona muerta o en el límite del control. Cada paso corrige la
-/// mitad del error expresado en el rango del control, con un máximo de un
-/// octavo del rango: converge en pocos segundos sin sobrepasar el objetivo.
+/// dentro de la zona muerta o en el límite. Cada paso corrige la mitad del
+/// error expresado en el rango del control, con un máximo de un octavo del
+/// rango: converge en pocos segundos sin sobrepasar el objetivo. Un valor
+/// previo fuera de `limits` vuelve al límite más cercano.
 fn auto_brightness(
     current: i64,
     minimum: i64,
     maximum: i64,
     step: i64,
+    (lower, upper): (i64, i64),
     measured_luma: f64,
 ) -> Option<i64> {
     let error = BRIGHTNESS_TARGET_LUMA - measured_luma;
-    if !error.is_finite() || error.abs() <= BRIGHTNESS_DEADBAND {
+    if !error.is_finite() {
+        return None;
+    }
+    if current < lower || current > upper {
+        return Some(current.clamp(lower, upper));
+    }
+    if error.abs() <= BRIGHTNESS_DEADBAND {
         return None;
     }
     let span = (maximum - minimum) as f64;
@@ -321,7 +343,8 @@ fn auto_brightness(
         minimum,
         maximum,
         step,
-    );
+    )
+    .clamp(lower, upper);
     if next == current {
         // Un cambio menor que el paso del control avanza un paso completo.
         next = snap_to_step(
@@ -329,7 +352,8 @@ fn auto_brightness(
             minimum,
             maximum,
             step,
-        );
+        )
+        .clamp(lower, upper);
     }
     (next != current).then_some(next)
 }
@@ -344,6 +368,7 @@ pub(crate) struct CameraBrightness {
     minimum: i64,
     maximum: i64,
     step: i64,
+    auto_limits: (i64, i64),
 }
 
 impl CameraBrightness {
@@ -352,13 +377,20 @@ impl CameraBrightness {
             |error: io::Error| format!("la cámara no permite ajustar el brillo ({error})");
         let device = Device::with_path(camera_path).map_err(unsupported)?;
         let original = integer_control(&device, CID_BRIGHTNESS).map_err(unsupported)?;
-        let (minimum, maximum, step) = device
+        let (minimum, maximum, step, default) = device
             .query_controls()
             .map_err(unsupported)?
             .into_iter()
             .find(|control| control.id == CID_BRIGHTNESS)
             .filter(|control| control.maximum > control.minimum)
-            .map(|control| (control.minimum, control.maximum, control.step.max(1) as i64))
+            .map(|control| {
+                (
+                    control.minimum,
+                    control.maximum,
+                    control.step.max(1) as i64,
+                    control.default,
+                )
+            })
             .ok_or("la cámara no expone un rango de brillo")?;
         Ok(Self {
             device,
@@ -367,6 +399,9 @@ impl CameraBrightness {
             minimum,
             maximum,
             step,
+            // Se centra en el valor de fábrica: el actual puede ser un extremo
+            // que dejó otra aplicación.
+            auto_limits: auto_brightness_limits(minimum, maximum, step, default),
         })
     }
 
@@ -390,6 +425,7 @@ impl CameraBrightness {
             self.minimum,
             self.maximum,
             self.step,
+            self.auto_limits,
             measured_luma,
         ) {
             Some(next) => self.set(next).map(|()| true),
@@ -410,6 +446,74 @@ impl Drop for CameraBrightness {
     fn drop(&mut self) {
         // Si la cámara se desconectó, el valor vuelve a su estado de fábrica.
         let _ = self.set(self.original);
+    }
+}
+
+/// Modo automático preferido entre los que anuncia la cámara: prioridad de
+/// apertura (el de la LifeCam) o automático completo. Prioridad de obturador
+/// fija el tiempo de exposición y no sirve para captar más luz.
+fn automatic_exposure_mode(supported: &[i64]) -> Option<i64> {
+    [EXPOSURE_APERTURE_PRIORITY, EXPOSURE_AUTO]
+        .into_iter()
+        .find(|mode| supported.contains(mode))
+}
+
+/// Exposición elegida por la cámara cuando el perfil no prioriza la fluidez:
+/// con poca luz expone más tiempo (menos ruido, mejor color) a costa de FPS.
+/// Restaura el modo y el tiempo originales al soltarse.
+pub(crate) struct AutomaticExposure {
+    device: Device,
+    original_mode: i64,
+    original_time: Option<i64>,
+    changed: bool,
+}
+
+impl AutomaticExposure {
+    pub(crate) fn apply(camera_path: &str) -> Result<Self, String> {
+        let unsupported =
+            |error: io::Error| format!("la cámara no permite la exposición automática ({error})");
+        let device = Device::with_path(camera_path).map_err(unsupported)?;
+        let original_mode = integer_control(&device, CID_EXPOSURE_AUTO).map_err(unsupported)?;
+        let original_time = integer_control(&device, CID_EXPOSURE_ABSOLUTE).ok();
+        let supported: Vec<i64> = device
+            .query_controls()
+            .map_err(unsupported)?
+            .into_iter()
+            .find(|control| control.id == CID_EXPOSURE_AUTO)
+            .and_then(|control| control.items)
+            .map(|items| items.into_iter().map(|(index, _)| index as i64).collect())
+            .unwrap_or_default();
+        let mode = automatic_exposure_mode(&supported)
+            .ok_or("la cámara no ofrece un modo de exposición automática")?;
+        let changed = original_mode != mode;
+        if changed {
+            set_integer_control(&device, CID_EXPOSURE_AUTO, mode).map_err(unsupported)?;
+        }
+        Ok(Self {
+            device,
+            original_mode,
+            original_time,
+            changed,
+        })
+    }
+
+    /// Algunas cámaras sólo adoptan el modo al iniciar el stream: si cambió,
+    /// la captura debe reiniciarse.
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
+    }
+}
+
+impl Drop for AutomaticExposure {
+    fn drop(&mut self) {
+        if !self.changed {
+            return;
+        }
+        // Primero el modo: el tiempo sólo se acepta en modo manual.
+        let _ = set_integer_control(&self.device, CID_EXPOSURE_AUTO, self.original_mode);
+        if let Some(time) = self.original_time {
+            let _ = set_integer_control(&self.device, CID_EXPOSURE_ABSOLUTE, time);
+        }
     }
 }
 
@@ -461,7 +565,7 @@ pub(crate) struct CaptureSession {
     backend: CaptureBackend,
     session_stop: Arc<AtomicBool>,
     pub(crate) frame_rx: Receiver<Arc<Vec<u8>>>,
-    join: JoinHandle<()>,
+    join: JoinHandle<FramePool>,
 }
 
 impl CaptureSession {
@@ -473,6 +577,23 @@ impl CaptureSession {
         stop: Arc<AtomicBool>,
         metrics: SharedStageMetrics,
     ) -> Result<Self, String> {
+        Self::spawn_with_frames(width, height, fps, camera_path, stop, metrics, None)
+    }
+
+    /// Recupera los buffers de la captura anterior sin sobrescribir los frames
+    /// que todavía conservan composición o inferencia.
+    pub(crate) fn spawn_with_frames(
+        width: u32,
+        height: u32,
+        fps: u32,
+        camera_path: &str,
+        stop: Arc<AtomicBool>,
+        metrics: SharedStageMetrics,
+        frames: Option<FramePool>,
+    ) -> Result<Self, String> {
+        let mut frames = frames.unwrap_or_else(|| {
+            FramePool::new(CAPTURE_FRAME_SLOTS, width as usize * height as usize * 4)
+        });
         let session_stop = Arc::new(AtomicBool::new(false));
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
         let candidates = capture_candidates(width, height, fps, camera_path);
@@ -513,7 +634,8 @@ impl CaptureSession {
                             ready_tx,
                             stopped,
                             thread_metrics,
-                        );
+                            frames,
+                        )
                     });
                     let ready = ready_rx
                         .recv_timeout(DIRECT_STARTUP_TIMEOUT)
@@ -529,7 +651,7 @@ impl CaptureSession {
                         }
                         Err(error) => {
                             session_stop.store(true, Ordering::Release);
-                            let _ = join.join();
+                            frames = join.join().map_err(|_| "el hilo de captura falló")?;
                             session_stop.store(false, Ordering::Release);
                             eprintln!("maski: captura V4L2 directa falló ({error}); uso FFmpeg");
                         }
@@ -545,7 +667,7 @@ impl CaptureSession {
         let mut child = spawn_ffmpeg_capture(width, height, fps, camera_path, input_format)?;
         let stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
         let join = thread::spawn(move || {
-            run_ffmpeg_capture(stdout, width, height, frame_tx, stop, metrics);
+            run_ffmpeg_capture(stdout, width, height, frame_tx, stop, metrics, frames)
         });
         Ok(Self {
             backend: CaptureBackend::Ffmpeg(child),
@@ -563,13 +685,17 @@ impl CaptureSession {
         }
     }
 
-    pub(crate) fn stop(mut self) {
+    pub(crate) fn stop(self) {
+        let _ = self.stop_and_recycle();
+    }
+
+    pub(crate) fn stop_and_recycle(mut self) -> Option<FramePool> {
         self.session_stop.store(true, Ordering::Release);
         if let CaptureBackend::Ffmpeg(child) = &mut self.backend {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = self.join.join();
+        self.join.join().ok()
     }
 }
 
@@ -607,15 +733,14 @@ fn run_direct_capture(
     ready_tx: SyncSender<Result<(), String>>,
     stopped: impl Fn() -> bool,
     metrics: SharedStageMetrics,
-) {
+    mut frames: FramePool,
+) -> FramePool {
     let DirectLayout {
         format,
         width,
         height,
         stride,
     } = layout;
-    let frame_bytes = width as usize * height as usize * 4;
-    let mut frames = FramePool::new(CAPTURE_FRAME_SLOTS, frame_bytes);
     let mut previous_timestamp = None::<Duration>;
     let mut jpeg_scratch = Vec::new();
     // Hasta el primer frame válido, el hilo informa a `spawn` si la captura
@@ -695,6 +820,7 @@ fn run_direct_capture(
             }
         }
     }
+    frames
 }
 
 /// Muchas webcams omiten las tablas Huffman en MJPG porque el estándar
@@ -816,10 +942,10 @@ fn run_ffmpeg_capture(
     frame_tx: SyncSender<Arc<Vec<u8>>>,
     stop: Arc<AtomicBool>,
     metrics: SharedStageMetrics,
-) {
+    mut frames: FramePool,
+) -> FramePool {
     let frame_bytes = width as usize * height as usize * 4;
     let mut previous_frame = None::<Instant>;
-    let mut frames = FramePool::new(CAPTURE_FRAME_SLOTS, frame_bytes);
     let mut discarded = vec![0; frame_bytes];
     while !stop.load(Ordering::Acquire) {
         let mut frame = frames.acquire();
@@ -841,6 +967,7 @@ fn run_ffmpeg_capture(
             Err(TrySendError::Disconnected(_)) => break,
         }
     }
+    frames
 }
 
 fn spawn_ffmpeg_capture(
@@ -962,10 +1089,51 @@ mod tests {
             tx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(std::sync::Mutex::new(crate::pipeline::StageMetrics::new())),
+            FramePool::new(CAPTURE_FRAME_SLOTS, 8),
         );
         assert_eq!(rx.recv().unwrap().as_slice(), [1; 8]);
         assert_eq!(rx.recv().unwrap().as_slice(), [2; 8]);
         assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn fallback_capture_reuses_frames_across_sessions_with_live_readers() {
+        let mut frames = FramePool::new(2, 8);
+        let initial: Vec<_> = (0..2)
+            .map(|_| Arc::clone(frames.acquire().unwrap()))
+            .collect();
+        let mut initial_pointers: Vec<_> = initial.iter().map(|frame| frame.as_ptr()).collect();
+        initial_pointers.sort_unstable();
+        drop(initial);
+        let metrics = Arc::new(std::sync::Mutex::new(crate::pipeline::StageMetrics::new()));
+        let capture = |frames, value| {
+            let (tx, rx) = mpsc::sync_channel(2);
+            let frames = run_ffmpeg_capture(
+                io::Cursor::new(vec![value; 8]),
+                2,
+                1,
+                tx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::clone(&metrics),
+                frames,
+            );
+            (frames, rx.recv().unwrap())
+        };
+        let (frames, previous) = capture(frames, 17);
+        // Una sesión nueva debe respetar al lector de la sesión anterior.
+        let (mut frames, current) = capture(frames, 23);
+        assert_eq!(previous.as_slice(), [17; 8]);
+        assert_eq!(current.as_slice(), [23; 8]);
+        assert_ne!(previous.as_ptr(), current.as_ptr());
+        assert!(frames.acquire().is_none());
+        drop(previous);
+        drop(current);
+        let recycled: Vec<_> = (0..2)
+            .map(|_| Arc::clone(frames.acquire().unwrap()))
+            .collect();
+        let mut recycled_pointers: Vec<_> = recycled.iter().map(|frame| frame.as_ptr()).collect();
+        recycled_pointers.sort_unstable();
+        assert_eq!(recycled_pointers, initial_pointers);
     }
 
     fn encode_jpeg(image: &RgbImage) -> Vec<u8> {
@@ -1044,6 +1212,54 @@ mod tests {
     }
 
     #[test]
+    fn prefers_aperture_priority_for_automatic_exposure() {
+        // LifeCam HD-3000: sólo manual (1) y prioridad de apertura (3).
+        assert_eq!(automatic_exposure_mode(&[1, 3]), Some(3));
+        assert_eq!(automatic_exposure_mode(&[0, 1, 2, 3]), Some(3));
+        assert_eq!(automatic_exposure_mode(&[0, 1]), Some(0));
+        // Prioridad de obturador fija el tiempo: no cuenta como automática.
+        assert_eq!(automatic_exposure_mode(&[1, 2]), None);
+        assert_eq!(automatic_exposure_mode(&[]), None);
+    }
+
+    #[test]
+    #[ignore = "requiere una webcam libre con exposición automática"]
+    fn applies_and_restores_automatic_exposure() {
+        let camera = maski_linux::list_video_devices()
+            .into_iter()
+            .find(|device| !device.is_virtual)
+            .unwrap();
+        let read = |id| integer_control(&Device::with_path(&camera.path).unwrap(), id).unwrap();
+        let (mode, time) = (read(CID_EXPOSURE_AUTO), read(CID_EXPOSURE_ABSOLUTE));
+        let applied = AutomaticExposure::apply(&camera.path).unwrap();
+        assert!([EXPOSURE_APERTURE_PRIORITY, EXPOSURE_AUTO].contains(&read(CID_EXPOSURE_AUTO)));
+        assert_eq!(applied.changed(), mode != read(CID_EXPOSURE_AUTO));
+        drop(applied);
+        assert_eq!(
+            (read(CID_EXPOSURE_AUTO), read(CID_EXPOSURE_ABSOLUTE)),
+            (mode, time)
+        );
+        // Fuerza la transición aunque la webcam ya estuviera en automático.
+        // Ambos guardias restauran también si una comprobación falla.
+        let manual = FrameRateExposure::apply(&camera.path, 30).unwrap();
+        let manual_time = read(CID_EXPOSURE_ABSOLUTE);
+        assert_eq!(read(CID_EXPOSURE_AUTO), EXPOSURE_MANUAL);
+        let automatic = AutomaticExposure::apply(&camera.path).unwrap();
+        assert!(automatic.changed());
+        assert!([EXPOSURE_APERTURE_PRIORITY, EXPOSURE_AUTO].contains(&read(CID_EXPOSURE_AUTO)));
+        drop(automatic);
+        assert_eq!(
+            (read(CID_EXPOSURE_AUTO), read(CID_EXPOSURE_ABSOLUTE)),
+            (EXPOSURE_MANUAL, manual_time)
+        );
+        drop(manual);
+        assert_eq!(
+            (read(CID_EXPOSURE_AUTO), read(CID_EXPOSURE_ABSOLUTE)),
+            (mode, time)
+        );
+    }
+
+    #[test]
     fn maps_brightness_percentages_to_the_camera_range() {
         // LifeCam HD-3000: 30..=255, paso 1.
         assert_eq!(brightness_from_percent(30, 255, 1, 0), 30);
@@ -1056,19 +1272,45 @@ mod tests {
     }
 
     #[test]
+    fn automatic_brightness_stays_near_the_factory_value() {
+        // LifeCam HD-3000: 30..=255, valor de fábrica 133.
+        let limits = auto_brightness_limits(30, 255, 1, 133);
+        assert_eq!(limits, (77, 189));
+        assert_eq!(auto_brightness_limits(0, 10, 4, 5), (4, 8));
+        assert_eq!(auto_brightness_limits(30, 255, 1, 250), (194, 255));
+        // Con poca luz sube hasta el límite y se queda ahí, no hasta 255.
+        let mut brightness = 140;
+        while let Some(next) = auto_brightness(brightness, 30, 255, 1, limits, 20.0) {
+            assert!(next > brightness && next <= 189);
+            brightness = next;
+        }
+        assert_eq!(brightness, 189);
+        // Un extremo que dejó otra aplicación vuelve al límite más cercano.
+        assert_eq!(auto_brightness(255, 30, 255, 1, limits, 20.0), Some(189));
+        assert_eq!(auto_brightness(30, 30, 255, 1, limits, 250.0), Some(77));
+        // La zona muerta no deja un extremo heredado fuera del rango seguro.
+        assert_eq!(auto_brightness(255, 30, 255, 1, limits, 118.0), Some(189));
+        assert_eq!(auto_brightness(30, 30, 255, 1, limits, 118.0), Some(77));
+        assert_eq!(auto_brightness(255, 30, 255, 1, limits, f64::NAN), None);
+    }
+
+    #[test]
     fn automatic_brightness_converges_without_overshooting() {
-        assert_eq!(auto_brightness(140, 30, 255, 1, 118.0), None);
-        assert_eq!(auto_brightness(140, 30, 255, 1, 128.0), None);
-        assert_eq!(auto_brightness(140, 30, 255, 1, f64::NAN), None);
+        assert_eq!(auto_brightness(140, 30, 255, 1, (30, 255), 118.0), None);
+        assert_eq!(auto_brightness(140, 30, 255, 1, (30, 255), 128.0), None);
+        assert_eq!(auto_brightness(140, 30, 255, 1, (30, 255), f64::NAN), None);
         // Oscuro: sube, como mucho un octavo del rango por paso.
-        assert_eq!(auto_brightness(140, 30, 255, 1, 20.0), Some(168));
-        assert_eq!(auto_brightness(140, 30, 255, 1, 90.0), Some(152));
+        assert_eq!(auto_brightness(140, 30, 255, 1, (30, 255), 20.0), Some(168));
+        assert_eq!(auto_brightness(140, 30, 255, 1, (30, 255), 90.0), Some(152));
         // Saturado: baja.
-        assert_eq!(auto_brightness(140, 30, 255, 1, 200.0), Some(112));
+        assert_eq!(
+            auto_brightness(140, 30, 255, 1, (30, 255), 200.0),
+            Some(112)
+        );
         // En el límite no hay nada que hacer; con pasos grandes avanza uno.
-        assert_eq!(auto_brightness(255, 30, 255, 1, 20.0), None);
-        assert_eq!(auto_brightness(30, 30, 255, 1, 250.0), None);
-        assert_eq!(auto_brightness(5, 0, 10, 5, 100.0), Some(10));
+        assert_eq!(auto_brightness(255, 30, 255, 1, (30, 255), 20.0), None);
+        assert_eq!(auto_brightness(30, 30, 255, 1, (30, 255), 250.0), None);
+        assert_eq!(auto_brightness(5, 0, 10, 5, (0, 10), 100.0), Some(10));
 
         // Modelo de la LifeCam medido (~0,93 de luminancia por unidad): la
         // corrección se acerca al objetivo y no lo cruza.
@@ -1077,7 +1319,7 @@ mod tests {
             let mut brightness = 140;
             for _ in 0..12 {
                 let before = scene(brightness, offset);
-                let Some(next) = auto_brightness(brightness, 30, 255, 1, before) else {
+                let Some(next) = auto_brightness(brightness, 30, 255, 1, (30, 255), before) else {
                     break;
                 };
                 let after = scene(next, offset);

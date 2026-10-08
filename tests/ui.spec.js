@@ -166,7 +166,9 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
   await brightness.press("End");
   for (let index = 0; index < 6; index++) await brightness.press("ArrowLeft");
+  await expect(page.getByRole("button", { name: /Fluidez/ })).toContainText("Exposición automática");
   await page.getByRole("button", { name: /Fluidez/ }).click();
+  await expect(page.getByRole("button", { name: /Fluidez/ })).toContainText("exposición fija");
   await page.getByRole("button", { name: /Espejar No/ }).click();
   const webcamBrightness = page.getByRole("combobox", { name: "Brillo de la webcam" });
   await expect(webcamBrightness).toHaveValue("camera");
