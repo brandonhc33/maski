@@ -22,6 +22,14 @@
 10. Suspender y reanudar el equipo.
 11. Comparar el recorte con suavizado temporal al 0%, 65% y 100% en cabello y
     manos en movimiento, verificando reducción de parpadeo sin congelar la máscara.
+12. Con poca luz, alternar Fluidez: Sí debe fijar exposición para sostener los
+    FPS; No debe devolver el control de exposición a la webcam, permitiendo
+    menos FPS. Cambiar en vivo varias veces y comprobar que vuelve la captura.
+13. Alternar Brillo de la webcam entre Sin cambios, Manual y Automático.
+    Comparar cabello y manos en el recorte y observar saturación y ruido.
+    En Automático el valor debe quedarse cerca del de fábrica; al volver a
+    Sin cambios o detener debe restaurarse el brillo original. Detener debe
+    restaurar también el modo de exposición anterior al inicio.
 
 ## Rendimiento
 

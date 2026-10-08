@@ -105,6 +105,9 @@ captura, así que se empieza por ahí.
    esos valores exactos (156 → 30 FPS; 150 o 160 → 7,5 FPS) y sólo adopta la
    exposición al iniciar el stream. Con poca luz: 7,5 → 30 FPS. Al detener se
    restauran los valores originales; el brillo se compensa a mano.
+   Al desactivar Fluidez se selecciona exposición automática entre los modos
+   que anuncia la webcam (prioridad de apertura o automático completo), también
+   con restauración al detener. El cambio en vivo reinicia sólo la captura.
 3. [x] **Salida directa con `v4l`** (`output.rs`): RGBA → YUV 4:2:2 planar →
    YUYV con `yuvutils-rs` (no trae RGBA → YUYV directo), BT.601 de rango
    limitado como `format=yuyv422`, en buffers reutilizados. Se escribe con
@@ -1047,6 +1050,96 @@ luz: en esta cámara el control desplaza más que amplifica. Debe comprobarlo
 el usuario en su escena oscura con la vista previa de Maski, alternando Sin
 cambios y Automático. `exports_refiner_comparison` abre la webcam por su
 cuenta y no aplica este control. 1.9 queda abierta hasta esa revisión.
+
+### Continuación de 1.9 — Límites de brillo y exposición automática (07-10-2026)
+
+Se recuperan los cambios que quedaron sin commit al agotarse la sesión anterior.
+El brillo automático se limita a ±25 % del rango alrededor del valor de fábrica,
+ajustado a los pasos admitidos por el driver. Para la LifeCam (30–255, fábrica
+133) queda en **77–189**. Manual conserva todo el rango. Si el valor previo
+está fuera de esos límites, el automático lo devuelve al límite más cercano
+con la primera medida válida, incluso dentro de la zona muerta. Se conserva
+la restauración del valor que tenía el usuario antes de activar el control.
+
+**Fluidez desactivada** pasa a elegir exposición automática de la webcam:
+prioridad de apertura (3) si está disponible, o automático completo (0).
+No se elige prioridad de obturador, que mantiene fijo el tiempo de exposición.
+El guardia conserva el modo y el tiempo originales para restaurarlos al
+detener o al activar Fluidez; las cámaras que no lo admiten muestran el error.
+La ayuda de Cámara explica que permitir más exposición puede reducir los FPS.
+
+En la revisión de esta continuación se corrige el cambio en vivo de Fluidez
+a exposición automática: soltar el guardia manual ya restaura el modo
+automático, por lo que el siguiente guardia podía considerar que nada había
+cambiado y omitir el reinicio del stream. Ahora también se reinicia sólo la
+captura al soltar Fluidez; inferencia y salida siguen abiertas.
+
+El soak incorpora `MASKI_SOAK_TOGGLE_FLUIDITY=1` para alternar cada diez
+segundos y comprobar el modo real por ioctl. Registra exposición junto a
+brillo y luminancia y comprueba al detener la restauración del brillo y del
+modo. `MASKI_SOAK_MIN_FPS` permite una cadencia menor para revisar exposición
+automática con poca luz; esas muestras no acreditan el criterio de 30 FPS.
+
+**Validación automática.** Pasan TypeScript, ESLint, build, las siete pruebas
+Chromium, `cargo fmt --all -- --check`, clippy estricto y `cargo test --workspace`:
+**60 aprobadas y siete ignoradas**. Las pruebas cubren selección de modo,
+límites de brillo, valores heredados fuera de rango y zona muerta.
+
+**Hardware.** Pasa la prueba aislada de exposición, que fuerza además manual
+→ automático → manual aunque la webcam ya estuviera en automático antes de
+probar, y comprueba la restauración del tiempo y del modo originales.
+Se ejecutan muestras release consecutivas con LifeCam libre, MJPG 1280×720/30,
+RVM MobileNetV3 FP32/CUDA, entrada automática 640×360 y brillo automático.
+Antes y después de cada muestra se comprueban Maski cerrado y ambos nodos
+libres. Estado inicial restaurado: brillo **189**, exposición **3**, tiempo
+absoluto **156**.
+
+| Fluidez | Duración | FPS min/prom/max | Máscaras/s | Brillo muestreado | Luminancia muestreada | RSS final − primera muestra |
+| --- | --- | --- | --- | --- | --- | --- |
+| No | 40 s | 7 / 7,3 / 8 | 7,5 | 137 → 130 → 123 → 115 → 132 | 114–138 | +28 KiB |
+| Sí | 40 s | 30 / 30,0 / 30 | 30,0 | 189 estable | 24–44 | −2536 KiB |
+
+Sin Fluidez se observa modo 3 y captura p50/p95 **132 / 136 ms**; con
+Fluidez, modo 1 y **32 / 36 ms**. En esta muestra el brillo limitado llega al
+techo con exposición corta y no alcanza la luminancia objetivo. Las medidas
+dependen de la escena y de la máscara; no hubo revisión visual ni control de
+iluminación entre muestras. No demuestran por sí solas un recorte mejor.
+
+Comandos de repetición, con la webcam y la salida libres:
+
+```bash
+cargo test --release -p maski-app applies_and_restores_automatic_exposure -- --ignored --nocapture
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_BRIGHTNESS=auto MASKI_SOAK_MIN_FPS=5 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+MASKI_SOAK_SECONDS=40 MASKI_SOAK_BRIGHTNESS=auto MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+MASKI_SOAK_SECONDS=90 MASKI_SOAK_BRIGHTNESS=auto MASKI_SOAK_PRIORITIZE_FPS=1 MASKI_SOAK_TOGGLE_FLUIDITY=1 MASKI_SOAK_MIN_FPS=5 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+```
+
+**Memoria al cambiar en vivo.** Las primeras pruebas alternando Fluidez
+confirmaron los modos y los FPS, pero fallaron el límite de crecimiento de
+64 MiB: **+67664 KiB en 45 s** y **+175232 KiB en 90 s**. Cada reinicio
+reservaba otros seis buffers RGBA y se observaba un salto de aproximadamente
+22 MiB en RSS. Los valores originales de la webcam sí se restauraron.
+
+Se corrige conservando el `FramePool`: el hilo de captura lo devuelve al
+terminar y el siguiente stream lo reutiliza, tanto para V4L2 como para el
+respaldo FFmpeg. Los frames que todavía tiene otro hilo conservan su `Arc`;
+el pool sólo escribe en slots exclusivos. No se añade un mutex por frame.
+Una prueba con dos sesiones de captura y un lector de la sesión anterior
+verifica contenido inmutable y las mismas direcciones de memoria al reciclar.
+El selector del soak evita ordenar otro cambio justo al terminar la muestra.
+
+Tras la corrección pasa la repetición de **90 s con ocho cambios en vivo**:
+30 FPS en las muestras con Fluidez y 7–8 FPS con exposición automática,
+brillo muestreado 129–189 y **RSS −584 KiB** entre primera y última muestra
+(antes: +175232 KiB). El promedio mezclando ambos modos es 19,4 FPS y
+17,4 máscaras/s; no es una medición de cadencia sostenida con Fluidez.
+Al detener se restauran brillo 189, modo 3 y tiempo 156, y ambos nodos quedan
+libres. No se observa el crecimiento por reinicio en esta muestra; no se
+extrapola a una sesión larga ni a reconexiones físicas.
+
+**Pendientes de cierre.** 1.9 conserva pendiente la comparación visual del
+usuario con poca luz. El criterio de diez minutos a 30 FPS en CPU tampoco
+se acredita con estas muestras breves en CUDA.
 
 ## Fase 2 — Interfaz compacta sin scroll
 
