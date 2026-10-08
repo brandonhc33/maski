@@ -4,7 +4,7 @@ use crate::{
         FrameRateExposure,
     },
     frame_pool::FramePool,
-    models::ModelDescriptor,
+    models::{self, ModelDescriptor},
     output::VirtualCameraOutput,
     resize::RgbaResizer,
     types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
@@ -526,6 +526,25 @@ struct RvmSegmenter {
 
 impl RvmSegmenter {
     fn load(
+        descriptor: &ModelDescriptor,
+        path: &Path,
+        prefer_cuda: bool,
+    ) -> Result<(Self, String), String> {
+        let family = models::family(&descriptor.family)?;
+        family.check_supported()?;
+        let (segmenter, backend) = Self::load_session(descriptor, path, prefer_cuda)?;
+        family.check_session(
+            segmenter.session.inputs().iter().map(|input| input.name()),
+            segmenter
+                .session
+                .outputs()
+                .iter()
+                .map(|output| output.name()),
+        )?;
+        Ok((segmenter, backend))
+    }
+
+    fn load_session(
         descriptor: &ModelDescriptor,
         path: &Path,
         prefer_cuda: bool,

@@ -17,12 +17,12 @@ require_license_acceptance() {
 }
 
 model_field() {
-  jq -er --arg id "$model_id" '.[] | select(.id == $id) | .'"$1" "$registry"
+  jq -er --arg id "$model_id" '.models[] | select(.id == $id) | .'"$1" "$registry"
 }
 
 case "$action" in
   list)
-    jq -r '.[] | [.id, .recommendedFor, .file] | @tsv' "$registry"
+    jq -r '.models[] | [.id, .recommendedFor, .file] | @tsv' "$registry"
     ;;
   download)
     require_license_acceptance
@@ -57,7 +57,7 @@ case "$action" in
       exit 1
     fi
     ln -sfn "$filename" "$repo_dir/models/model.onnx"
-    jq --arg id "$model_id" '.[] | select(.id == $id)' "$registry" > "$repo_dir/models/model.json"
+    jq --arg id "$model_id" '.models[] | select(.id == $id)' "$registry" > "$repo_dir/models/model.json"
     echo "Modelo activo: $model_id"
     ;;
   verify)
@@ -75,7 +75,7 @@ case "$action" in
       else
         printf 'OK\t%s\t%s\n' "$id" "$filename"
       fi
-    done < <(jq -r '.[] | [.id, .file, (.sizeBytes | tostring), .sha256] | @tsv' "$registry")
+    done < <(jq -r '.models[] | [.id, .file, (.sizeBytes | tostring), .sha256] | @tsv' "$registry")
     exit "$failed"
     ;;
   *)

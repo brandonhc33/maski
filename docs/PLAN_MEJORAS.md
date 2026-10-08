@@ -1750,7 +1750,7 @@ Revisión de alternativas a octubre de 2026:
 
 - [x] Hacer que `RvmSegmenter` implemente `SegmentationEngine` de `maski-core`;
   hoy esa abstracción no se usa.
-- [ ] Describir entradas y salidas por familia en `models/registry.json`.
+- [x] Describir entradas y salidas por familia en `models/registry.json`.
 - [ ] Integrar MediaPipe Selfie (ONNX con procedencia verificada y SHA-256).
   Además de bajo consumo, ofrece una opción sin GPL para distribuir.
 
@@ -1782,6 +1782,24 @@ Las diferencias están dentro de la variación entre muestras; no se atribuye
 una mejora a la refactorización. Controles 171/3/156 restaurados y nodos
 libres. Registro:
 [`validation/2026-10-08-segmentation-engine.txt`](validation/2026-10-08-segmentation-engine.txt).
+
+### 6.2 — Contrato por familia en el registro (08-10-2026)
+
+`registry.json` pasa de un array a `{ families, models }`. La familia `rvm`
+declara `src` (RGB NCHW 0..1, tamaño variable), `downsample_ratio`, los pares
+recurrentes `r1i→r1o … r4i→r4o`, el alfa `pha` y `fgr` como salida ignorada,
+comprobados con ONNX Runtime sobre los pesos FP32 y FP16. Rust sólo lee lo
+que valida (nombres, NCHW, RGB, rangos 0..1 y tamaño fijo opcional); tipos,
+formas y descripciones documentan. Al cargar, la sesión debe declarar
+exactamente esas entradas y salidas, también tras el respaldo CPU.
+`manage-models.sh` y el arnés nativo leen `.models[]`. Detalle en
+`docs/MODELS.md`.
+
+Pruebas nuevas: todas las familias son admitidas y cada modelo tiene la
+suya; una sesión con nombres de otra familia o salidas incompletas se
+rechaza. Pasan la carga real de RVM FP32 en CPU y las dos ignoradas FP32/FP16
+con CUDA, formato, clippy estricto y **82 pruebas Rust** (ocho ignoradas);
+`manage-models.sh list` y `verify` funcionan con el nuevo formato.
 
 Fuentes: [MediaPipe Selfie (Qualcomm AI Hub)](https://huggingface.co/qualcomm/MediaPipe-Selfie-Segmentation),
 [rendimiento MediaPipe](https://www.forasoft.com/learn/ai-for-video-engineering/articles-ai/mediapipe-selfie-segmentation-webgpu-background-blur),

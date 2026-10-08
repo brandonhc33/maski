@@ -49,8 +49,20 @@ propia, pero requiere datasets, entrenamiento, evaluación y mantenimiento.
 
 ## Registro y comandos
 
-Las variantes compatibles están declaradas en `models/registry.json` y se
-administran con un único script:
+Las variantes compatibles están declaradas en `models/registry.json`, un objeto
+con dos secciones:
+
+- `families`: contrato de cada familia. `image` describe el frame (nombre,
+  NCHW, RGB, rango 0..1 y `fixedSize` si el tamaño es fijo), `parameters` las
+  entradas escalares, `recurrent` los pares de estado que pasan de un frame al
+  siguiente, `alpha` la salida de la máscara (0..1) e `ignoredOutputs` las
+  salidas que Maski no usa. Al cargar un modelo se comprueba que la sesión
+  ONNX declara exactamente esas entradas y salidas: un archivo de otra
+  familia falla antes del primer frame.
+- `models`: cada variante descargable, con su familia, precisión, tamaño,
+  SHA-256, licencia y origen.
+
+Se administran con un único script:
 
 ```bash
 ./scripts/manage-models.sh list

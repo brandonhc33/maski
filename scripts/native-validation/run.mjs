@@ -620,7 +620,7 @@ function startCuttingProxy(cutAfterBytes, bytesPerSecond) {
 }
 
 async function downloadScenario() {
-  const registry = JSON.parse(fs.readFileSync(path.join(root, "models/registry.json"), "utf8"));
+  const registry = JSON.parse(fs.readFileSync(path.join(root, "models/registry.json"), "utf8")).models;
   const proxy = await startCuttingProxy(Number(process.env.MASKI_NATIVE_CUT_BYTES ?? 4 * 1024 * 1024),
     Number(process.env.MASKI_NATIVE_RATE ?? 2 * 1024 * 1024));
   // Directorios con el nombre de cada modelo impiden copiar los modelos del repositorio al iniciar.

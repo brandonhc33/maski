@@ -1,58 +1,113 @@
-[
-  {
-    "id": "rvm-mobilenetv3-fp32",
-    "name": "RVM MobileNetV3 FP32",
-    "family": "rvm",
-    "variant": "mobilenetv3",
-    "precision": "fp32",
-    "file": "rvm_mobilenetv3_fp32.onnx",
-    "sizeBytes": 14975696,
-    "sha256": "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
-    "license": "GPL-3.0",
-    "source": "PeterL1n/RobustVideoMatting v1.0.0",
-    "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
-    "recommendedFor": "CPU / máxima compatibilidad"
+{
+  "families": {
+    "rvm": {
+      "name": "Robust Video Matting",
+      "description": "Matting recurrente: cuatro estados pasan de un frame al siguiente y se reinician al cambiar de entrada o de modelo. Entrada variable: 256×144 con downsample_ratio 1 (Rendimiento) o 640×360 con 0,4 (Detalle); pha sale al tamaño de src.",
+      "image": {
+        "name": "src",
+        "layout": "NCHW",
+        "channels": "RGB",
+        "range": [
+          0,
+          1
+        ],
+        "elementType": "model"
+      },
+      "parameters": [
+        {
+          "name": "downsample_ratio",
+          "elementType": "float32",
+          "shape": [
+            1
+          ]
+        }
+      ],
+      "recurrent": [
+        {
+          "input": "r1i",
+          "output": "r1o"
+        },
+        {
+          "input": "r2i",
+          "output": "r2o"
+        },
+        {
+          "input": "r3i",
+          "output": "r3o"
+        },
+        {
+          "input": "r4i",
+          "output": "r4o"
+        }
+      ],
+      "alpha": {
+        "name": "pha",
+        "range": [
+          0,
+          1
+        ]
+      },
+      "ignoredOutputs": [
+        "fgr"
+      ]
+    }
   },
-  {
-    "id": "rvm-mobilenetv3-fp16",
-    "name": "RVM MobileNetV3 FP16",
-    "family": "rvm",
-    "variant": "mobilenetv3",
-    "precision": "fp16",
-    "file": "rvm_mobilenetv3_fp16.onnx",
-    "sizeBytes": 7503483,
-    "sha256": "6a0d5ce6cc17702613be548559879b4521ed424cfe14ddc48d1acaa44d616f64",
-    "license": "GPL-3.0",
-    "source": "PeterL1n/RobustVideoMatting v1.0.0",
-    "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp16.onnx",
-    "recommendedFor": "NVIDIA CUDA"
-  },
-  {
-    "id": "rvm-resnet50-fp32",
-    "name": "RVM ResNet50 FP32",
-    "family": "rvm",
-    "variant": "resnet50",
-    "precision": "fp32",
-    "file": "rvm_resnet50_fp32.onnx",
-    "sizeBytes": 107479165,
-    "sha256": "25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c",
-    "license": "GPL-3.0",
-    "source": "PeterL1n/RobustVideoMatting v1.0.0",
-    "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx",
-    "recommendedFor": "CPU potente / mayor calidad"
-  },
-  {
-    "id": "rvm-resnet50-fp16",
-    "name": "RVM ResNet50 FP16",
-    "family": "rvm",
-    "variant": "resnet50",
-    "precision": "fp16",
-    "file": "rvm_resnet50_fp16.onnx",
-    "sizeBytes": 53752431,
-    "sha256": "a9266f5046411d604bbff38e18c54bf8c70d85d93bbc400564697590f5712738",
-    "license": "GPL-3.0",
-    "source": "PeterL1n/RobustVideoMatting v1.0.0",
-    "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp16.onnx",
-    "recommendedFor": "NVIDIA CUDA / mayor calidad"
-  }
-]
+  "models": [
+    {
+      "id": "rvm-mobilenetv3-fp32",
+      "name": "RVM MobileNetV3 FP32",
+      "family": "rvm",
+      "variant": "mobilenetv3",
+      "precision": "fp32",
+      "file": "rvm_mobilenetv3_fp32.onnx",
+      "sizeBytes": 14975696,
+      "sha256": "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
+      "license": "GPL-3.0",
+      "source": "PeterL1n/RobustVideoMatting v1.0.0",
+      "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
+      "recommendedFor": "CPU / máxima compatibilidad"
+    },
+    {
+      "id": "rvm-mobilenetv3-fp16",
+      "name": "RVM MobileNetV3 FP16",
+      "family": "rvm",
+      "variant": "mobilenetv3",
+      "precision": "fp16",
+      "file": "rvm_mobilenetv3_fp16.onnx",
+      "sizeBytes": 7503483,
+      "sha256": "6a0d5ce6cc17702613be548559879b4521ed424cfe14ddc48d1acaa44d616f64",
+      "license": "GPL-3.0",
+      "source": "PeterL1n/RobustVideoMatting v1.0.0",
+      "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp16.onnx",
+      "recommendedFor": "NVIDIA CUDA"
+    },
+    {
+      "id": "rvm-resnet50-fp32",
+      "name": "RVM ResNet50 FP32",
+      "family": "rvm",
+      "variant": "resnet50",
+      "precision": "fp32",
+      "file": "rvm_resnet50_fp32.onnx",
+      "sizeBytes": 107479165,
+      "sha256": "25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c",
+      "license": "GPL-3.0",
+      "source": "PeterL1n/RobustVideoMatting v1.0.0",
+      "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx",
+      "recommendedFor": "CPU potente / mayor calidad"
+    },
+    {
+      "id": "rvm-resnet50-fp16",
+      "name": "RVM ResNet50 FP16",
+      "family": "rvm",
+      "variant": "resnet50",
+      "precision": "fp16",
+      "file": "rvm_resnet50_fp16.onnx",
+      "sizeBytes": 53752431,
+      "sha256": "a9266f5046411d604bbff38e18c54bf8c70d85d93bbc400564697590f5712738",
+      "license": "GPL-3.0",
+      "source": "PeterL1n/RobustVideoMatting v1.0.0",
+      "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp16.onnx",
+      "recommendedFor": "NVIDIA CUDA / mayor calidad"
+    }
+  ]
+}

@@ -36,6 +36,138 @@ pub struct ModelDescriptor {
     pub unavailable_reason: Option<String>,
 }
 
+/// Contrato de entradas y salidas de una familia de modelos. Al cargar un
+/// modelo, su sesión ONNX debe declarar exactamente estos nombres. Los demás
+/// campos del registro (descripción, tipos, formas) sólo documentan.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FamilySpec {
+    pub name: String,
+    pub image: ImageSpec,
+    #[serde(default)]
+    pub parameters: Vec<ParameterSpec>,
+    #[serde(default)]
+    pub recurrent: Vec<RecurrentSpec>,
+    pub alpha: AlphaSpec,
+    #[serde(default)]
+    pub ignored_outputs: Vec<String>,
+}
+
+/// Frame RGB planar normalizado que recibe el modelo.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSpec {
+    pub name: String,
+    pub layout: String,
+    pub channels: String,
+    pub range: [f32; 2],
+    /// Ancho y alto fijos; sin él, el motor elige el tamaño.
+    #[serde(default)]
+    pub fixed_size: Option<[usize; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterSpec {
+    pub name: String,
+}
+
+/// Estado que una salida devuelve como entrada del frame siguiente.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RecurrentSpec {
+    pub input: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AlphaSpec {
+    pub name: String,
+    pub range: [f32; 2],
+}
+
+impl FamilySpec {
+    /// El pipeline entrega RGB planar NCHW en 0..1 y espera alfa en 0..1.
+    pub fn check_supported(&self) -> Result<(), String> {
+        let unit = |range: [f32; 2]| range == [0.0, 1.0];
+        if self.image.layout != "NCHW"
+            || self.image.channels != "RGB"
+            || !unit(self.image.range)
+            || !unit(self.alpha.range)
+            || self
+                .image
+                .fixed_size
+                .is_some_and(|[width, height]| width == 0 || height == 0)
+        {
+            return Err(format!(
+                "Maski no admite la entrada o salida declarada para {}",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+
+    fn expected_inputs(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = std::iter::once(self.image.name.as_str())
+            .chain(
+                self.parameters
+                    .iter()
+                    .map(|parameter| parameter.name.as_str()),
+            )
+            .chain(self.recurrent.iter().map(|state| state.input.as_str()))
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn expected_outputs(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = std::iter::once(self.alpha.name.as_str())
+            .chain(self.recurrent.iter().map(|state| state.output.as_str()))
+            .chain(self.ignored_outputs.iter().map(String::as_str))
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Detecta un archivo de otra familia antes de ejecutar el primer frame.
+    pub fn check_session<'a>(
+        &self,
+        inputs: impl IntoIterator<Item = &'a str>,
+        outputs: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let mut inputs: Vec<&str> = inputs.into_iter().collect();
+        let mut outputs: Vec<&str> = outputs.into_iter().collect();
+        inputs.sort_unstable();
+        outputs.sort_unstable();
+        if inputs != self.expected_inputs() || outputs != self.expected_outputs() {
+            return Err(format!(
+                "El modelo no corresponde a {}: entradas {inputs:?} y salidas {outputs:?}, se esperaban {:?} y {:?}",
+                self.name,
+                self.expected_inputs(),
+                self.expected_outputs()
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RegistryFile {
+    families: std::collections::BTreeMap<String, FamilySpec>,
+    models: Vec<ModelDescriptor>,
+}
+
+fn registry_file() -> Result<RegistryFile, String> {
+    serde_json::from_str(REGISTRY)
+        .map_err(|error| format!("El registro de modelos no es válido: {error}"))
+}
+
+pub fn family(name: &str) -> Result<FamilySpec, String> {
+    registry_file()?
+        .families
+        .remove(name)
+        .ok_or_else(|| format!("Familia de modelos desconocida: {name}"))
+}
+
 fn default_true() -> bool {
     true
 }
@@ -68,8 +200,7 @@ fn migrate_development_models(destination: &Path) -> Result<(), String> {
     if source == destination || !source.is_dir() {
         return Ok(());
     }
-    let models: Vec<ModelDescriptor> = serde_json::from_str(REGISTRY)
-        .map_err(|error| format!("El registro de modelos no es válido: {error}"))?;
+    let models = registry_file()?.models;
     for model in models {
         let source_path = source.join(&model.file);
         let destination_path = destination.join(&model.file);
@@ -96,8 +227,7 @@ pub fn active_model_id() -> Option<String> {
 }
 
 pub fn registry() -> Result<Vec<ModelDescriptor>, String> {
-    let mut models: Vec<ModelDescriptor> = serde_json::from_str(REGISTRY)
-        .map_err(|error| format!("El registro de modelos no es válido: {error}"))?;
+    let mut models = registry_file()?.models;
     let active_id = active_model_id_from_manifest();
     let cuda_available = maski_linux::cuda_available();
     for model in &mut models {
@@ -124,7 +254,7 @@ fn active_model_id_from_manifest() -> Option<String> {
         return Some(id.to_owned());
     }
     let file = value.get("file")?.as_str()?;
-    let models: Vec<ModelDescriptor> = serde_json::from_str(REGISTRY).ok()?;
+    let models = registry_file().ok()?.models;
     models
         .into_iter()
         .find(|model| model.file == file)
@@ -309,6 +439,32 @@ fn validate_download(bytes: u64, hash: &str, model: &ModelDescriptor) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_model_has_a_supported_family() {
+        let registry = registry_file().unwrap();
+        for family in registry.families.values() {
+            family.check_supported().unwrap();
+        }
+        for model in &registry.models {
+            assert!(
+                registry.families.contains_key(&model.family),
+                "{}",
+                model.id
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_sessions_from_another_family() {
+        let rvm = family("rvm").unwrap();
+        let inputs = ["src", "r1i", "r2i", "r3i", "r4i", "downsample_ratio"];
+        let outputs = ["fgr", "pha", "r1o", "r2o", "r3o", "r4o"];
+        rvm.check_session(inputs, outputs).unwrap();
+        assert!(rvm.check_session(["image"], ["mask"]).is_err());
+        assert!(rvm.check_session(inputs, ["pha"]).is_err());
+        assert!(family("desconocida").is_err());
+    }
     #[test]
     fn streams_with_bounded_bytes_progress_and_incremental_hash() {
         let bytes = vec![42; 128 * 1024 + 7];
@@ -324,9 +480,7 @@ mod tests {
         assert_eq!(hash, format!("{:x}", Sha256::digest(&bytes)));
         assert_eq!(progress.last(), Some(&received));
         assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
-        let mut model: ModelDescriptor = serde_json::from_str::<Vec<ModelDescriptor>>(REGISTRY)
-            .unwrap()
-            .remove(0);
+        let mut model = registry_file().unwrap().models.remove(0);
         model.size_bytes = received;
         model.sha256 = hash.clone();
         assert!(validate_download(received, &hash, &model).is_ok());
