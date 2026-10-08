@@ -101,6 +101,29 @@ sintéticas, métricas de luminancia ni una prueba de rendimiento.
    o rechazo explícito del usuario. El criterio 1.9 permanece abierto hasta
    esa respuesta.
 
+## Validación nativa automatizada (Tauri/WebKitGTK)
+
+`scripts/native-validation/run.mjs` maneja la aplicación real con
+`WebKitWebDriver` (`TAURI_WEBVIEW_AUTOMATION=true`), con datos XDG y Descargas
+aislados en `/tmp/maski-native`; nunca usa la biblioteca ni los perfiles
+personales. Acciona la bandeja por StatusNotifierItem/dbusmenu y comprueba
+nodos, descriptores y controles de la webcam con `/proc` y `v4l2-ctl`.
+Exige Maski cerrado y los nodos libres; no compilar durante la ejecución.
+
+```bash
+npx tauri build --no-bundle
+node scripts/native-validation/run.mjs library csp engine cycles errors diagnostics download
+cargo build -p maski-app
+MASKI_BINARY=target/debug/maski-app node scripts/native-validation/run.mjs hmr
+```
+
+`MASKI_NATIVE_LIBRARY` (200), `MASKI_NATIVE_SWITCHES` (60),
+`MASKI_NATIVE_CYCLES` (20), `MASKI_NATIVE_RATE` y `MASKI_NATIVE_CUT_BYTES`
+ajustan tamaños; `MASKI_NATIVE_KEEP_LIBRARY=1` reutiliza los fondos generados.
+Los fotogramas capturados de la salida se borran al terminar. Siguen siendo
+manuales la reconexión física, el respaldo FFmpeg con una cámara que lo
+necesite y las revisiones visuales.
+
 ## Respuesta y concurrencia del motor (Fase 3)
 
 Además de las pruebas automáticas, revisar en Tauri nativo:
@@ -115,6 +138,9 @@ Además de las pruebas automáticas, revisar en Tauri nativo:
 
 La navegación con IPC simulado comprueba el frontend; no acredita por sí sola
 la respuesta de WebKitGTK ni las operaciones concurrentes sobre hardware.
+Los puntos 1–3, 5 y 6 y la ruta de error del 7 (webcam retenida por otro
+proceso) están acreditados en nativo el 08-10-2026; quedan el 4 y el éxito
+del respaldo del 7.
 
 4. Conectar/desconectar la webcam: el selector debe actualizarse por avisos
    de dispositivos. Si falla la vigilancia, usar Actualizar cámaras y comprobar
@@ -130,8 +156,9 @@ la respuesta de WebKitGTK ni las operaciones concurrentes sobre hardware.
 
 ## Biblioteca y CSP (Fase 4)
 
-Pendiente en Tauri/WebKitGTK nativo; las pruebas Chromium con IPC simulado
-comprueban el frontend y la política sobre el build, no el protocolo nativo.
+Acreditado en Tauri/WebKitGTK nativo el 08-10-2026 con los escenarios
+`library`, `csp` y `hmr`; las pruebas Chromium con IPC simulado comprueban el
+frontend y la política sobre el build, no el protocolo nativo.
 
 1. Abrir una biblioteca existente: comprobar miniaturas sin perder ids,
    originales ni fondos seleccionados. La siguiente apertura no debe volver
@@ -148,4 +175,6 @@ comprueban el frontend y la política sobre el build, no el protocolo nativo.
 5. En el build de producción comprobar que preview, miniaturas, IPC y exportación
    funcionan sin infracciones CSP. Comprobar que el protocolo de assets rechaza
    archivos fuera de `backgrounds/thumbnails` y recursos remotos. Repetir en
-   desarrollo para verificar HMR con su política separada.
+   desarrollo para verificar HMR con su política separada: en escritorio la
+   envía Vite como cabecera. Si WebKit conserva una respuesta HTML anterior,
+   vaciar su caché para que se aplique.

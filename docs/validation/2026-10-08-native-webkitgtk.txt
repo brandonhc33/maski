@@ -1,0 +1,142 @@
+Validación nativa Tauri/WebKitGTK — 08-10-2026
+Código equivalente a 3fbb3fa: 1713174 (mensajes de error y nombres Unicode), 7359d8a
+(biblioteca sin bloquear el refresco) y 3fbb3fa (devCsp desde Vite) sobre 9825338.
+Binario de producción: npx tauri build --no-bundle; desarrollo: cargo build -p maski-app + Vite.
+KDE Plasma (X11 por GDK_BACKEND=x11), WEBKIT_DISABLE_DMABUF_RENDERER=1, LifeCam HD-3000 /dev/video0,
+v4l2loopback /dev/video10 (exclusive_caps=Y), RTX con CUDA. Datos XDG aislados en /tmp/maski-native.
+Perfil aislado predeterminado: RVM MobileNetV3 FP16 CUDA, Fluidez No, brillo de webcam Sin cambios.
+Maski cerrado y nodos libres antes de iniciar; sin compilaciones durante la ejecución.
+
+$ node scripts/native-validation/run.mjs library csp engine cycles errors diagnostics download
+[   0.0 s] Binario /home/brandonhc/proyectos/maski/target/release/maski-app · datos aislados en /tmp/maski-native · webcam /dev/video0 · salida /dev/video10
+[   0.0 s] === library ===
+[  37.9 s] Biblioteca aislada: 200 originales, 289 MiB, sin miniaturas (37.9 s)
+[  52.8 s] Primera apertura: controles de cámara listos 0.3 s y biblioteca 13.7 s tras abrir la página (14.5 s desde el lanzamiento) · miniaturas 200/200 · pestañas n=119 p50=10.0 p95=19.0 max=156.0 ms · get_engine_status n=119 p50=2.0 p95=4.0 max=14.0 ms · temporizador n=555 p50=4.0 p95=10.0 max=149.0 ms · RSS 298100 KiB
+[  52.8 s] PASA · La migración crea una miniatura por original
+[  52.8 s] Listados siguientes: n=5 p50=1.0 p95=2.0 max=2.0 ms
+[  52.8 s] PASA · Los ids conservan los nombres originales
+[  53.0 s] PASA · Originales intactos tras la migración
+[  53.3 s] PASA · Miniatura cover de cuadrado · bordes [[0,160,0],[0,160,0]] · círculo 90×90 en (160, 90)
+[  53.6 s] PASA · Miniatura cover de vertical · bordes [[0,160,200],[0,160,200]] · círculo 90×90 en (160, 90)
+[  53.9 s] PASA · Miniatura cover de panoramica · bordes [[120,0,200],[120,0,200]] · círculo 90×90 en (160, 90)
+[  54.2 s] PASA · Importar fondo con espacios ñandú.png · 1791429250531806278000000-fondo_con_espacios_ñandú.png · título «fondo con espacios ñandú» · miniatura 320px · 186 ms
+[  54.5 s] PASA · Importar foto café.jpg · 1791429250757844969000001-foto_café.jpg · título «foto café» · miniatura 320px · 193 ms
+[  54.6 s] PASA · Importar textura árbol.webp · 1791429250977671129000002-textura_árbol.webp · título «textura árbol» · miniatura 320px · 165 ms
+[  54.7 s] PASA · Importar corrupta.png (0.0 MiB) se rechaza sin archivos parciales · «No se pudo leer el fondo: Format error decoding Png: ChunkType { type: \u{4}\u{5}\u{6}\u{7}, critical: true, private: false, reserved: false, safecopy: false } chunk appeared before IHDR chunk» · 92 ms
+[  56.1 s] PASA · Importar enorme.png (20.4 MiB) se rechaza sin archivos parciales · «La imagen debe pesar entre 1 byte y 12 MB» · 187 ms
+[  56.2 s] PASA · Eliminar un fondo borra original y miniatura · «¿Eliminar el fondo “fondo con espacios ñandú”? Esta acción no se puede deshacer.»
+[  60.9 s] PASA · Salida cover de cuadrado · esquinas superiores [[0,159,0],[0,159,0],[0,159,0]]
+[  62.7 s] PASA · Salida cover de vertical · esquinas superiores [[0,159,197],[0,159,197],[0,159,197]]
+[  64.5 s] PASA · Salida cover de panoramica · esquinas superiores [[117,0,198],[117,0,198],[117,0,198]]
+[  66.4 s] PASA · Cambios rápidos aplican la última selección · activa vertical · [[0,159,197],[0,159,197]] · temporizador n=69 p50=4.0 p95=20.0 max=25.0 ms
+[  68.7 s] PASA · Mover sliders conserva el fondo · [[0,159,197],[0,159,197]]
+[  89.8 s] Serie RSS cada 5 s (MiB): 786 1836 1851 2136 2010 2008 1991
+[  89.8 s] Recorrido: 60 cambios sobre 60 fondos en 18.1 s · clic n=60 p50=47.0 p95=75.0 max=88.0 ms · temporizador n=648 p50=4.0 p95=36.0 max=84.0 ms · 8 FPS · composición p50/p95 2.0/104.3 ms
+[  89.8 s] RSS: con motor 1831228 KiB · máximo 2261488 KiB · final 2039044 KiB · variación final 207816 KiB
+[  89.8 s] PASA · El motor sigue activo tras el recorrido
+[  89.9 s] PASA · Sin infracciones CSP durante la sesión · []
+[  90.5 s] PASA · Nodos libres tras la biblioteca
+[  90.5 s] PASA · Controles restaurados tras la biblioteca · brillo 171, exposición 3, tiempo 156
+[  92.1 s] Segunda apertura: interfaz 1.1 s · listados n=5 p50=32.0 p95=82.0 max=82.0 ms · RSS 208688 KiB
+[  92.1 s] PASA · La segunda apertura no regenera miniaturas
+[  92.1 s] PASA · El fondo eliminado no reaparece al reiniciar
+[  92.1 s] PASA · Sin infracciones CSP durante la sesión · []
+[  92.1 s] === csp ===
+[  94.4 s] CSP: {"outsideScope":"bloqueada","system":"bloqueada","newViolations":3,"remote":"bloqueada","earlier":[],"thumb":"carga","fetchRemote":"bloqueado","local":"carga","ipc":"linux","styled":"grid","scripts":["tauri://localhost/assets/index-BHNKrGsJ.js"],"evalResult":"bloqueado"}
+[  94.4 s] PASA · Scripts y estilos locales cargan
+[  94.4 s] PASA · IPC nativo funciona bajo la CSP · linux
+[  94.4 s] PASA · Imagen local y miniatura cargan
+[  94.4 s] PASA · El protocolo de assets rechaza el original fuera de thumbnails
+[  94.4 s] PASA · El protocolo de assets rechaza archivos del sistema
+[  94.4 s] PASA · Imagen y fetch remotos bloqueados; eval bloqueado
+[  94.4 s] PASA · Las infracciones esperadas se reportan (control positivo) · [{"directive":"img-src","blocked":"https://example.com/maski.png"},{"directive":"connect-src","blocked":"https://example.com/"},{"directive":"script-src","blocked":"eval"}]
+[  94.4 s] PASA · Sin infracciones CSP inesperadas · []
+[  94.4 s] === engine ===
+[  94.4 s] Controles iniciales: brillo 171, exposición 3, tiempo 156
+[  95.3 s] Interfaz lista en 0.7 s (pid 73787, RSS 187640 KiB)
+[  96.3 s] PASA · Inicio desde la ventana llega a running · 1.06 s
+[  96.3 s] PASA · El botón se deshabilita tras el primer clic
+[  96.3 s] PASA · Tres clics producen una sola petición start_engine · {"start_engine":1,"set_processing_options":2,"save_profile":2,"get_engine_status":20}
+[  96.3 s] Durante el inicio · pestañas n=9 p50=18.0 p95=190.0 max=190.0 ms · get_engine_status n=9 p50=2.0 p95=38.0 max=38.0 ms · retraso de temporizador n=29 p50=4.0 p95=84.0 max=189.0 ms
+[  96.3 s] PASA · La pestaña responde durante el inicio (max < 250 ms)
+[  96.3 s] PASA · Un solo pipeline: una apertura de la salida · salida 1, webcam 2 (stream y guardias de controles)
+[  99.4 s] PASA · La vista previa nativa se dibuja · 640px data:image/jpeg;base64
+[  99.5 s] PASA · Cambio en vivo a rvm-mobilenetv3-fp32 · 0.12 s · bloqueado true · estado n=4 p50=3.0 p95=15.0 max=15.0 ms · temporizador n=5 p50=0.0 p95=8.0 max=8.0 ms
+[  99.8 s] PASA · Detención desde la ventana · 0.31 s · pestañas n=3 p50=14.0 p95=79.0 max=79.0 ms · temporizador n=10 p50=1.0 p95=60.0 max=60.0 ms
+[ 100.4 s] PASA · Nodos libres tras detener
+[ 100.4 s] PASA · Controles de la webcam restaurados · brillo 171, exposición 3, tiempo 156
+[ 100.4 s] PASA · Sin infracciones CSP durante la sesión · []
+[ 100.4 s] === cycles ===
+[ 101.2 s] Bandeja: :1.1141 /org/ayatana/NotificationItem/tray_icon_tray_app_maski_status/Menu ·  | Abrir Maski | ● Servicio apagado | Activar servicio |  | Salir de Maski
+[ 105.5 s] Ciclo  1 window→tray: ok · tras iniciar running (2.35 s, UI/bandeja coherentes) · tras detener idle (1.87 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1354144 KiB · hilos 50 · fds 86
+[ 109.5 s] Ciclo  2 tray→window: ok · tras iniciar running (2.16 s, UI/bandeja coherentes) · tras detener idle (1.88 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1480668 KiB · hilos 50 · fds 92
+[ 113.6 s] Ciclo  3 window→window: ok · tras iniciar running (2.13 s, UI/bandeja coherentes) · tras detener idle (1.88 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1518516 KiB · hilos 50 · fds 93
+[ 117.6 s] Ciclo  4 tray→tray: ok · tras iniciar running (2.15 s, UI/bandeja coherentes) · tras detener idle (1.88 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1526048 KiB · hilos 48 · fds 93
+[ 122.5 s] Ciclo  5 both→window: ok · tras iniciar running (2.91 s, UI/bandeja coherentes) · tras detener idle (1.90 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1576568 KiB · hilos 48 · fds 94
+[ 126.5 s] Ciclo  6 window→tray: ok · tras iniciar running (2.13 s, UI/bandeja coherentes) · tras detener idle (1.87 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1576620 KiB · hilos 48 · fds 94
+[ 130.6 s] Ciclo  7 tray→window: ok · tras iniciar running (2.14 s, UI/bandeja coherentes) · tras detener idle (1.89 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1592208 KiB · hilos 48 · fds 94
+[ 134.8 s] Ciclo  8 window→window: ok · tras iniciar running (2.15 s, UI/bandeja coherentes) · tras detener idle (2.00 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1593896 KiB · hilos 48 · fds 94
+[ 138.9 s] Ciclo  9 tray→tray: ok · tras iniciar running (2.16 s, UI/bandeja coherentes) · tras detener idle (1.89 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1591264 KiB · hilos 48 · fds 94
+[ 143.7 s] Ciclo 10 both→window: ok · tras iniciar running (2.88 s, UI/bandeja coherentes) · tras detener idle (1.90 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1609692 KiB · hilos 48 · fds 94
+[ 147.8 s] Ciclo 11 window→tray: ok · tras iniciar running (2.14 s, UI/bandeja coherentes) · tras detener idle (1.97 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1609676 KiB · hilos 48 · fds 94
+[ 151.8 s] Ciclo 12 tray→window: ok · tras iniciar running (2.13 s, UI/bandeja coherentes) · tras detener idle (1.88 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1609700 KiB · hilos 48 · fds 94
+[ 155.9 s] Ciclo 13 window→window: ok · tras iniciar running (2.14 s, UI/bandeja coherentes) · tras detener idle (1.89 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1609716 KiB · hilos 48 · fds 94
+[ 160.0 s] Ciclo 14 tray→tray: ok · tras iniciar running (2.13 s, UI/bandeja coherentes) · tras detener idle (1.97 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1605736 KiB · hilos 48 · fds 94
+[ 164.9 s] Ciclo 15 both→window: ok · tras iniciar running (2.88 s, UI/bandeja coherentes) · tras detener idle (1.98 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1609768 KiB · hilos 48 · fds 94
+[ 169.0 s] Ciclo 16 window→tray: ok · tras iniciar running (2.15 s, UI/bandeja coherentes) · tras detener idle (1.87 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1609760 KiB · hilos 48 · fds 94
+[ 173.0 s] Ciclo 17 tray→window: ok · tras iniciar running (2.14 s, UI/bandeja coherentes) · tras detener idle (1.89 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1610472 KiB · hilos 48 · fds 94
+[ 177.1 s] Ciclo 18 window→window: ok · tras iniciar running (2.15 s, UI/bandeja coherentes) · tras detener idle (1.89 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1610468 KiB · hilos 48 · fds 94
+[ 181.2 s] Ciclo 19 tray→tray: ok · tras iniciar running (2.13 s, UI/bandeja coherentes) · tras detener idle (1.98 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1607028 KiB · hilos 48 · fds 94
+[ 186.0 s] Ciclo 20 both→window: ok · tras iniciar running (2.87 s, UI/bandeja coherentes) · tras detener idle (1.87 s) · webcam/salida 2/1, máximo de salida 1 · nodos libres true · RSS 1611040 KiB · hilos 48 · fds 94
+[ 186.0 s] PASA · 20 ciclos ventana/bandeja sin pipeline duplicado ni estado atascado · 0 fallos
+[ 186.0 s] RSS por ciclo: primero 1354144 KiB, último 1611040 KiB, variación 256896 KiB, máximo 1611040 KiB
+[ 186.0 s] PASA · Controles restaurados tras los ciclos · brillo 171, exposición 3, tiempo 156
+[ 186.0 s] PASA · Sin infracciones CSP durante la sesión · []
+[ 186.0 s] === errors ===
+[ 187.0 s] PASA · La webcam queda retenida por otro proceso
+[ 189.4 s] PASA · El error de inicio se informa sin dejar una transición atascada · 0.90 s · estado idle · «FFmpeg no pudo iniciar la captura: [in#0 @ 0x55d79dc9bc80] Error opening input: Device or resource busy
+Error opening input file /dev/video0.
+Error opening inpu»
+[ 189.4 s] Último error registrado: FFmpeg no pudo iniciar la captura: [in#0 @ 0x55d79dc9bc80] Error opening input: Device or resource busy
+Error opening input file /dev/video0.
+Error opening input files: Device or resource busy
+[ 189.4 s] PASA · El diagnóstico conserva el detalle de FFmpeg
+[ 189.5 s] PASA · El desplegable y el JSON exportado muestran el error de FFmpeg · 2 errores en el JSON · desplegable «FFmpeg no pudo iniciar la captura: [in#0 @ 0x55d79dc9bc80] Error opening input: »
+[ 189.5 s] PASA · Sin procesos FFmpeg huérfanos de Maski
+[ 189.5 s] PASA · Maski no retiene la webcam ni la salida tras el error
+[ 190.3 s] PASA · Controles restaurados tras el error · brillo 171, exposición 3, tiempo 156
+[ 191.0 s] PASA · Se vuelve a iniciar con la webcam libre
+[ 191.9 s] PASA · Nodos libres al final
+[ 191.9 s] PASA · Controles restaurados al final · brillo 171, exposición 3, tiempo 156
+[ 191.9 s] PASA · Sin infracciones CSP durante la sesión · []
+[ 191.9 s] === diagnostics ===
+[ 200.5 s] PASA · Dos exportaciones crean dos archivos distintos en Descargas · maski-diagnostico-1791429394642726336.json, maski-diagnostico-1791429395803705475.json
+[ 200.5 s] PASA · Informe maski-diagnostico-1791429394642726336.json legible · claves architecture, capturedAtMs, engine, kernel, recentErrors, system, version · estado running · FPS 8 · inferencia p50 4.8 ms · errores 0
+[ 200.5 s] PASA · Informe maski-diagnostico-1791429395803705475.json legible · claves architecture, capturedAtMs, engine, kernel, recentErrors, system, version · estado running · FPS 7 · inferencia p50 6.0 ms · errores 0
+[ 200.5 s] PASA · Sin infracciones CSP durante la sesión · []
+[ 200.6 s] === download ===
+[ 201.7 s] PASA · La interfaz ofrece descargar un modelo · Descargar RVM MobileNetV3 FP32 · 14.3 MB
+[ 201.7 s] Intento 1: licencia aceptada («RVM MobileNetV3 FP32 se distribuye bajo licencia GPL-3.0.»)
+[ 204.3 s] Intento 1: 2.5 s · 21 muestras · último 25 % · 3.6 / 14.3 MB · verificación visible false · error «La descarga se interrumpió: Peer disconnected» · pestañas n=6 p50=67.0 p95=87.0 max=87.0 ms · temporizador n=98 p50=4.0 p95=8.0 max=83.0 ms
+[ 204.3 s] PASA · Intento 1: progreso de bytes creciente
+[ 204.3 s] PASA · El proxy corta la primera descarga · release-assets.githubusercontent.com tras 4222452 bytes
+[ 204.3 s] PASA · El fallo de red se muestra y no deja archivos · «La descarga se interrumpió: Peer disconnected» · temporales 0
+[ 204.3 s] Intento 2: licencia aceptada («RVM MobileNetV3 FP32 se distribuye bajo licencia GPL-3.0.»)
+[ 211.9 s] Intento 2: 7.6 s · 65 muestras · último 99 % · 14.1 / 14.3 MB · verificación visible false · error «» · pestañas n=18 p50=65.0 p95=75.0 max=75.0 ms · temporizador n=294 p50=4.0 p95=9.0 max=70.0 ms
+[ 211.9 s] PASA · Intento 2: progreso de bytes creciente
+[ 211.9 s] PASA · La segunda descarga verifica tamaño y SHA-256 · 88d4531297118f59… · seleccionado rvm-mobilenetv3-fp32
+[ 211.9 s] PASA · El modelo descargado queda seleccionado
+[ 211.9 s] Conexiones del proxy: github.com 8499 B · release-assets.githubusercontent.com 4222452 B (cortada) · github.com 8500 B · release-assets.githubusercontent.com 15001688 B
+[ 211.9 s] PASA · Sin infracciones CSP durante la sesión · []
+[ 211.9 s] Resultado: 69/69 comprobaciones pasan
+
+$ MASKI_BINARY=target/debug/maski-app node scripts/native-validation/run.mjs hmr
+[   0.0 s] Binario /home/brandonhc/proyectos/maski/target/debug/maski-app · datos aislados en /tmp/maski-native · webcam /dev/video0 · salida /dev/video10
+[   0.0 s] === hmr ===
+[   2.0 s] Desarrollo: {"violations":[{"directive":"script-src","blocked":"eval"},{"directive":"connect-src","blocked":"https://example.com/"},{"directive":"img-src","blocked":"https://www.google.com/favicon.ico"}],"ipc":"linux","href":"http://127.0.0.1:1420/","display":"grid","styles":1,"evalResult":"bloqueado","meta":null,"remoteImage":"bloqueada","fetchRemote":"bloqueado"}
+[   2.0 s] PASA · Desarrollo carga desde Vite con IPC nativo
+[   2.0 s] PASA · devCsp se aplica: bloquea eval e imágenes remotas y lo reporta · [{"directive":"script-src","blocked":"eval"},{"directive":"connect-src","blocked":"https://example.com/"},{"directive":"img-src","blocked":"https://www.google.com/favicon.ico"}]
+[   2.1 s] PASA · HMR aplica y retira un cambio de estilos sin recargar · 50 ms
+[   2.1 s] PASA · Sin infracciones de devCsp con Vite y HMR · []
+[   2.1 s] PASA · src/styles.css queda intacto
+[   2.1 s] Resultado: 5/5 comprobaciones pasan

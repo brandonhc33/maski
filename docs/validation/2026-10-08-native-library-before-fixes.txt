@@ -1,0 +1,37 @@
+Biblioteca nativa antes de las correcciones — 08-10-2026
+Binario de producción de 9825338 sin cambios. Misma biblioteca aislada de 200 fondos (289 MiB),
+MASKI_NATIVE_SWITCHES=240. La primera apertura espera la migración para mostrar cámaras/modelos
+y los nombres pierden los caracteres no ASCII («ñandú» → « and »).
+
+$ MASKI_NATIVE_SWITCHES=240 MASKI_NATIVE_KEEP_LIBRARY=1 node scripts/native-validation/run.mjs library
+[   0.0 s] Binario /home/brandonhc/proyectos/maski/target/release/maski-app · datos aislados en /tmp/maski-native · webcam /dev/video0 · salida /dev/video10
+[   0.0 s] === library ===
+[  14.0 s] Primera apertura: interfaz completa 13.6 s tras crear la sesión · miniaturas 200/200 · pestañas n=112 p50=10.0 p95=16.0 max=136.0 ms · get_engine_status n=112 p50=2.0 p95=3.0 max=5.0 ms · temporizador n=520 p50=4.0 p95=9.0 max=129.0 ms · RSS 246772 KiB
+[  14.0 s] PASA · La migración crea una miniatura por original
+[  14.0 s] Listados siguientes: n=5 p50=1.0 p95=1.0 max=1.0 ms
+[  14.0 s] PASA · Los ids conservan los nombres originales
+[  14.2 s] PASA · Originales intactos tras la migración
+[  14.5 s] PASA · Miniatura cover de cuadrado · bordes [[0,160,0],[0,160,0]] · círculo 90×90 en (160, 90)
+[  14.8 s] PASA · Miniatura cover de vertical · bordes [[0,160,200],[0,160,200]] · círculo 90×90 en (160, 90)
+[  15.0 s] PASA · Miniatura cover de panoramica · bordes [[120,0,200],[120,0,200]] · círculo 90×90 en (160, 90)
+[  15.4 s] PASA · Importar fondo con espacios ñandú.png · 1791427983007312400000000-fondo_con_espacios__and_.png · título «fondo con espacios  and » · miniatura 320px · 147 ms
+[  15.5 s] PASA · Importar foto café.jpg · 1791427983164412840000001-foto_caf_.jpg · título «foto caf » · miniatura 320px · 138 ms
+[  15.7 s] PASA · Importar textura árbol.webp · 1791427983328256689000002-textura__rbol.webp · título «textura  rbol» · miniatura 320px · 144 ms
+[  15.8 s] PASA · Importar corrupta.png (0.0 MiB) se rechaza sin archivos parciales · «No se pudo leer el fondo: Format error decoding Png: ChunkType { type: \u{4}\u{5}\u{6}\u{7}, critical: true, private: false, reserved: false, safecopy: false } chunk appeared before IHDR chunk» · 84 ms
+[  16.9 s] PASA · Importar enorme.png (20.4 MiB) se rechaza sin archivos parciales · «La imagen debe pesar entre 1 byte y 12 MB» · 137 ms
+[  17.0 s] PASA · Eliminar un fondo borra original y miniatura · «¿Eliminar el fondo “fondo con espacios  and ”? Esta acción no se puede deshacer.»
+[  21.6 s] PASA · Salida cover de cuadrado · esquinas superiores [[0,159,0],[0,159,0],[0,159,0]]
+[  23.3 s] PASA · Salida cover de vertical · esquinas superiores [[0,159,197],[0,159,197],[0,159,197]]
+[  25.1 s] PASA · Salida cover de panoramica · esquinas superiores [[117,0,198],[117,0,198],[117,0,198]]
+[  27.2 s] PASA · Cambios rápidos aplican la última selección · activa vertical · [[0,159,197],[0,159,197]] · temporizador n=69 p50=4.0 p95=24.0 max=32.0 ms
+[  29.5 s] PASA · Mover sliders conserva el fondo · [[0,159,197],[0,159,197]]
+[ 103.2 s] Serie RSS cada 5 s (MiB): 770 1824 1839 2182 1941 1973 1921 1973 1977 1973 1973 1973 1974 2143 1974 2111 1974 1974
+[ 103.2 s] Recorrido: 240 cambios sobre 202 fondos en 70.7 s · clic n=240 p50=42.0 p95=51.0 max=58.0 ms · temporizador n=2627 p50=4.0 p95=35.0 max=58.0 ms · 7 FPS · composición p50/p95 2.0/74.9 ms
+[ 103.2 s] RSS: con motor 1829716 KiB · máximo 2234560 KiB · final 2021456 KiB · variación final 191740 KiB
+[ 103.2 s] PASA · El motor sigue activo tras el recorrido
+[ 104.0 s] PASA · Nodos libres tras la biblioteca
+[ 104.0 s] PASA · Controles restaurados tras la biblioteca · brillo 171, exposición 3, tiempo 156
+[ 105.1 s] Segunda apertura: interfaz 0.9 s · listados n=5 p50=8.0 p95=110.0 max=110.0 ms · RSS 188680 KiB
+[ 105.1 s] PASA · La segunda apertura no regenera miniaturas
+[ 105.1 s] PASA · El fondo eliminado no reaparece al reiniciar
+[ 105.2 s] Resultado: 22/22 comprobaciones pasan

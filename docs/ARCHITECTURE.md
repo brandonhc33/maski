@@ -285,10 +285,18 @@ en otro mutex fuera de la WebView. La importación usa cuerpo IPC binario
 (`Uint8Array` / `Request::Raw`), nombre UTF-8 escapado en una cabecera,
 límite de 12 MiB y validación del decoder antes de persistir. Un fallo al
 publicar la miniatura revierte el nuevo original. Los fondos anteriores
-generan miniatura al primer listado sin cambiar sus ids.
+generan miniatura al primer listado sin cambiar sus ids. El id conserva letras
+y números Unicode del nombre (también diacríticos combinantes NFD), hasta 80
+caracteres y 160 bytes para respetar NAME_MAX; el resto pasa a `_`.
 
 El listado devuelve rutas de miniaturas; React usa `convertFileSrc` y carga
-diferida. El protocolo de assets sólo expone la carpeta de miniaturas, no los
-originales. La CSP de producción permite recursos locales, IPC e imágenes
-asset/data/blob, sin scripts inline ni eval; desarrollo tiene una política
-separada para Vite/HMR. La vista previa conserva sus JPEG por evento.
+diferida. La primera consulta se lanza junto al refresco inicial, pero cámaras,
+modelos y perfiles no la esperan: una migración larga sólo mantiene la
+biblioteca en «Cargando» e impide importar hasta terminar. Sin perfil, el
+primer fondo se elige al recibir el listado. El protocolo de assets sólo
+expone la carpeta de miniaturas, no los originales. La CSP de producción
+permite recursos locales, IPC e imágenes asset/data/blob, sin scripts inline
+ni eval; desarrollo tiene una política separada para Vite/HMR. En escritorio
+la WebView carga Vite directamente y Tauri no puede inyectar `devCsp` (sólo
+hace de proxy en móvil), por lo que `vite.config.ts` la envía como cabecera
+leyendo `tauri.conf.json`. La vista previa conserva sus JPEG por evento.

@@ -1466,6 +1466,48 @@ reconexión física en Tauri nativo, la respuesta con ONNX real y los 20 ciclos
 ventana/bandeja; se detallan en `TEST_PLAN.md`. Los puntos están implementados,
 pero **no se declara Fase 3 completa** sin esas comprobaciones manuales.
 
+### Validación nativa en WebKitGTK (08-10-2026)
+
+`scripts/native-validation/run.mjs` maneja el binario de producción
+(`npx tauri build --no-bundle`) con `WebKitWebDriver` y
+`TAURI_WEBVIEW_AUTOMATION=true`: IPC, eventos, CSP y WebKitGTK reales, con
+`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/`XDG_CACHE_HOME` y Descargas en
+`/tmp/maski-native`, sin tocar perfiles, modelos ni la biblioteca personal.
+La bandeja se acciona por StatusNotifierItem/dbusmenu (`Event clicked`), el
+mismo evento que un clic en el menú de Plasma. Antes de cada escenario con
+hardware se exige Maski cerrado y ambos nodos libres; siempre se detiene el
+motor antes de cerrar. KDE con `GDK_BACKEND=x11`, LifeCam `/dev/video0`,
+salida `/dev/video10`, perfil aislado RVM MobileNetV3 FP16/CUDA con Fluidez
+desactivada (7–8 FPS con la luz de la sesión). Registro íntegro:
+[`validation/2026-10-08-native-webkitgtk.txt`](validation/2026-10-08-native-webkitgtk.txt)
+(**69/69** comprobaciones de producción y **5/5** de desarrollo).
+
+| `TEST_PLAN` Fase 3 | Resultado nativo |
+| --- | --- |
+| 1. Respuesta con ONNX real | Inicio en 1,06 s navegando: pestañas p50 18 / máx. 190 ms, `get_engine_status` p50 2 / máx. 38 ms, un retraso máximo de temporizador de 189 ms. Tres clics → una sola petición `start_engine` (botón deshabilitado tras el primero). Cambio en vivo FP16→FP32→FP16 en 0,12 s con el selector bloqueado y una petición `select_model`. Detención en 0,31 s. Vista previa nativa dibujada (JPEG por evento). |
+| 2. 20 ciclos ventana/bandeja | **0 fallos** alternando ventana→bandeja, bandeja→ventana, ventana→ventana, bandeja→bandeja y bandeja+ventana simultáneos. Muestreo cada 25 ms: nunca más de una apertura de `/dev/video10` (un pipeline); webcam con stream y guardias de controles. UI y bandeja coherentes, nodos libres tras cada parada. |
+| 3. Error de inicio y recuperación | Con la webcam retenida por otro FFmpeg falla la apertura directa y el respaldo: «Device or resource busy» llega a la vista previa en 0,90 s, estado Idle sin transición atascada, sin hijos FFmpeg ni descriptores retenidos; controles restaurados. Al liberar la webcam vuelve a iniciar. |
+| 4. Avisos de dispositivos | **Pendiente**: requiere desconectar/reconectar físicamente la webcam. |
+| 5. Descarga remota | Proxy CONNECT local limitado a 2 MiB/s que corta la primera descarga desde GitHub a 4 MiB: progreso creciente (21 muestras, 25 %), error «La descarga se interrumpió: Peer disconnected», sin `.part` ni pesos; el segundo intento (65 muestras) verifica tamaño y SHA-256 y selecciona FP32. Navegación p95 87 ms; temporizador p95 8–9 ms. La etapa de verificación dura demasiado poco para verse. |
+| 6. Exportar diagnóstico | Dos exportaciones desde el desplegable crean dos JSON distintos en Descargas con versión, kernel, sistema, motor y latencias por etapa; tras el error del punto 3, desplegable y JSON contienen el detalle de FFmpeg. |
+| 7. Respaldo FFmpeg | Ruta de error validada con la webcam real (punto 3). **Pendiente** el respaldo con éxito: la LifeCam no lo necesita. |
+
+**Corrección.** La UI mostraba «No se pudo descargar el modelo.» en vez del
+motivo: los comandos rechazan con el texto de Rust (no un `Error`) y siete
+manejadores (descarga, cambio de modelo, perfiles, cámaras y refresco) sólo
+leían `Error.message`. `errorMessage` usa el texto recibido y conserva el
+genérico como respaldo; una prueba Chromium lo cubre.
+
+Los controles de la LifeCam estaban en brillo **171**, exposición **3** y
+tiempo **156** antes de la primera prueba con motor de esta sesión (el
+07-10 se registró 189 como brillo). Cada escenario los restaura a esos valores; no se
+atribuye el cambio previo a estas pruebas. RSS del proceso CUDA tras cada
+ciclo: 1,29 GiB en el primero, 1,54 GiB en el décimo y estable (±5 MiB) del
+10 al 20; descriptores 86 → 94, estables desde el quinto ciclo.
+
+**Fase 3 sigue abierta** por la reconexión física (punto 4) y el respaldo
+FFmpeg con una cámara que lo necesite (punto 7).
+
 ## Fase 4 — Biblioteca de fondos
 
 - [x] Cachear la imagen decodificada por `background_id` en `AppState`. Caché LRU
@@ -1568,6 +1610,67 @@ Usa blur y no ejecuta la WebView ni selección de imágenes. Es una comprobació
 breve de regresión del pipeline, no otra prueba de diez minutos ni aprobación
 visual de 1.9. El soak CPU de 600 s anterior se conserva como evidencia de
 Fase 1, sin atribuir sus mediciones a estos cambios posteriores.
+
+### Validación nativa de biblioteca y CSP (08-10-2026)
+
+Con el mismo arnés y una biblioteca aislada de **200 originales (289 MiB)**
+generados con `scripts/native-validation/fixtures.py`: JPEG 3840×2160 y
+1920×1080, PNG 2560×1440, WebP y tres patrones de *cover* (cuadrado
+2000×2000, vertical 1000×4000 y panorámico 4000×1000 con bandas rojas en la
+zona que debe recortarse y un círculo central). Antes de corregir:
+[`validation/2026-10-08-native-library-before-fixes.txt`](validation/2026-10-08-native-library-before-fixes.txt).
+
+| `TEST_PLAN` Fase 4 | Resultado nativo |
+| --- | --- |
+| 1. Biblioteca existente | 200/200 miniaturas en la primera apertura, ids y SHA-256 de originales intactos. Segunda apertura: ninguna miniatura reescrita (mtime) y listados p50 32 / máx. 82 ms. |
+| 2. Importar y eliminar | PNG, JPEG y WebP con espacios y acentos por el `<input>` real (`Uint8Array`), 165–193 ms, original idéntico y miniatura de 320 px servida por `asset:`. PNG corrupto y PNG de 20,4 MiB rechazados sin archivos ni miniaturas parciales. Eliminar con el diálogo nativo borra original y miniatura y no reaparece al reiniciar. |
+| 3. Cover y cambios | Miniaturas: bordes del color del campo y círculo de 90×90 px centrado en (160, 90) en los tres patrones. Salida capturada de `/dev/video10`: esquinas superiores del campo, sin bandas. Siete cambios cada 15 ms aplican el último; mover sliders conserva el fondo. |
+| 4. Respuesta y RSS | Ver abajo. |
+| 5. CSP y assets | Producción: script/estilos locales, IPC, preview, miniaturas y exportación sin infracciones; `asset:` rechaza originales fuera de `thumbnails` y archivos del sistema; imagen, `fetch` remoto y `eval` bloqueados y reportados. Desarrollo: ver corrección. |
+
+**Primera apertura.** El refresco inicial esperaba en un `Promise.all` el
+listado que migra miniaturas: con esta biblioteca, cámaras, formatos, modelos
+y perfiles tardaban **13,6 s** (navegación disponible, pestañas p95 17 ms).
+Ahora el listado corre en paralelo y sólo lo esperan la biblioteca y «Actualizar
+todo»: controles de cámara listos en **0,3 s**, biblioteca en 13,7 s, pestañas
+p95 19 ms y `get_engine_status` p95 4 ms durante la migración. La biblioteca
+muestra «Cargando biblioteca y preparando miniaturas…» y no permite importar
+hasta terminar; sin perfil se elige el primer fondo al recibir el listado.
+Dos pruebas Chromium retienen el listado para cubrirlo.
+
+**Nombres.** `safe_file_stem` sólo admitía ASCII: «fondo con espacios
+ñandú.png» se mostraba «fondo con espacios  and ». Ahora conserva letras y
+números Unicode y diacríticos combinantes NFD, hasta 80 caracteres y 160
+bytes (el id y su `.png.tmp` caben en NAME_MAX). Los ids existentes no cambian.
+Prueba Rust nueva; en nativo se muestran «ñandú», «café» y «árbol» y sus
+miniaturas cargan por el protocolo de assets.
+
+**CSP de desarrollo.** En escritorio Tauri sólo hace de proxy de Vite en
+móvil; la WebView cargaba `http://127.0.0.1:1420` sin ninguna CSP (imagen
+remota y `eval` permitidos). `vite.config.ts` envía ahora `devCsp` desde
+`tauri.conf.json`: eval e imágenes remotas quedan bloqueados y reportados,
+sin infracciones de Vite/HMR, y un cambio de `styles.css` se aplica y retira
+en 50 ms sin recargar. Una respuesta HTML cacheada por WebKit antes del cambio
+puede conservar la política anterior hasta vaciar su caché.
+
+**RSS y respuesta con el motor activo** (CUDA FP16, Fluidez desactivada,
+7–8 FPS). Recorrido de 60 cambios entre 60 fondos cada 250 ms: clic hasta
+`aria-pressed` p50 47 / máx. 88 ms, temporizador p95 36 ms. RSS 1788 MiB
+dos segundos después de iniciar, máximo 2208 MiB y 1991 MiB al final. Antes
+de las correcciones, con el mismo pipeline, 240 cambios en 70 s se
+estabilizan en 1973 MiB con picos de 2111–2182 MiB, sin crecimiento
+sostenido; con `MALLOC_ARENA_MAX=2` el resultado es similar (máximo
+2090 MiB). La base de ~1,75 GiB corresponde sobre todo al contexto y las
+bibliotecas CUDA; el resto, a la LRU (≤ 128 MiB), decodificaciones 4K
+transitorias y el scratch F32 del compositor, fuera del límite LRU. La
+composición p95 de 104 ms refleja la preparación inicial de cada fondo 4K en
+el hilo de composición, limitación ya documentada.
+
+Pasan TypeScript/ESLint, build, **16 pruebas Chromium** con dos procesos,
+formato, clippy estricto y **77 pruebas Rust** (siete de hardware ignoradas).
+**Fase 4 queda completa**: los cinco puntos de su revisión nativa tienen
+evidencia. Las comprobaciones de *cover* son numéricas sobre miniaturas y
+fotogramas de salida, no una revisión visual del usuario.
 
 ## Fase 5 — Cámara virtual
 
