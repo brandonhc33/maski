@@ -37,7 +37,7 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
         {backgrounds.map((background) => <div className="background-tile" key={background.id}>
           <button className={options.backgroundId === background.id ? "background-item active" : "background-item"}
             onClick={() => updateOptions({ backgroundId: background.id })} title={background.name} aria-pressed={options.backgroundId === background.id}>
-            <img src={background.dataUrl} alt={background.name} />
+            <img loading="lazy" decoding="async" src={background.dataUrl} alt={background.name} />
           </button>
           <button className="background-delete" onClick={() => void removeBackground(background)} disabled={backgroundDeletingId === background.id}
             title={`Eliminar ${background.name}`} aria-label={`Eliminar ${background.name}`}>

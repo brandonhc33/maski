@@ -180,7 +180,8 @@ integrada en el compositor. La vista previa conserva buffers de RGBA reducido,
 RGB y JPEG, el límite de 640 px, calidad 72 y las dimensiones originales en
 el evento; base64 y el codificador JPEG todavía pueden asignar.
 
-Los fondos de imagen conservan Lanczos3 y el estiramiento al tamaño de salida.
+Los fondos de imagen usan Lanczos3 y recorte proporcional cover centrado al
+tamaño de salida.
 Su escalado SIMD usa F32 para evitar recortar los lóbulos negativos entre
 pasadas, como hacía `image::resize`; el scratch flotante se libera después de
 actualizar la caché. Los canales se filtran por separado, sin premultiplicar
@@ -277,3 +278,17 @@ worker; una revisión impide que una carga antigua sobrescriba ajustes nuevos.
 El compositor prepara una vez por fuente un recorte centrado cover con
 Lanczos3 F32; el scratch se libera después. Su coste inicial sigue en el hilo
 de composición. La memoria de lectores/scratch no pertenece al límite LRU.
+
+La biblioteca guarda originales y miniaturas PNG 320×180 en
+`backgrounds/thumbnails`. Importación, listado y eliminación se serializan
+en otro mutex fuera de la WebView. La importación usa cuerpo IPC binario
+(`Uint8Array` / `Request::Raw`), nombre UTF-8 escapado en una cabecera,
+límite de 12 MiB y validación del decoder antes de persistir. Un fallo al
+publicar la miniatura revierte el nuevo original. Los fondos anteriores
+generan miniatura al primer listado sin cambiar sus ids.
+
+El listado devuelve rutas de miniaturas; React usa `convertFileSrc` y carga
+diferida. El protocolo de assets sólo expone la carpeta de miniaturas, no los
+originales. La CSP de producción permite recursos locales, IPC e imágenes
+asset/data/blob, sin scripts inline ni eval; desarrollo tiene una política
+separada para Vite/HMR. La vista previa conserva sus JPEG por evento.

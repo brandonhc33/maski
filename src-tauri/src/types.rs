@@ -5,7 +5,7 @@ use serde::Serialize;
 pub struct BackgroundAsset {
     pub id: String,
     pub name: String,
-    pub data_url: String,
+    pub thumbnail_path: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

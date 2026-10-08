@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
 async function mockTauri(page, { modelAvailable = true } = {}) {
+  await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
   await page.addInitScript((modelAvailable) => {
     const callbacks = new Map();
     const listeners = new Map();
@@ -18,8 +20,9 @@ async function mockTauri(page, { modelAvailable = true } = {}) {
     window.__TAURI_INTERNALS__ = {
       transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
       unregisterCallback(id) { callbacks.delete(id); },
-      async invoke(command, args) {
-        window.__MASKI_TEST__.calls.push({ command, args });
+      convertFileSrc(path) { return `http://asset.localhost/${encodeURIComponent(path)}`; },
+      async invoke(command, args, options) {
+        window.__MASKI_TEST__.calls.push({ command, args, options });
         if (window.__MASKI_TEST__.holdEngine === command) {
           window.__MASKI_TEST__.emit("engine-status-changed", { ...engine, state: command === "start_engine" ? "starting" : "stopping" });
           await new Promise((resolve) => { window.__MASKI_TEST__.releaseEngine = resolve; });
@@ -41,7 +44,16 @@ async function mockTauri(page, { modelAvailable = true } = {}) {
           case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
           case "list_video_devices": return [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
           case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
-          case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, dataUrl: frame }));
+          case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, thumbnailPath: `/library/thumbnails/bg-${index}.png` }));
+          case "save_background_image": {
+            if (window.__MASKI_TEST__.failNextImport) {
+              window.__MASKI_TEST__.failNextImport = false;
+              throw "No se pudo decodificar el fondo: imagen corrupta";
+            }
+            if (!(args instanceof Uint8Array)) throw "La importación requiere bytes binarios";
+            return { id: "bg-imported", name: "Fondo año", thumbnailPath: "/library/thumbnails/bg-imported.png" };
+          }
+          case "delete_background_image": return;
           case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }];
           case "get_preferences": return store;
           case "set_processing_options": return;
@@ -282,4 +294,49 @@ test("la descarga muestra progreso de bytes y conserva la navegación", async ({
   await expect(page.getByText("Verificando SHA-256…", { exact: true })).toBeVisible();
   await page.evaluate(() => window.__MASKI_TEST__.releaseDownload());
   await expect(progress).not.toBeVisible();
+});
+
+
+test("importa bytes binarios y usa la miniatura servida como asset", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.locator(".background-tile")).toHaveCount(30);
+  const file = { name: "Fondo año.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB1sAAAAASUVORK5CYII=", "base64") };
+  await page.locator('input[type="file"]').setInputFiles(file);
+  const imported = page.getByRole("button", { name: "Fondo año", exact: true });
+  await expect(imported).toHaveAttribute("aria-pressed", "true");
+  await expect(imported.locator("img")).toHaveAttribute("src", /http:\/\/asset\.localhost\//);
+  const request = await page.evaluate(() => {
+    const call = window.__MASKI_TEST__.calls.find(({ command }) => command === "save_background_image");
+    return { binary: call.args instanceof Uint8Array, bytes: call.args.length, name: call.options.headers["x-maski-file-name"] };
+  });
+  expect(request).toEqual({ binary: true, bytes: file.buffer.length, name: encodeURIComponent(file.name) });
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Eliminar Fondo año", exact: true }).click();
+  await expect(imported).not.toBeVisible();
+  await page.evaluate(() => window.__MASKI_TEST__.failNextImport = true);
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await expect(page.getByRole("alert")).toHaveText("No se pudo decodificar el fondo: imagen corrupta");
+});
+
+test("la CSP de producción permite app, assets y vista previa y bloquea imágenes remotas", async ({ page }) => {
+  const csp = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.security.csp;
+  await mockTauri(page);
+  await page.addInitScript(() => {
+    window.__CSP_VIOLATIONS__ = [];
+    document.addEventListener("securitypolicyviolation", (event) => window.__CSP_VIOLATIONS__.push({ directive: event.violatedDirective, uri: event.blockedURI }));
+  });
+  await page.route("http://127.0.0.1:1432/", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": csp } });
+  });
+  await page.goto("/");
+  await expect(page.locator(".background-tile")).toHaveCount(30);
+  await expect.poll(() => page.locator(".background-item img").first().evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>'), width: 640, height: 480 }));
+  await expect.poll(() => page.locator(".effect-preview").evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
+  expect(await page.evaluate(() => window.__CSP_VIOLATIONS__)).toEqual([]);
+  await page.evaluate(() => { const image = new Image(); image.src = "https://example.invalid/maski-test.png"; document.body.append(image); });
+  await expect.poll(() => page.evaluate(() => window.__CSP_VIOLATIONS__.some(({ uri }) => uri === "https://example.invalid/maski-test.png"))).toBe(true);
 });

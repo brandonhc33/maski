@@ -19,6 +19,7 @@ pub struct AppState {
     /// Nunca lo necesitan las consultas ni los hilos del pipeline.
     pub engine_operation: Mutex<()>,
     pub model_download: Mutex<()>,
+    pub background_library_operation: Mutex<()>,
     pub backgrounds: Mutex<crate::background_cache::BackgroundCache>,
     pub options_revision: AtomicU64,
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
@@ -34,6 +35,7 @@ impl Default for AppState {
         Self {
             engine_operation: Mutex::new(()),
             model_download: Mutex::new(()),
+            background_library_operation: Mutex::new(()),
             backgrounds: Mutex::new(crate::background_cache::BackgroundCache::default()),
             options_revision: AtomicU64::new(0),
             device_monitor: Mutex::new(None),

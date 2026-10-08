@@ -127,3 +127,25 @@ la respuesta de WebKitGTK ni las operaciones concurrentes sobre hardware.
 7. Con una cámara que necesite respaldo FFmpeg, provocar un error de captura:
    el detalle debe aparecer en estado y diagnóstico sin bloquear stdout ni
    dejar un proceso o lector huérfano.
+
+## Biblioteca y CSP (Fase 4)
+
+Pendiente en Tauri/WebKitGTK nativo; las pruebas Chromium con IPC simulado
+comprueban el frontend y la política sobre el build, no el protocolo nativo.
+
+1. Abrir una biblioteca existente: comprobar miniaturas sin perder ids,
+   originales ni fondos seleccionados. La siguiente apertura no debe volver
+   a decodificar originales que ya tengan miniatura.
+2. Importar PNG, JPEG y WebP, incluidos nombres con espacios/acentos. Probar
+   una imagen corrupta y otra de más de 12 MiB: deben mostrar un error sin
+   añadir archivos parciales. Eliminar una imagen y reiniciar la aplicación.
+3. Elegir imágenes cuadradas, verticales y muy anchas: verificar cover centrado
+   sin deformar en miniatura y salida. Mover sliders debe conservar el fondo;
+   cambiar rápidamente entre imágenes no debe aplicar una selección antigua.
+4. Con una biblioteca grande, registrar duración del primer listado y de los
+   siguientes, respuesta de navegación y RSS durante cambios de fondo. El
+   límite LRU no limita todo el RSS ni los lectores retenidos.
+5. En el build de producción comprobar que preview, miniaturas, IPC y exportación
+   funcionan sin infracciones CSP. Comprobar que el protocolo de assets rechaza
+   archivos fuera de `backgrounds/thumbnails` y recursos remotos. Repetir en
+   desarrollo para verificar HMR con su política separada.

@@ -10,7 +10,6 @@ use crate::{
     state::AppState,
     types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 use std::{
     fs,
@@ -19,8 +18,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
-
-const MAX_BACKGROUND_BYTES: usize = 12 * 1024 * 1024;
 
 fn resolve_model_path(model_id: Option<&str>) -> (String, bool) {
     if let Some(model_id) = model_id {
@@ -56,65 +53,7 @@ fn resolve_model_path(model_id: Option<&str>) -> (String, bool) {
 }
 
 fn background_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("No se pudo resolver el directorio de Maski: {error}"))?
-        .join("backgrounds");
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("No se pudo crear la biblioteca de fondos: {error}"))?;
-    Ok(directory)
-}
-
-fn image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(("image/png", "png"))
-    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some(("image/jpeg", "jpg"))
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        Some(("image/webp", "webp"))
-    } else {
-        None
-    }
-}
-
-fn safe_file_stem(file_name: &str) -> String {
-    let stem = Path::new(file_name)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("fondo");
-    let safe: String = stem
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .take(80)
-        .collect();
-    if safe.is_empty() {
-        "fondo".to_string()
-    } else {
-        safe
-    }
-}
-
-fn background_asset(path: &Path, bytes: Vec<u8>) -> Option<BackgroundAsset> {
-    let (mime, _) = image_format(&bytes)?;
-    let id = path.file_name()?.to_string_lossy().to_string();
-    let stored_stem = path.file_stem()?.to_string_lossy();
-    let name = stored_stem
-        .split_once('-')
-        .map(|(_, original)| original)
-        .unwrap_or(&stored_stem)
-        .replace('_', " ");
-    Some(BackgroundAsset {
-        id,
-        name,
-        data_url: format!("data:{mime};base64,{}", BASE64.encode(bytes)),
-    })
+    crate::background_library::directory(app)
 }
 
 #[tauri::command]
@@ -125,79 +64,75 @@ pub async fn list_background_images(app: AppHandle) -> Result<Vec<BackgroundAsse
 }
 
 fn list_background_images_impl(app: &AppHandle) -> Result<Vec<BackgroundAsset>, String> {
-    let directory = background_directory(app)?;
-    let mut paths: Vec<_> = fs::read_dir(directory)
-        .map_err(|error| format!("No se pudo abrir la biblioteca de fondos: {error}"))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .collect();
-    paths.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
-
-    Ok(paths
-        .into_iter()
-        .filter_map(|path| {
-            fs::read(&path)
-                .ok()
-                .and_then(|bytes| background_asset(&path, bytes))
-        })
-        .collect())
+    let state = app.state::<AppState>();
+    let _operation = state
+        .background_library_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a la biblioteca")?;
+    crate::background_library::list(&background_directory(app)?)
 }
 
 #[tauri::command]
-pub fn save_background_image(
-    file_name: String,
-    bytes: Vec<u8>,
+pub async fn save_background_image(
+    request: tauri::ipc::Request<'_>,
     app: AppHandle,
 ) -> Result<BackgroundAsset, String> {
-    if bytes.is_empty() || bytes.len() > MAX_BACKGROUND_BYTES {
-        return Err("La imagen debe pesar entre 1 byte y 12 MB".to_string());
+    let encoded_name = request
+        .headers()
+        .get("x-maski-file-name")
+        .and_then(|header| header.to_str().ok())
+        .ok_or("Falta el nombre del archivo importado")?;
+    let (file_name, bytes) = parse_background_upload(request.body(), encoded_name)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        crate::background_library::save(&background_directory(&app)?, &file_name, &bytes)
+    })
+    .await
+    .map_err(|error| format!("La importación se interrumpió: {error}"))?
+}
+
+fn parse_background_upload(
+    body: &tauri::ipc::InvokeBody,
+    encoded_name: &str,
+) -> Result<(String, Vec<u8>), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = body else {
+        return Err("La importación requiere un cuerpo binario".into());
+    };
+    if bytes.is_empty() || bytes.len() > crate::background_library::MAX_BACKGROUND_BYTES {
+        return Err("La imagen debe pesar entre 1 byte y 12 MB".into());
     }
-    let (_, extension) = image_format(&bytes)
-        .ok_or_else(|| "Formato no válido. Usa PNG, JPEG o WebP".to_string())?;
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("No se pudo generar el identificador: {error}"))?
-        .as_millis();
-    let stored_name = format!("{timestamp}-{}.{}", safe_file_stem(&file_name), extension);
-    let path = background_directory(&app)?.join(stored_name);
-    fs::write(&path, &bytes)
-        .map_err(|error| format!("No se pudo copiar la imagen a Maski: {error}"))?;
-    background_asset(&path, bytes)
-        .ok_or_else(|| "No se pudo registrar la imagen importada".to_string())
+    if encoded_name.is_empty() || encoded_name.len() > 4096 {
+        return Err("El nombre del archivo no es válido".into());
+    }
+    let file_name = percent_encoding::percent_decode_str(encoded_name)
+        .decode_utf8()
+        .map_err(|_| "El nombre del archivo no es UTF-8 válido")?
+        .into_owned();
+    Ok((file_name, bytes.clone()))
 }
 
 #[tauri::command]
 pub async fn delete_background_image(background_id: String, app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        delete_background_image_impl(&background_id, &app, &state)
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        let mut cache = state
+            .backgrounds
+            .lock()
+            .map_err(|_| "No se pudo acceder a la caché de fondos")?;
+        crate::background_library::delete(&background_directory(&app)?, &background_id)?;
+        cache.invalidate(&background_id);
+        Ok(())
     })
     .await
     .map_err(|error| format!("La eliminación se interrumpió: {error}"))?
-}
-
-fn delete_background_image_impl(
-    background_id: &str,
-    app: &AppHandle,
-    state: &AppState,
-) -> Result<(), String> {
-    let file_name = Path::new(background_id)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .filter(|value| *value == background_id)
-        .ok_or("El identificador del fondo no es válido")?;
-    let path = background_directory(app)?.join(file_name);
-    if !path.is_file() {
-        return Err("La imagen ya no existe en la biblioteca".into());
-    }
-    let mut cache = state
-        .backgrounds
-        .lock()
-        .map_err(|_| "No se pudo acceder a la caché de fondos")?;
-    fs::remove_file(path).map_err(|error| format!("No se pudo eliminar la imagen: {error}"))?;
-    cache.invalidate(background_id);
-    Ok(())
 }
 
 #[tauri::command]
@@ -835,6 +770,29 @@ pub fn get_virtual_camera_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_accepts_binary_bytes_and_encoded_names_without_json_arrays() {
+        use tauri::ipc::InvokeBody;
+        let raw = InvokeBody::Raw(vec![1, 2, 3]);
+        let (name, bytes) = parse_background_upload(&raw, "Fondo%20a%C3%B1o.png").unwrap();
+        assert_eq!(name, "Fondo año.png");
+        assert_eq!(bytes, [1, 2, 3]);
+        assert!(
+            parse_background_upload(&InvokeBody::Json(serde_json::json!([1, 2, 3])), "test.png")
+                .is_err()
+        );
+        assert!(parse_background_upload(&InvokeBody::Raw(Vec::new()), "test.png").is_err());
+        assert!(parse_background_upload(&raw, "%FF").is_err());
+        assert!(parse_background_upload(&raw, "").is_err());
+        assert!(
+            parse_background_upload(
+                &InvokeBody::Raw(vec![0; crate::background_library::MAX_BACKGROUND_BYTES + 1]),
+                "test.png"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn a_slow_old_background_cannot_replace_newer_effects_or_errors() {

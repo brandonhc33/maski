@@ -1473,11 +1473,11 @@ pero **no se declara Fase 3 completa** sin esas comprobaciones manuales.
   reutiliza su imagen escalada.
 - [x] Recorte proporcional tipo *cover*: recorte centrado sin deformar, con
   Lanczos3 SIMD F32 (`Compositor::background`).
-- [ ] Miniaturas generadas al importar y servidas por protocolo de assets; hoy
-  cada imagen completa (hasta 12 MB) viaja en base64.
-- [ ] Importación binaria por IPC (`tauri::ipc::Request`); hoy se envía como
-  `Array.from(bytes)` en JSON.
-- [ ] Definir una CSP mínima (`csp: null` actualmente).
+- [x] Miniaturas PNG 320×180 generadas al importar, con migración diferida de
+  fondos anteriores, servidas por protocolo de assets limitado a miniaturas.
+- [x] Importación binaria por IPC (`tauri::ipc::Request` y `Uint8Array`),
+  sin convertir los bytes a arrays JSON.
+- [x] CSP de producción mínima y política separada para desarrollo/HMR.
 
 ### Caché decodificada y cover (07-10-2026)
 
@@ -1511,6 +1511,63 @@ espejos y privacidad siguen pasando. No cambia el frontend ni se repite
 Chromium. No se mide rendimiento con una biblioteca grande ni se acredita
 una revisión nativa del encuadre. Miniaturas, IPC binario y CSP son el bloque
 siguiente; **Fase 4 continúa abierta**.
+
+### Miniaturas, importación binaria y CSP (07-10-2026)
+
+La biblioteca conserva el original y genera un PNG **320×180** con el mismo
+cover centrado Lanczos3 F32. El listado devuelve ruta de miniatura, id y nombre;
+React usa `convertFileSrc` y carga diferida. No lee ni codifica el original en
+base64 cuando ya existe la miniatura. Los fondos anteriores generan su
+miniatura en el primer listado sin cambiar ids ni archivos de origen. Una
+fuente inválida sin miniatura se omite y deja un error en diagnóstico.
+
+Listado, importación y eliminación se serializan en un mutex independiente,
+dentro de workers. Importar envía `Uint8Array` como cuerpo binario y el nombre
+UTF-8 escapado en una cabecera. Se comprueban 1 byte–12 MiB, firma PNG/JPEG/WebP
+y decodificación limitada antes de persistir. Los ids únicos y `create_new`
+evitan sobrescribir otro fondo. La miniatura se publica por renombrado; un
+fallo limpia el temporal y revierte el original recién importado. Eliminar
+invalida la caché y retira la miniatura, sin modificar lectores activos.
+
+El protocolo de assets sólo permite `$APPDATA/backgrounds/thumbnails/*`.
+La CSP de producción permite scripts/estilos locales, IPC nativo, miniaturas
+y las imágenes data/blob de vista previa; bloquea recursos remotos, objetos y
+frames. No permite `unsafe-inline` ni `unsafe-eval` en producción. Desarrollo
+añade únicamente lo necesario para Vite/HMR y sus estilos inyectados.
+
+Pasan formato, clippy estricto, compilación del workspace, TypeScript/ESLint,
+build frontend, **76 pruebas Rust** (siete de hardware ignoradas) y **13 pruebas
+Chromium** con dos procesos. Las nuevas verifican originales intactos,
+miniaturas/migración, ids únicos, eliminación, rechazo de corruptos y rollback;
+el adaptador rechaza arrays JSON y acepta nombres UTF-8. Chromium comprueba
+importación binaria, assets y errores, y aplica la CSP real al build de
+producción: recursos locales y preview cargan sin infracciones; una imagen
+remota queda bloqueada.
+
+Esta evidencia no ejecuta IPC, protocolo de assets ni CSP en WebKitGTK nativo,
+ni mide una biblioteca grande. La revisión nativa y del encuadre figura en
+`TEST_PLAN.md`; **Fase 4 permanece abierta** hasta esas comprobaciones.
+
+### Comprobación CPU tras Fases 3/4 (07-10-2026)
+
+Con Maski cerrado y `/dev/video0` y `/dev/video10` libres, se repite la prueba
+de pipeline con `MASKI_SOAK_SECONDS=40 MASKI_SOAK_CPU=1
+MASKI_SOAK_PRIORITIZE_FPS=1`, una vez terminada la compilación. Pasa en
+**40,31 s**: FP32 CPU, calidad Automática a 256×144, salida 1280×720/30,
+**30/30,0/30 FPS**, **30,1 máscaras/s**, RSS muestreado a 32/40 s
+**189012/189012 KiB** y variación informada **+64 KiB** respecto al inicio.
+Latencias finales p50/p95 en ms: captura 32/36, decode 4,6/7,4,
+preproceso 0,8/1,2, inferencia 21,3/25,5, postproceso 0,3/0,4,
+composición 6/8, conversión 0,6/0,8 y escritura 0,3/0,3. Son ventanas
+móviles por etapa, no la latencia total.
+
+Se comprueban independientemente antes/después los controles: brillo
+**189/189**, modo de exposición **3/3** y tiempo **156/156**; ambos nodos
+quedan libres. Log: `docs/validation/2026-10-07-final-cpu-smoke.txt`.
+Usa blur y no ejecuta la WebView ni selección de imágenes. Es una comprobación
+breve de regresión del pipeline, no otra prueba de diez minutos ni aprobación
+visual de 1.9. El soak CPU de 600 s anterior se conserva como evidencia de
+Fase 1, sin atribuir sus mediciones a estos cambios posteriores.
 
 ## Fase 5 — Cámara virtual
 

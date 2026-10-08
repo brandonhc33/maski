@@ -90,7 +90,7 @@ export function useProfiles() {
       void setProcessingOptions(options).then(() => {
         if (!cancelled) setOptionsError("");
       }).catch((error) => {
-        if (!cancelled) setOptionsError(error instanceof Error ? error.message : "No se pudieron aplicar los efectos.");
+        if (!cancelled) setOptionsError(error instanceof Error ? error.message : String(error));
       });
     }, 60);
     return () => { cancelled = true; window.clearTimeout(timer); };

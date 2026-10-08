@@ -18,7 +18,7 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
       const imported = await saveBackgroundImage(file);
       setBackgrounds((current) => [imported, ...current.filter((item) => item.id !== imported.id)]);
       updateOptions({ backgroundId: imported.id, mode: "image" });
-    } catch (error) { setBackgroundError(error instanceof Error ? error.message : "No se pudo importar la imagen."); }
+    } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
     finally {
       setBackgroundImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -35,7 +35,7 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
       if (options.backgroundId === background.id) {
         updateOptions({ backgroundId: remaining[0]?.id ?? null, ...(remaining.length === 0 ? { mode: "blur" } : {}) });
       }
-    } catch (error) { setBackgroundError(error instanceof Error ? error.message : "No se pudo eliminar la imagen."); }
+    } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
     finally { setBackgroundDeletingId(""); }
   }
   return { backgrounds, backgroundImporting, backgroundDeletingId, backgroundError, fileInputRef, initialize, importBackground, removeBackground };

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
@@ -76,8 +76,16 @@ export async function setProcessingOptions(options: ProcessingOptions): Promise<
   return invoke("set_processing_options", { options });
 }
 
+type StoredBackgroundAsset = { id: string; name: string; thumbnailPath: string };
+
+function backgroundFromStorage(asset: StoredBackgroundAsset): BackgroundAsset {
+  return { id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath) };
+}
+
 export async function listBackgroundImages(): Promise<BackgroundAsset[]> {
-  return isTauri ? invoke("list_background_images") : [];
+  if (!isTauri) return [];
+  const assets = await invoke<StoredBackgroundAsset[]>("list_background_images");
+  return assets.map(backgroundFromStorage);
 }
 
 export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> {
@@ -89,10 +97,10 @@ export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> 
       dataUrl: URL.createObjectURL(file),
     };
   }
-  return invoke("save_background_image", {
-    fileName: file.name,
-    bytes: Array.from(bytes),
+  const asset = await invoke<StoredBackgroundAsset>("save_background_image", bytes, {
+    headers: { "x-maski-file-name": encodeURIComponent(file.name) },
   });
+  return backgroundFromStorage(asset);
 }
 
 export async function deleteBackgroundImage(backgroundId: string): Promise<void> {

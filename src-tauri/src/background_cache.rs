@@ -28,6 +28,13 @@ pub(crate) fn decode_background(path: &Path) -> Result<RgbaImage, String> {
     decode_reader(reader)
 }
 
+pub(crate) fn decode_background_bytes(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("No se pudo identificar el fondo: {error}"))?;
+    decode_reader(reader)
+}
+
 fn decode_reader<R: std::io::BufRead + std::io::Seek>(
     mut reader: image::ImageReader<R>,
 ) -> Result<RgbaImage, String> {
