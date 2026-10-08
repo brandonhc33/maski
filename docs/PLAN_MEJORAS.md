@@ -1674,9 +1674,9 @@ fotogramas de salida, no una revisión visual del usuario.
 
 ## Fase 5 — Cámara virtual
 
-- [ ] Detectar la salida por nombre exacto `Maski Virtual Camera`; hoy cualquier
+- [x] Detectar la salida por nombre exacto `Maski Virtual Camera`; hoy cualquier
   loopback cuyo nombre contenga "loopback" puede elegirse como salida.
-- [ ] Verificar `exclusive_caps=1` y explicarlo en la UI si falta.
+- [x] Verificar `exclusive_caps=1` y explicarlo en la UI si falta.
 - [ ] Segunda salida opcional como nodo PipeWire (`pipewire` 0.10). Firefox ya
   consume cámaras PipeWire y Chrome lo integra vía WebRTC; Zoom, Discord y
   aplicaciones V4L2 siguen necesitando v4l2loopback, así que no lo reemplaza.
@@ -1684,6 +1684,44 @@ fotogramas de salida, no una revisión visual del usuario.
   en LKML, 2026) como posible reemplazo futuro de v4l2loopback.
 - [ ] Ejecutar la matriz de `TEST_PLAN.md`: Chrome, Firefox, Meet, Discord, Zoom
   y OBS (pendiente en el Hito 4).
+
+### Nombre exacto y exclusive_caps (08-10-2026)
+
+`maski_virtual_camera` elige sólo el nodo `videoN` cuyo `name` en sysfs es
+exactamente `Maski Virtual Camera` (el menor número si hubiera varios); los
+scripts y la aplicación aceptan otra etiqueta con
+`MASKI_VIRTUAL_CAMERA_LABEL`. Una salida con otra etiqueta que contenga
+«maski» deja de usarse. `is_virtual` no cambia: sólo excluye esos nodos del
+selector de cámaras.
+
+`exclusive_caps` se comprueba por dispositivo con QUERYCAP y no con el array
+del módulo, que no refleja dispositivos añadidos después. Con el valor 1,
+v4l2loopback anuncia sólo salida sin productor y sólo captura mientras se
+publica; anunciar ambas indica 0. La consulta abre el nodo en sólo escritura,
+por lo que el detector de consumidores no la cuenta como lector. Un fallo
+de la consulta se registra en diagnóstico y deja el estado desconocido.
+
+`SystemStatus` añade `virtualCameraExclusiveCaps`. El pie muestra «Sin
+loopback», «Sin cámara virtual» (módulo cargado sin la salida de Maski) o
+«Sin exclusive_caps», y el desplegable explica el problema con el comando:
+`load-virtual-camera.sh` o, si el módulo ya está cargado con otras opciones,
+`--reload`. El error de inicio distingue ambos casos. El script ya no informa
+de éxito si el módulo está cargado sin la salida de Maski: busca el
+dispositivo por etiqueta, sólo descarga el módulo con `--reload` explícito
+(elimina también otras cámaras de v4l2loopback) y avisa si faltan caps
+exclusivas.
+
+Pruebas: selección exacta sobre un sysfs simulado (etiquetas parecidas,
+subdispositivos y orden numérico), decisión de caps exclusivas, prueba de
+hardware ignorada contra `/dev/video10` y dos escenarios Chromium del pie.
+En nativo, con el motor activo, 20 consultas de `get_system_status` informan
+`/dev/video10` con `exclusive_caps` y el motor no detecta un consumidor falso;
+el pie muestra «Loopback». Pasan formato, clippy estricto, **79 pruebas Rust**
+(ocho ignoradas), TypeScript/ESLint y **17 Chromium**. Registro:
+[`validation/2026-10-08-virtual-camera.txt`](validation/2026-10-08-virtual-camera.txt).
+No se recargó el módulo con `exclusive_caps=0` ni sin la etiqueta de Maski
+(requiere sudo y eliminaría las cámaras virtuales activas): esos casos se
+cubren con pruebas unitarias, Chromium y la etiqueta alternativa del script.
 
 ## Fase 6 — Modelos
 

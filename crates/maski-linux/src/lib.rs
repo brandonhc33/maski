@@ -185,11 +185,67 @@ pub fn v4l2loopback_loaded() -> bool {
     Path::new("/sys/module/v4l2loopback").exists()
 }
 
+/// Nombre con el que `load-virtual-camera.sh` crea la salida. Los scripts y
+/// Maski aceptan otro mediante `MASKI_VIRTUAL_CAMERA_LABEL`.
+pub const VIRTUAL_CAMERA_LABEL: &str = "Maski Virtual Camera";
+
+pub fn virtual_camera_label() -> String {
+    std::env::var("MASKI_VIRTUAL_CAMERA_LABEL")
+        .ok()
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or_else(|| VIRTUAL_CAMERA_LABEL.to_string())
+}
+
+/// Busca la salida por su nombre exacto: otros v4l2loopback (OBS, pruebas o
+/// cualquier «loopback») nunca se eligen para publicar.
 pub fn maski_virtual_camera() -> Option<String> {
-    list_video_devices()
-        .into_iter()
-        .find(|device| device.is_virtual)
-        .map(|device| device.path)
+    virtual_camera_in(Path::new("/sys/class/video4linux"), &virtual_camera_label())
+}
+
+fn virtual_camera_in(root: &Path, label: &str) -> Option<String> {
+    fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let id = entry.file_name().to_str()?.to_string();
+            let number = id.strip_prefix("video")?.parse::<u32>().ok()?;
+            let name = fs::read_to_string(entry.path().join("name")).ok()?;
+            (name.trim() == label.trim()).then(|| (number, format!("/dev/{id}")))
+        })
+        .min()
+        .map(|(_, path)| path)
+}
+
+/// Con `exclusive_caps=1`, v4l2loopback anuncia sólo salida sin productor y
+/// sólo captura mientras alguien publica; nunca ambas. Chrome/WebRTC (Meet,
+/// Discord web) no lista la cámara si anuncia las dos.
+fn caps_are_exclusive(capabilities: v4l::capability::Flags) -> bool {
+    use v4l::capability::Flags;
+    !(capabilities.intersects(Flags::VIDEO_CAPTURE | Flags::VIDEO_CAPTURE_MPLANE)
+        && capabilities.intersects(Flags::VIDEO_OUTPUT | Flags::VIDEO_OUTPUT_MPLANE))
+}
+
+/// Consulta QUERYCAP abriendo en sólo escritura: el detector de consumidores
+/// no cuenta estos descriptores como lectores de la cámara virtual.
+pub fn virtual_camera_exclusive_caps(path: &str) -> Result<bool, String> {
+    use std::os::fd::AsRawFd;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("No se pudo abrir {path}: {error}"))?;
+    let mut raw: v4l::v4l_sys::v4l2_capability = unsafe { std::mem::zeroed() };
+    // SAFETY: QUERYCAP sólo escribe en la estructura, que vive durante la llamada.
+    unsafe {
+        v4l::v4l2::ioctl(
+            file.as_raw_fd(),
+            v4l::v4l2::vidioc::VIDIOC_QUERYCAP,
+            &mut raw as *mut _ as *mut std::os::raw::c_void,
+        )
+    }
+    .map_err(|error| format!("QUERYCAP falló en {path}: {error}"))?;
+    Ok(caps_are_exclusive(
+        v4l::capability::Capabilities::from(raw).capabilities,
+    ))
 }
 
 /// Devuelve una identidad estable para el hardware detrás de un nodo V4L2.
@@ -361,8 +417,8 @@ fn is_video_node(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        fdinfo_opens_for_read, has_capture_capability, parse_video_formats,
-        video_device_has_readers,
+        caps_are_exclusive, fdinfo_opens_for_read, has_capture_capability, parse_video_formats,
+        video_device_has_readers, virtual_camera_in,
     };
     use std::{
         process::{Command, Stdio},
@@ -389,6 +445,56 @@ mod tests {
         assert!(!has_capture_capability(
             v4l::capability::Flags::VIDEO_OUTPUT
         ));
+    }
+
+    #[test]
+    fn selects_only_the_exact_virtual_camera_label() {
+        let root = std::env::temp_dir().join(format!("maski-sysfs-{}", std::process::id()));
+        for (id, name) in [
+            ("video2", "OBS loopback"),
+            ("video3", "Dummy video device (0x0000)"),
+            ("video4", "Maski Virtual Camera (pruebas)"),
+            ("video12", "Maski Virtual Camera\n"),
+            ("video11", "Maski Virtual Camera\n"),
+            ("v4l-subdev0", "Maski Virtual Camera\n"),
+        ] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("name"), name).unwrap();
+        }
+        let label = super::VIRTUAL_CAMERA_LABEL;
+        assert_eq!(
+            virtual_camera_in(&root, label).as_deref(),
+            Some("/dev/video11")
+        );
+        assert_eq!(
+            virtual_camera_in(&root, "OBS loopback").as_deref(),
+            Some("/dev/video2")
+        );
+        assert_eq!(virtual_camera_in(&root, "loopback"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(virtual_camera_in(&root, label), None);
+    }
+
+    #[test]
+    fn exclusive_caps_never_announce_capture_and_output_together() {
+        use v4l::capability::Flags;
+        assert!(caps_are_exclusive(Flags::VIDEO_OUTPUT | Flags::STREAMING));
+        assert!(caps_are_exclusive(Flags::VIDEO_CAPTURE | Flags::STREAMING));
+        assert!(!caps_are_exclusive(
+            Flags::VIDEO_CAPTURE | Flags::VIDEO_OUTPUT | Flags::STREAMING
+        ));
+        assert!(!caps_are_exclusive(
+            Flags::VIDEO_CAPTURE_MPLANE | Flags::VIDEO_OUTPUT_MPLANE
+        ));
+    }
+
+    #[test]
+    #[ignore = "requiere v4l2loopback con la cámara virtual de Maski"]
+    fn reads_exclusive_caps_from_the_real_virtual_camera() {
+        let path = super::maski_virtual_camera().expect("sin «Maski Virtual Camera»");
+        let expected =
+            std::env::var("MASKI_EXPECT_EXCLUSIVE_CAPS").map_or(true, |value| value == "1");
+        assert_eq!(super::virtual_camera_exclusive_caps(&path), Ok(expected));
     }
 
     #[test]

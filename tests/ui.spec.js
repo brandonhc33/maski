@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
-async function mockTauri(page, { modelAvailable = true, withProfile = true } = {}) {
+async function mockTauri(page, { modelAvailable = true, withProfile = true, system: systemOverrides = {} } = {}) {
   await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
-  await page.addInitScript(({ modelAvailable, withProfile }) => {
+  await page.addInitScript(({ modelAvailable, withProfile, systemOverrides }) => {
     const callbacks = new Map();
     const listeners = new Map();
     let nextId = 1;
@@ -14,7 +14,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true } = {
     let store = withProfile ? { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" }
       : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
-    const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32" };
+    const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
     let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
@@ -81,7 +81,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true } = {
         }
       },
     };
-  }, { modelAvailable, withProfile });
+  }, { modelAvailable, withProfile, systemOverrides });
 }
 
 async function assertWindowFits(page) {
@@ -285,6 +285,27 @@ test("muestra el último error y permite exportar diagnóstico", async ({ page }
   await expect(page.getByText("FFmpeg: error de captura de prueba", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Exportar diagnóstico" }).click();
   await expect(page.getByText("Guardado en /tmp/maski-diagnostico-test.json", { exact: true })).toBeVisible();
+});
+
+test("explica cuándo falta exclusive_caps o la cámara virtual de Maski", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.locator(".system-footer-statuses")).toContainText("Loopback");
+  await page.locator(".diagnostics summary").click();
+  await expect(page.getByText("Preparar cámara virtual", { exact: true })).not.toBeVisible();
+
+  await mockTauri(page, { system: { virtualCameraExclusiveCaps: false } });
+  await page.reload();
+  await expect(page.locator(".system-footer-statuses")).toContainText("Sin exclusive_caps");
+  await page.locator(".diagnostics summary").click();
+  await expect(page.getByText("Activar exclusive_caps", { exact: true })).toBeVisible();
+  await expect(page.getByText(/\/dev\/video10 no usa exclusive_caps=1: Chrome, Meet y Discord no la mostrarán/)).toBeVisible();
+
+  await mockTauri(page, { system: { virtualCameraDevice: null, virtualCameraExclusiveCaps: null } });
+  await page.reload();
+  await expect(page.locator(".system-footer-statuses")).toContainText("Sin cámara virtual");
+  await page.locator(".diagnostics summary").click();
+  await expect(page.getByText(/v4l2loopback está cargado sin «Maski Virtual Camera»/)).toBeVisible();
 });
 
 test("la descarga muestra progreso de bytes y conserva la navegación", async ({ page }) => {

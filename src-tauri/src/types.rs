@@ -14,6 +14,8 @@ pub struct SystemStatus {
     pub platform: String,
     pub v4l2loopback_loaded: bool,
     pub virtual_camera_device: Option<String>,
+    /// `None` sin cámara virtual o si QUERYCAP no pudo consultarla.
+    pub virtual_camera_exclusive_caps: Option<bool>,
     pub cuda_available: bool,
     pub model_available: bool,
     pub model_path: String,

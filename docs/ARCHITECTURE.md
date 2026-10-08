@@ -24,7 +24,11 @@ Capa específica de Linux:
 
 - Enumeración de `/sys/class/video4linux` con QUERYCAP y avisos inotify de `/dev`.
 - Identificación de cámaras físicas y virtuales.
-- Detección de `v4l2loopback`.
+- Detección de `v4l2loopback`: la salida es el nodo cuyo nombre es exactamente
+  `Maski Virtual Camera` (o `MASKI_VIRTUAL_CAMERA_LABEL`); otros loopback no se
+  usan. `exclusive_caps` se comprueba por QUERYCAP abriendo en sólo escritura:
+  con el valor 1 nunca se anuncian captura y salida a la vez. El detector de
+  consumidores no cuenta esa consulta como lector.
 - Detección de NVIDIA y bibliotecas CUDA cacheada por proceso en `OnceLock`.
 
 ### `src-tauri`

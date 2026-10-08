@@ -4,7 +4,7 @@ import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEng
 import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
-const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
+const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
 const initialEngine: EngineStatus = {
   state: "idle", selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
   latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },

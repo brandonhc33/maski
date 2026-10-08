@@ -1,0 +1,57 @@
+Cámara virtual: nombre exacto y exclusive_caps — 08-10-2026
+v4l2loopback 0.15.4 cargado con devices=1 exclusive_caps=1 video_nr=10 card_label="Maski Virtual Camera".
+Maski cerrado y /dev/video0 y /dev/video10 libres antes de cada prueba.
+
+$ cat /sys/class/video4linux/video10/name; v4l2-ctl -d /dev/video10 --info
+Maski Virtual Camera
+Driver Info:
+	Driver name      : v4l2 loopback
+	Card type        : Maski Virtual Camera
+	Bus info         : platform:v4l2loopback-010
+	Driver version   : 7.2.9
+	Capabilities     : 0x85200002
+		Video Output
+		Read/Write
+		Streaming
+		Extended Pix Format
+		Device Capabilities
+	Device Caps      : 0x05200002
+		Video Output
+		Read/Write
+		Streaming
+		Extended Pix Format
+
+$ cargo test -p maski-linux reads_exclusive_caps_from_the_real_virtual_camera -- --ignored
+test tests::reads_exclusive_caps_from_the_real_virtual_camera ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+$ bash scripts/load-virtual-camera.sh   # módulo ya cargado: no ejecuta modprobe
+v4l2loopback ya está cargado con /dev/video10 (Maski Virtual Camera).
+Cámara virtual lista: /dev/video10 (Maski Virtual Camera)
+salida 0
+
+$ MASKI_VIRTUAL_CAMERA_LABEL="Etiqueta inexistente" bash scripts/load-virtual-camera.sh
+v4l2loopback está cargado sin «Etiqueta inexistente» (otra aplicación lo cargó con otras opciones).
+Ejecuta: sudo scripts/load-virtual-camera.sh --reload  (elimina también las demás cámaras de v4l2loopback)
+salida 1
+
+$ node scripts/native-validation/run.mjs engine   # binario de producción con estos cambios
+[   0.0 s] Binario /home/brandonhc/proyectos/maski/target/release/maski-app · datos aislados en /tmp/maski-native · webcam /dev/video0 · salida /dev/video10
+[   0.0 s] === engine ===
+[   0.1 s] Controles iniciales: brillo 171, exposición 3, tiempo 156
+[   0.8 s] Interfaz lista en 0.6 s (pid 95640, RSS 189920 KiB)
+[   1.8 s] PASA · Inicio desde la ventana llega a running · 1.00 s
+[   1.8 s] PASA · El botón se deshabilita tras el primer clic
+[   1.8 s] PASA · Tres clics producen una sola petición start_engine · {"start_engine":1,"set_processing_options":2,"save_profile":2,"get_engine_status":20}
+[   1.8 s] Durante el inicio · pestañas n=9 p50=11.0 p95=152.0 max=152.0 ms · get_engine_status n=9 p50=2.0 p95=42.0 max=42.0 ms · retraso de temporizador n=29 p50=4.0 p95=70.0 max=145.0 ms
+[   1.8 s] PASA · La pestaña responde durante el inicio (max < 250 ms)
+[   1.8 s] PASA · Un solo pipeline: una apertura de la salida · salida 1, webcam 2 (stream y guardias de controles)
+[   4.8 s] PASA · La vista previa nativa se dibuja · 640px data:image/jpeg;base64
+[   6.8 s] PASA · Salida «Maski Virtual Camera» con exclusive_caps; consultarla no simula consumidores · ["/dev/video10",true,false]
+[   6.9 s] PASA · Cambio en vivo a rvm-mobilenetv3-fp16 · 0.08 s · bloqueado true · estado n=3 p50=2.0 p95=7.0 max=7.0 ms · temporizador n=3 p50=0.0 p95=7.0 max=7.0 ms
+[   7.0 s] PASA · Cambio en vivo a rvm-mobilenetv3-fp32 · 0.11 s · bloqueado true · estado n=4 p50=1.0 p95=10.0 max=10.0 ms · temporizador n=5 p50=0.0 p95=3.0 max=3.0 ms
+[   8.8 s] PASA · Detención desde la ventana · 1.73 s · pestañas n=18 p50=10.0 p95=83.0 max=83.0 ms · temporizador n=55 p50=4.0 p95=72.0 max=81.0 ms
+[   9.3 s] PASA · Nodos libres tras detener
+[   9.3 s] PASA · Controles de la webcam restaurados · brillo 171, exposición 3, tiempo 156
+[   9.3 s] PASA · Sin infracciones CSP durante la sesión · []
+[   9.3 s] Resultado: 13/13 comprobaciones pasan

@@ -13,6 +13,7 @@ const mockStatus: SystemStatus = {
   platform: "Browser preview",
   v4l2loopbackLoaded: false,
   virtualCameraDevice: null,
+  virtualCameraExclusiveCaps: null,
   cudaAvailable: false,
   modelAvailable: false,
   modelPath: "models/model.onnx",

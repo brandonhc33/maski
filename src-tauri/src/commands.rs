@@ -145,10 +145,17 @@ pub async fn get_system_status() -> Result<SystemStatus, String> {
 fn system_status() -> SystemStatus {
     let active_model_id = models::active_model_id();
     let (model_path, model_available) = resolve_model_path(active_model_id.as_deref());
+    let virtual_camera_device = maski_linux::maski_virtual_camera();
+    let virtual_camera_exclusive_caps = virtual_camera_device.as_deref().and_then(|path| {
+        maski_linux::virtual_camera_exclusive_caps(path)
+            .map_err(|error| crate::diagnostics::record_error(&error))
+            .ok()
+    });
     SystemStatus {
         platform: std::env::consts::OS.to_string(),
         v4l2loopback_loaded: maski_linux::v4l2loopback_loaded(),
-        virtual_camera_device: maski_linux::maski_virtual_camera(),
+        virtual_camera_device,
+        virtual_camera_exclusive_caps,
         cuda_available: maski_linux::cuda_available(),
         model_available,
         model_path,
@@ -240,9 +247,7 @@ fn start_engine_locked(
     if width == 0 || height == 0 || width > 3840 || height > 2160 {
         return Err(format!("Resolución inválida: {width}x{height}"));
     }
-    let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(|| {
-        "No se encontró la cámara virtual Maski. Carga v4l2loopback primero.".to_string()
-    })?;
+    let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(missing_virtual_camera)?;
     // Validar también el modelo antes de retirar una sesión que funciona.
     let model_id = model_id
         .or_else(models::active_model_id)
@@ -762,9 +767,37 @@ fn publish_engine_status(app: &AppHandle, state: &AppState, status: &EngineStatu
     let _ = app.emit("engine-status-changed", status);
 }
 
+fn missing_virtual_camera() -> String {
+    let label = maski_linux::virtual_camera_label();
+    if maski_linux::v4l2loopback_loaded() {
+        format!(
+            "v4l2loopback está cargado, pero ningún dispositivo se llama «{label}». Recárgalo con: {}",
+            virtual_camera_command(true)
+        )
+    } else {
+        format!(
+            "No se encontró «{label}». Carga v4l2loopback con: {}",
+            virtual_camera_command(false)
+        )
+    }
+}
+
+fn virtual_camera_command(reload: bool) -> String {
+    if reload {
+        "sudo ./scripts/load-virtual-camera.sh --reload".to_string()
+    } else {
+        "sudo ./scripts/load-virtual-camera.sh".to_string()
+    }
+}
+
+/// Recargar elimina también otras cámaras de v4l2loopback; sólo se propone
+/// cuando el módulo ya está cargado sin la salida de Maski o sin exclusive_caps.
 #[tauri::command]
 pub fn get_virtual_camera_command() -> String {
-    "sudo ./scripts/load-virtual-camera.sh".to_string()
+    let reload = maski_linux::v4l2loopback_loaded()
+        && maski_linux::maski_virtual_camera()
+            .is_none_or(|path| maski_linux::virtual_camera_exclusive_caps(&path) == Ok(false));
+    virtual_camera_command(reload)
 }
 
 #[cfg(test)]

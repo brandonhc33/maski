@@ -152,6 +152,9 @@ npm install
 
 # Cargar cámara virtual
 sudo ./scripts/load-virtual-camera.sh
+# Si otro programa cargó v4l2loopback sin «Maski Virtual Camera» o sin
+# exclusive_caps=1 (elimina también sus otras cámaras virtuales)
+sudo ./scripts/load-virtual-camera.sh --reload
 
 # Descargar la cámara virtual
 sudo ./scripts/unload-virtual-camera.sh

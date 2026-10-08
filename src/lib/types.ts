@@ -23,6 +23,7 @@ export type SystemStatus = {
   platform: string;
   v4l2loopbackLoaded: boolean;
   virtualCameraDevice: string | null;
+  virtualCameraExclusiveCaps: boolean | null;
   cudaAvailable: boolean;
   modelAvailable: boolean;
   modelPath: string;

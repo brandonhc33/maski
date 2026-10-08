@@ -352,11 +352,24 @@ async function engineScenario() {
     await sleep(3000);
     const preview = await app.exec("const image = document.querySelector('img.effect-preview'); return { width: image.naturalWidth, src: (image.getAttribute('src') ?? '').slice(0, 22) };");
     check("La vista previa nativa se dibuja", preview.width > 0, `${preview.width}px ${preview.src}`);
+    // QUERYCAP de exclusive_caps abre la salida en sólo escritura: no debe parecer un consumidor.
+    const virtualCamera = await app.run(`
+      const samples = [];
+      for (let index = 0; index < 20; index++) {
+        const system = await __mv.invoke("get_system_status");
+        const engine = await __mv.invoke("get_engine_status");
+        samples.push([system.virtualCameraDevice, system.virtualCameraExclusiveCaps, engine.consumerConnected]);
+        await __mv.sleep(100);
+      }
+      return { samples, pill: document.querySelector(".system-footer-statuses").textContent };`);
+    check("Salida «Maski Virtual Camera» con exclusive_caps; consultarla no simula consumidores",
+      virtualCamera.samples.every(([device, exclusive, consumer]) => device === output && exclusive === true && consumer === false) && virtualCamera.pill.includes("Loopback"),
+      JSON.stringify(virtualCamera.samples[0]));
 
     // Cambio de modelo en vivo con navegación simultánea.
     const models = await app.run("return (await __mv.invoke('list_models')).filter((model) => model.available && model.compatible).map((model) => model.id);");
-    const current = await app.exec("return document.querySelector('select[aria-label=\"Modelo de segmentación\"]')?.value ?? null;");
     await app.run("await __mv.selectTab('Recorte'); return true;");
+    const current = await app.exec("return document.querySelector('select[aria-label=\"Modelo de segmentación\"]')?.value ?? null;");
     for (const target of [models.find((model) => model !== current), current].filter(Boolean)) {
       const swap = await app.run(`
         const select = document.querySelector('select[aria-label="Modelo de segmentación"]');

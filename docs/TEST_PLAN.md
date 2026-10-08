@@ -77,7 +77,14 @@ La detección V4L2 aislada puede repetirse con:
 
 ```bash
 cargo test -p maski-linux detects_a_real_v4l2_consumer -- --ignored --nocapture
+cargo test -p maski-linux reads_exclusive_caps_from_the_real_virtual_camera -- --ignored --nocapture
 ```
+
+Con v4l2loopback cargado sin `Maski Virtual Camera` (o sin `exclusive_caps=1`),
+el pie debe mostrar «Sin cámara virtual» («Sin exclusive_caps») y el
+desplegable de diagnóstico, la explicación y
+`sudo ./scripts/load-virtual-camera.sh --reload`. Recargar elimina también las
+demás cámaras de v4l2loopback; cerrar antes OBS u otros productores.
 
 ## Comparación visual de poca luz (1.9)
 
