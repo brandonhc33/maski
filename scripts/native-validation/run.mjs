@@ -2,7 +2,7 @@
 // Validación nativa de Maski en Tauri/WebKitGTK mediante WebKitWebDriver.
 //
 // Uso: node scripts/native-validation/run.mjs <escenario...>
-// Escenarios: engine, cycles, errors, diagnostics, download, library, csp, hmr.
+// Escenarios: engine, cycles, errors, diagnostics, download, library, csp, hmr, browsers.
 // `hmr` usa el binario de depuración (MASKI_BINARY=target/debug/maski-app) y Vite.
 // Requisitos: `npx tauri build --no-bundle` (o `cargo build -p maski-app` para
 // `hmr`), WebKitWebDriver, v4l2-ctl, ffmpeg, gdbus, python3 con Pillow/numpy y,
@@ -950,6 +950,135 @@ async function cspScenario() {
   } finally { await app.close(); }
 }
 
+// Matriz de compatibilidad: Google Chrome del sistema, con un perfil temporal,
+// abre la salida por WebRTC mientras Maski publica
+// un color conocido. Mide la detección del consumidor al abrir y al cerrar.
+async function browsersScenario() {
+  requireIdleHardware();
+  const before = cameraControls();
+  const { chromium } = await import("@playwright/test");
+  const http = await import("node:http");
+  const server = http.createServer((_, response) => response.end("<!doctype html><video autoplay muted playsinline></video>"));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const pageUrl = `http://127.0.0.1:${server.address().port}/`;
+  const color = [32, 192, 64];
+  const app = await launch();
+  try {
+    await waitReady(app);
+    await app.run(`
+      await __mv.selectTab("Fondo");
+      __mv.button("Color").click();
+      await __mv.until(() => document.querySelector("input.color-picker"), 5000);
+      const input = document.querySelector("input.color-picker");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "#20c040");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      __mv.button("Iniciar cámara").click();
+      return await __mv.until(async () => (await __mv.state()) === "running");`);
+    await sleep(2000);
+    const consumer = () => app.run("return (await __mv.invoke('get_engine_status')).consumerConnected;");
+    const waitConsumer = async (expected) => {
+      const started = performance.now();
+      while (performance.now() - started < 5000) {
+        if ((await consumer()) === expected) return performance.now() - started;
+        await sleep(25);
+      }
+      return null;
+    };
+    // Firefox sólo expone sus cámaras tras conceder permiso a una; con la webcam
+    // ocupada por Maski hace falta elegir la salida en su diálogo (prueba manual).
+    const browsers = [
+      ["Google Chrome", () => chromium.launch({ channel: "chrome", args: ["--use-fake-ui-for-media-stream"] })],
+    ];
+    for (const [name, open] of browsers) {
+      const browser = await open();
+      log(`${name} ${browser.version()} con perfil temporal`);
+      try {
+        const page = await browser.newPage();
+        await page.goto(pageUrl);
+        // La webcam la usa Maski: sin permiso concedido Firefox no expone etiquetas,
+        // así que se abre cada dispositivo para leer la etiqueta de su pista.
+        const listed = await page.evaluate(async () => {
+          const probe = await navigator.mediaDevices.getUserMedia({ video: true }).catch((error) => error);
+          if (probe instanceof MediaStream) probe.getTracks().forEach((track) => track.stop());
+          const devices = [];
+          for (const device of (await navigator.mediaDevices.enumerateDevices()).filter((entry) => entry.kind === "videoinput")) {
+            let label = device.label;
+            if (!label && device.deviceId) {
+              const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: device.deviceId } } }).catch(() => null);
+              label = stream?.getVideoTracks()[0].label ?? "";
+              stream?.getTracks().forEach((track) => track.stop());
+            }
+            devices.push({ id: device.deviceId, label });
+          }
+          return { devices, probe: probe instanceof MediaStream ? "" : String(probe) };
+        });
+        await sleep(1500);
+        const target = listed.devices.find((device) => device.label.includes("Maski Virtual Camera"));
+        check(`${name} lista «Maski Virtual Camera»`, Boolean(target),
+          `${listed.devices.map((device) => device.label || "(sin etiqueta)").join(" | ")}${listed.probe ? ` · cámara predeterminada: ${listed.probe}` : ""}`);
+        if (!target) continue;
+        // Referencia: el descriptor del navegador sobre la salida, visto en /proc (~17 ms por escaneo).
+        const browserReading = () => processesUsing(output).some((pid) => pid !== app.pid);
+        const until = async (predicate) => {
+          const started = performance.now();
+          while (performance.now() - started < 5000) { if (await predicate()) return performance.now(); await sleep(10); }
+          return null;
+        };
+        const opens = []; const closes = []; let frame; let settings;
+        for (let round = 0; round < 5; round++) {
+          const opening = page.evaluate(async (deviceId) => {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+            window.__stream = stream;
+            const video = document.querySelector("video");
+            video.srcObject = stream;
+            await video.play();
+            return stream.getVideoTracks()[0].getSettings();
+          }, target.id);
+          const fdOpened = await until(browserReading);
+          const consumerOn = await until(async () => (await consumer()) === true);
+          settings = await opening;
+          if (round === 0) {
+            frame = await page.evaluate(async () => {
+              const video = document.querySelector("video");
+              let frames = 0; const started = performance.now();
+              await new Promise((resolve) => {
+                const count = () => { frames++; if (performance.now() - started < 3000) video.requestVideoFrameCallback(count); else resolve(); };
+                video.requestVideoFrameCallback(count);
+              });
+              const canvas = document.createElement("canvas");
+              canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+              const context = canvas.getContext("2d");
+              context.drawImage(video, 0, 0);
+              const pixel = (x, y) => [...context.getImageData(x, y, 1, 1).data.slice(0, 3)];
+              return { fps: frames / ((performance.now() - started) / 1000), size: [video.videoWidth, video.videoHeight],
+                corners: [pixel(20, 20), pixel(video.videoWidth - 20, 20)] };
+            });
+          } else await sleep(1200);
+          await page.evaluate(() => { window.__stream.getTracks().forEach((track) => track.stop()); document.querySelector("video").srcObject = null; });
+          const fdClosed = await until(() => !browserReading());
+          const consumerOff = await until(async () => (await consumer()) === false);
+          opens.push(fdOpened !== null && consumerOn !== null ? consumerOn - fdOpened : NaN);
+          closes.push(fdClosed !== null && consumerOff !== null ? consumerOff - fdClosed : NaN);
+          await sleep(800);
+        }
+        check(`${name} recibe el fondo publicado`, frame.corners.every((pixel) => near(pixel, color, 45)) && frame.fps > 5,
+          `${frame.size.join("×")} · ${frame.fps.toFixed(1)} FPS · esquinas ${JSON.stringify(frame.corners)} · ajustes ${settings.width}×${settings.height}@${settings.frameRate}`);
+        check(`${name}: Maski marca el consumidor < 1 s tras abrir la salida`, opens.every((value) => value < 1000), summary(opens));
+        check(`${name}: Maski vuelve a «En espera» < 1 s tras cerrarla`, closes.every((value) => value < 1000), summary(closes));
+      } finally { await browser.close(); }
+    }
+    check("El motor sigue activo tras los navegadores", (await engineState(app)) === "running");
+    await app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+  } finally {
+    await app.close();
+    server.close();
+  }
+  await sleep(500);
+  check("Nodos libres tras los navegadores", nodesFree());
+  const after = cameraControls();
+  check("Controles restaurados tras los navegadores", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
+}
+
 // Desarrollo: binario de depuración con Vite en 127.0.0.1:1420, devCsp y HMR.
 // Modifica temporalmente src/styles.css y restaura su contenido exacto.
 async function hmrScenario() {
@@ -996,7 +1125,7 @@ async function hmrScenario() {
   check("src/styles.css queda intacto", fs.readFileSync(stylesheet).equals(original));
 }
 
-const scenarios = { engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario };
+const scenarios = { engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
 const selected = process.argv.slice(2);
 if (!selected.length || selected.some((name) => !scenarios[name])) {
   console.error(`Escenarios: ${Object.keys(scenarios).join(", ")}`);

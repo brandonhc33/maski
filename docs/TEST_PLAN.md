@@ -49,11 +49,13 @@ Objetivo MVP en RTX 3060 Ti:
 
 ## Compatibilidad
 
-- [ ] Chrome/Chromium (preview WebRTC).
+- [x] Chrome/Chromium (preview WebRTC) (08-10-2026, Google Chrome 154 con
+  perfil temporal, escenario `browsers`; detección del consumidor < 1 s).
 - [ ] Google Meet en Chromium (preview y llamada de prueba).
 - [ ] Discord (preview y llamada de prueba).
 - [ ] Zoom (preview y llamada de prueba).
-- [ ] Firefox.
+- [ ] Firefox. Sólo expone sus cámaras tras conceder permiso a una: con la
+  webcam ocupada por Maski hay que elegir «Maski Virtual Camera» en su diálogo.
 - [x] FFmpeg como consumidor V4L2 (22-07-2026).
 
 ## Validación del Hito 4

@@ -1,0 +1,20 @@
+Chrome/WebRTC con Maski Virtual Camera — 08-10-2026
+Binario de producción de dd51925 (salida exacta y exclusive_caps). Google Chrome del sistema con
+perfil temporal de Playwright y --use-fake-ui-for-media-stream (acepta el permiso sin diálogo).
+Perfil aislado de Maski: fondo de color #20c040, FP16/CUDA, Fluidez No (7–8 FPS con la luz de la sesión).
+Latencias: desde que el descriptor de Chrome sobre /dev/video10 aparece/desaparece en /proc
+(escaneo de ~17 ms) hasta que get_engine_status informa consumerConnected (sondeo de 10 ms).
+
+$ node scripts/native-validation/run.mjs browsers
+[   0.0 s] Binario /home/brandonhc/proyectos/maski/target/release/maski-app · datos aislados en /tmp/maski-native · webcam /dev/video0 · salida /dev/video10
+[   0.0 s] === browsers ===
+[   4.3 s] Google Chrome 154.0.8037.97 con perfil temporal
+[   6.1 s] PASA · Google Chrome lista «Maski Virtual Camera» · Microsoft® LifeCam HD-3000 | Maski Virtual Camera · cámara predeterminada: NotReadableError: Could not start video source
+[  26.1 s] PASA · Google Chrome recibe el fondo publicado · 1280×720 · 7.8 FPS · esquinas [[32,192,63],[32,192,63]] · ajustes 1280×720@30
+[  26.1 s] PASA · Google Chrome: Maski marca el consumidor < 1 s tras abrir la salida · n=5 p50=691.6 p95=703.3 max=703.3 ms
+[  26.1 s] PASA · Google Chrome: Maski vuelve a «En espera» < 1 s tras cerrarla · n=5 p50=782.4 p95=884.3 max=884.3 ms
+[  26.2 s] PASA · El motor sigue activo tras los navegadores
+[  26.3 s] PASA · Sin infracciones CSP durante la sesión · []
+[  26.8 s] PASA · Nodos libres tras los navegadores
+[  26.8 s] PASA · Controles restaurados tras los navegadores · brillo 171, exposición 3, tiempo 156
+[  26.8 s] Resultado: 8/8 comprobaciones pasan

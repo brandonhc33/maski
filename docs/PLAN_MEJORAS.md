@@ -1683,7 +1683,7 @@ fotogramas de salida, no una revisión visual del usuario.
 - [ ] Seguir la propuesta de un *virtual camera driver* en el kernel (discusión
   en LKML, 2026) como posible reemplazo futuro de v4l2loopback.
 - [ ] Ejecutar la matriz de `TEST_PLAN.md`: Chrome, Firefox, Meet, Discord, Zoom
-  y OBS (pendiente en el Hito 4).
+  y OBS (pendiente en el Hito 4). Chrome acreditado el 08-10-2026.
 
 ### Nombre exacto y exclusive_caps (08-10-2026)
 
@@ -1722,6 +1722,18 @@ el pie muestra «Loopback». Pasan formato, clippy estricto, **79 pruebas Rust**
 No se recargó el módulo con `exclusive_caps=0` ni sin la etiqueta de Maski
 (requiere sudo y eliminaría las cámaras virtuales activas): esos casos se
 cubren con pruebas unitarias, Chromium y la etiqueta alternativa del script.
+
+**Matriz: Chrome (08-10-2026).** El escenario `browsers` abre Google Chrome
+154 del sistema con un perfil temporal mientras Maski publica un fondo de
+color. Chrome lista «Maski Virtual Camera» junto a la LifeCam (ocupada por
+Maski), recibe 1280×720 con el color publicado en las esquinas y 7,8 FPS
+(la cadencia que Maski publicaba con Fluidez desactivada y poca luz). En cinco
+aperturas y cierres, Maski marca el consumidor 692 ms (p50; máx. 703 ms)
+después de que el descriptor de Chrome aparezca en `/proc` y vuelve a «En
+espera» 782 ms (p50; máx. 884 ms) después de cerrarlo, con sondeo de 500 ms y
+dos observaciones. Controles restaurados y nodos libres. Registro:
+[`validation/2026-10-08-chrome-webrtc.txt`](validation/2026-10-08-chrome-webrtc.txt).
+Firefox, Meet, Discord, Zoom y OBS siguen pendientes de prueba manual.
 
 ## Fase 6 — Modelos
 
