@@ -482,7 +482,7 @@ enum RecurrentState {
     F16(RecurrentTensors<f16>),
 }
 
-fn session_builder() -> Result<SessionBuilder, String> {
+fn rvm_session_builder() -> Result<SessionBuilder, String> {
     // Limita la competencia con rayon a cuatro hilos y, en máquinas pequeñas,
     // a la mitad de los procesadores. Incluye las sesiones que se solapan
     // mientras se carga un modelo para sustituirlo en vivo.
@@ -508,16 +508,9 @@ impl LoadedModel {
         path: &Path,
         prefer_cuda: bool,
     ) -> Result<Self, String> {
-        let (segmenter, backend): (Box<dyn SegmentationEngine>, String) =
-            if descriptor.family == "rvm" {
-                let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
-                (Box::new(segmenter), backend)
-            } else {
-                let (segmenter, backend) = FrameSegmenter::load(&descriptor, path)?;
-                (Box::new(segmenter), backend)
-            };
+        let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
         Ok(Self {
-            segmenter,
+            segmenter: Box::new(segmenter),
             descriptor,
             backend,
         })
@@ -562,7 +555,7 @@ impl RvmSegmenter {
         let fp16 = descriptor.precision == "fp16";
         if prefer_cuda {
             let cuda_session = (|| -> Result<RvmSegmenter, String> {
-                let builder = session_builder()?;
+                let builder = rvm_session_builder()?;
                 let mut builder = builder
                     .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
                     .map_err(|error| error.to_string())?;
@@ -572,7 +565,7 @@ impl RvmSegmenter {
             match cuda_session {
                 Ok(segmenter) => Ok((segmenter, "ONNX Runtime · CUDA".to_string())),
                 Err(cuda_error) => {
-                    let session = session_builder()
+                    let session = rvm_session_builder()
                         .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
                         .and_then(|session| RvmSegmenter::new(session, fp16, false))
                         .map_err(|cpu_error| format!(
@@ -585,7 +578,7 @@ impl RvmSegmenter {
                 }
             }
         } else {
-            let session = session_builder()
+            let session = rvm_session_builder()
                 .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
                 .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
             Ok((
@@ -680,91 +673,6 @@ impl SegmentationEngine for RvmSegmenter {
             RecurrentState::F16(state) => state.reset(),
         }
     }
-}
-
-/// Modelos por frame de tamaño fijo y sin estado (MediaPipe Selfie), guiados
-/// por el contrato de su familia. Corren en CPU: a 256×256 tardan pocos
-/// milisegundos y evitan cargar el contexto CUDA.
-struct FrameSegmenter {
-    session: Session,
-    family: models::FamilySpec,
-    size: InputSize,
-    configured: bool,
-}
-
-impl FrameSegmenter {
-    fn load(descriptor: &ModelDescriptor, path: &Path) -> Result<(Self, String), String> {
-        let family = models::family(&descriptor.family)?;
-        family.check_supported()?;
-        let [width, height] = family
-            .image
-            .fixed_size
-            .ok_or_else(|| format!("{} no declara un tamaño de entrada fijo", family.name))?;
-        if !family.recurrent.is_empty() || !family.parameters.is_empty() {
-            return Err(format!("{} necesita un motor propio", family.name));
-        }
-        let session = session_builder()
-            .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-            .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
-        family.check_session(
-            session.inputs().iter().map(|input| input.name()),
-            session.outputs().iter().map(|output| output.name()),
-        )?;
-        Ok((
-            Self {
-                session,
-                family,
-                size: InputSize { width, height },
-                configured: false,
-            },
-            "ONNX Runtime · CPU".to_string(),
-        ))
-    }
-}
-
-impl SegmentationEngine for FrameSegmenter {
-    fn name(&self) -> &str {
-        &self.family.name
-    }
-
-    /// El tamaño es fijo: la calidad del perfil no cambia la entrada.
-    fn configure(&mut self, _quality: SegmentationQuality, _: u32, _: u32) -> (InputSize, bool) {
-        let changed = !self.configured;
-        self.configured = true;
-        (self.size, changed)
-    }
-
-    fn segment(&mut self, rgb_planar: Vec<f32>) -> Result<AlphaMap, MaskiError> {
-        let InputSize { width, height } = self.size;
-        if rgb_planar.len() != width * height * 3 {
-            return Err(MaskiError::InvalidBuffer {
-                actual: rgb_planar.len(),
-                expected: width * height * 3,
-            });
-        }
-        let processing = |error: ort::Error| MaskiError::Processing(error.to_string());
-        let image = Tensor::from_array(([1, 3, height, width], rgb_planar)).map_err(processing)?;
-        let outputs = self
-            .session
-            .run(ort::inputs! { self.family.image.name.as_str() => image })
-            .map_err(processing)?;
-        let (shape, values) = outputs
-            .get(&self.family.alpha.name)
-            .ok_or_else(|| MaskiError::Processing(format!("falta {}", self.family.alpha.name)))?
-            .try_extract_tensor::<f32>()
-            .map_err(processing)?;
-        match shape.as_ref() {
-            [1, 1, height, width] if *height > 0 && *width > 0 => {
-                AlphaMap::new(values.to_vec(), *width as usize, *height as usize)
-            }
-            other => Err(MaskiError::Processing(format!(
-                "{} entregó una máscara con forma inesperada {other:?}",
-                self.family.name
-            ))),
-        }
-    }
-
-    fn reset(&mut self) {}
 }
 
 fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
@@ -1744,38 +1652,6 @@ mod tests {
     }
 
     #[test]
-    fn loads_available_mediapipe_and_segments_without_state() {
-        let Ok(path) = models::model_path("mediapipe-selfie-fp32") else {
-            return;
-        };
-        let descriptor = models::descriptor("mediapipe-selfie-fp32").unwrap();
-        // Corre en CPU aunque se prefiera CUDA.
-        let loaded = LoadedModel::load(descriptor, &path, true).unwrap();
-        assert_eq!(loaded.backend, "ONNX Runtime · CPU");
-        let mut engine = loaded.segmenter;
-        let (size, changed) = engine.configure(SegmentationQuality::Detail, 1280, 720);
-        assert_eq!((size.width, size.height, changed), (256, 256, true));
-        assert!(
-            !engine
-                .configure(SegmentationQuality::Performance, 640, 480)
-                .1
-        );
-        let source: Vec<f32> = (0..size.pixels() * 3)
-            .map(|index| (index % 97) as f32 / 96.0)
-            .collect();
-        let alpha = engine.segment(source.clone()).unwrap();
-        assert_eq!((alpha.width, alpha.height), (256, 256));
-        assert!(alpha.values.iter().all(|value| (0.0..=1.0).contains(value)));
-        assert!(engine.segment(vec![0.0; 3]).is_err());
-        // Sin memoria temporal: el mismo frame produce la misma máscara.
-        assert_eq!(engine.segment(source).unwrap(), alpha);
-        // Un archivo de otra familia falla al cargar, antes del primer frame.
-        let rvm = models::descriptor("rvm-mobilenetv3-fp32").unwrap();
-        let error = LoadedModel::load(rvm, &path, false).err().unwrap();
-        assert!(error.contains("no corresponde"), "{error}");
-    }
-
-    #[test]
     #[ignore = "requiere los pesos FP16 y CUDA, cuBLAS y cuDNN"]
     fn fp16_cuda_preserves_recurrent_outputs_and_reset() {
         for input in RVM_INPUTS {
@@ -2408,12 +2284,6 @@ mod tests {
             Ok("cuda") => maski_linux::cuda_available(),
             _ => prefer_cuda,
         };
-        // Los modelos de entrada fija ignoran la calidad del perfil.
-        let swap_fixed_width = models::family(&swap_descriptor.family)
-            .unwrap()
-            .image
-            .fixed_size
-            .map(|[width, _]| width);
         let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, swap_cuda).unwrap();
         // Sin selector se usa la política del producto; 1/0 fijan la entrada.
         let quality = match std::env::var("MASKI_SOAK_REFINER").as_deref() {
@@ -2567,7 +2437,7 @@ mod tests {
             RvmInputPolicy::Automatic if backend.ends_with("CUDA") => RvmInput::REFINED,
             RvmInputPolicy::Automatic => RvmInput::BASE,
         };
-        assert_eq!(rvm_width, swap_fixed_width.unwrap_or(expected.width));
+        assert_eq!(rvm_width, expected.width);
         // Sin Fluidez la cámara puede bajar los FPS con poca luz; sólo en ese
         // caso tiene sentido relajar el mínimo.
         let required_fps = std::env::var("MASKI_SOAK_MIN_FPS")

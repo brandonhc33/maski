@@ -107,13 +107,6 @@ Execution providers:
 2. CPU como fallback obligatorio.
 3. TensorRT como optimización posterior, no para el MVP.
 
-`LoadedModel` elige el motor según la familia del registro: `RvmSegmenter`
-para `rvm` y `FrameSegmenter` para modelos por frame de tamaño fijo y sin
-estado (MediaPipe Selfie), que lee nombres y tamaño de su familia, corre en CPU
-y no carga CUDA. Los modelos publicados como ZIP se descargan y verifican
-completos, se extraen sólo los archivos declarados con su SHA-256 y se
-instalan juntos (ONNX Runtime busca los pesos externos junto al modelo).
-
 El adaptador RVM mantiene cuatro estados recurrentes entre frames y los reinicia
 al cambiar de modelo. Después de threshold y feather, un EMA configurable filtra
 el canal alfa entre frames; su historial también se reinicia al cambiar de modelo.

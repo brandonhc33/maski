@@ -50,34 +50,6 @@
       "ignoredOutputs": [
         "fgr"
       ]
-    },
-    "mediapipe-selfie": {
-      "name": "MediaPipe Selfie Segmentation",
-      "description": "Segmentación por frame sin memoria temporal. Entrada cuadrada fija de 256×256: el frame se escala sin conservar la proporción, como en el grafo de MediaPipe, y la máscara vuelve al tamaño de la captura. mask es la probabilidad sigmoide de persona.",
-      "image": {
-        "name": "image",
-        "layout": "NCHW",
-        "channels": "RGB",
-        "range": [
-          0,
-          1
-        ],
-        "elementType": "float32",
-        "fixedSize": [
-          256,
-          256
-        ]
-      },
-      "parameters": [],
-      "recurrent": [],
-      "alpha": {
-        "name": "mask",
-        "range": [
-          0,
-          1
-        ]
-      },
-      "ignoredOutputs": []
     }
   },
   "models": [
@@ -136,36 +108,6 @@
       "source": "PeterL1n/RobustVideoMatting v1.0.0",
       "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp16.onnx",
       "recommendedFor": "NVIDIA CUDA / mayor calidad"
-    },
-    {
-      "id": "mediapipe-selfie-fp32",
-      "name": "MediaPipe Selfie",
-      "family": "mediapipe-selfie",
-      "variant": "square-256",
-      "precision": "fp32",
-      "file": "mediapipe_selfie.onnx",
-      "sizeBytes": 278122,
-      "sha256": "11a27ef3ad6aeb239b45fa4d0b1c89fa0d91e2dae4134091b98dfc1fa0b67f6b",
-      "license": "Apache-2.0",
-      "source": "Google MediaPipe Selfie Segmentation · exportación ONNX de Qualcomm AI Hub Models v0.64.0",
-      "downloadUrl": "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/mediapipe_selfie/releases/v0.64.0/mediapipe_selfie-onnx-float.zip",
-      "recommendedFor": "Bajo consumo en CPU · licencia Apache-2.0",
-      "archive": {
-        "files": [
-          {
-            "path": "mediapipe_selfie-onnx-float/mediapipe_selfie.onnx",
-            "file": "mediapipe_selfie.onnx",
-            "sizeBytes": 211188,
-            "sha256": "8cb5e243c146cea288bcff4798a61e2a0e924899eafe83b2c54e2e72330d7b80"
-          },
-          {
-            "path": "mediapipe_selfie-onnx-float/mediapipe_selfie.data",
-            "file": "mediapipe_selfie.data",
-            "sizeBytes": 410048,
-            "sha256": "91aef851b713db7a7e680ff5a63866e14be07f9dc2c9161812becbe6ba2beb9f"
-          }
-        ]
-      }
     }
   ]
 }

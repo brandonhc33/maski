@@ -47,8 +47,6 @@ export type ModelDescriptor = {
   active: boolean;
   compatible: boolean;
   unavailableReason: string | null;
-  /** Ancho y alto fijos de la entrada; la calidad del perfil no los cambia. */
-  fixedInput: [number, number] | null;
 };
 
 /** Entrada del modelo: automática, 256×144 o 640×360 con refinador. */

@@ -13,8 +13,8 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
     const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" };
     let store = withProfile ? { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" }
       : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
-    const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null, fixedInput: null };
-    const selfie = { ...model, id: "mediapipe-selfie", name: "MediaPipe Selfie", family: "mediapipe-selfie", sizeBytes: 278122, license: "Apache-2.0", available: false, active: false, fixedInput: [256, 256] };
+    const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
+    const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
     let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
@@ -46,9 +46,9 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
             }
             window.__MASKI_TEST__.emit("model-download-progress", { modelId: args.modelId, downloadedBytes: 40, totalBytes: 100, stage: "downloading" });
             await new Promise((resolve) => { window.__MASKI_TEST__.releaseDownload = resolve; });
-            if (args.modelId === selfie.id) {
-              selfie.available = true;
-              return selfie;
+            if (args.modelId === resnet.id) {
+              resnet.available = true;
+              return resnet;
             }
             model.available = true;
             system.modelAvailable = true;
@@ -67,7 +67,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
             return { id: "bg-imported", name: "Fondo año", thumbnailPath: "/library/thumbnails/bg-imported.png" };
           }
           case "delete_background_image": return;
-          case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, selfie];
+          case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet];
           case "get_preferences": return store;
           case "set_processing_options": return;
           case "save_profile": {
@@ -331,28 +331,24 @@ test("la descarga muestra progreso de bytes y conserva la navegación", async ({
 });
 
 
-test("elegir un modelo sin descargar acepta su licencia, lo descarga y fija la calidad", async ({ page }) => {
+test("elegir un modelo sin descargar acepta su licencia y lo descarga", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
   await page.getByRole("tab", { name: "Recorte", exact: true }).click();
   const select = page.getByRole("combobox", { name: "Modelo de segmentación" });
-  const quality = page.locator("#segmentation-quality");
-  await expect(select.locator('option[value="mediapipe-selfie"]')).toHaveText("MediaPipe Selfie · descargar 0.3 MB");
-  await expect(quality).toBeEnabled();
+  await expect(select.locator('option[value="rvm-resnet50"]')).toHaveText("RVM ResNet50 · descargar 102.5 MB");
   page.once("dialog", (dialog) => void dialog.dismiss());
-  await select.selectOption("mediapipe-selfie");
+  await select.selectOption("rvm-resnet50");
   await expect(select).toHaveValue("rvm-fp32");
   let license = "";
   page.once("dialog", (dialog) => { license = dialog.message(); void dialog.accept(); });
-  await select.selectOption("mediapipe-selfie");
+  await select.selectOption("rvm-resnet50");
   await expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseDownload)).toBe("function");
   await page.evaluate(() => window.__MASKI_TEST__.releaseDownload());
-  await expect(select).toHaveValue("mediapipe-selfie");
-  expect(license).toContain("Apache-2.0");
-  await expect(quality).toBeDisabled();
-  await expect(page.getByText("MediaPipe Selfie usa siempre 256×256; la calidad sólo cambia los modelos RVM.", { exact: true })).toBeVisible();
+  await expect(select).toHaveValue("rvm-resnet50");
+  expect(license).toContain("GPL-3.0");
   const downloads = await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "download_model").map(({ args }) => args.modelId));
-  expect(downloads).toEqual(["mediapipe-selfie"]);
+  expect(downloads).toEqual(["rvm-resnet50"]);
 });
 
 test("la descarga fallida muestra el detalle del error de Rust", async ({ page }) => {
