@@ -7,10 +7,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -121,138 +118,308 @@ impl VideoSource {
 /// el que se está leyendo.
 const FRAME_SLOTS: usize = 3;
 
+/// Estado compartido con el lector. La pausa conserva el último frame y el
+/// pipe acotado frena FFmpeg sin descartar frames ni reiniciar el archivo.
+#[derive(Default)]
+struct Playback {
+    active: bool,
+    stop: bool,
+}
+
+type PlaybackControl = (Mutex<Playback>, Condvar);
+type DecoderProcess = Mutex<Option<FfmpegCapture>>;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Decoder {
+    Cuda,
+    Vaapi(PathBuf),
+    Software,
+}
+
+fn available_decoders() -> Vec<Decoder> {
+    let mut decoders = Vec::new();
+    if Path::new("/dev/nvidia0").exists() {
+        decoders.push(Decoder::Cuda);
+    }
+    if let Ok(entries) = fs::read_dir("/dev/dri") {
+        let mut devices: Vec<_> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("renderD"))
+            })
+            .collect();
+        devices.sort();
+        decoders.extend(devices.into_iter().map(Decoder::Vaapi));
+    }
+    decoders.push(Decoder::Software);
+    decoders
+}
+
 pub(crate) struct VideoPlayer {
     source: VideoSource,
     size: (u32, u32),
-    stop: Arc<AtomicBool>,
+    control: Arc<PlaybackControl>,
     latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
-    process: Option<FfmpegCapture>,
+    process: Arc<DecoderProcess>,
     reader: Option<JoinHandle<()>>,
 }
 
 impl VideoPlayer {
-    /// Lanza FFmpeg en bucle con recorte *cover* al tamaño de salida. Un error
-    /// al iniciar queda en el diagnóstico y el compositor sigue con un fondo
-    /// liso: el fondo nunca detiene la cámara virtual.
-    pub(crate) fn start(source: VideoSource, width: u32, height: u32) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let latest = Arc::new(Mutex::new(None));
+    pub(crate) fn start(source: VideoSource, width: u32, height: u32, active: bool) -> Self {
+        Self::with_decoders(source, width, height, active, available_decoders())
+    }
+
+    fn with_decoders(
+        source: VideoSource,
+        width: u32,
+        height: u32,
+        active: bool,
+        decoders: Vec<Decoder>,
+    ) -> Self {
         let mut player = Self {
             source,
             size: (width, height),
-            stop,
-            latest,
-            process: None,
+            control: Arc::new((
+                Mutex::new(Playback {
+                    active,
+                    stop: false,
+                }),
+                Condvar::new(),
+            )),
+            latest: Arc::new(Mutex::new(None)),
+            process: Arc::new(Mutex::new(None)),
             reader: None,
         };
-        if let Err(error) = player.spawn() {
-            crate::diagnostics::record_error(&format!("Fondo de video: {error}"));
+        if !(player.source.fps.is_finite() && player.source.fps > 0.0 && player.source.fps <= 120.0)
+        {
+            crate::diagnostics::record_error("Fondo de video: FPS inválidos");
+            return player;
+        }
+        let source = player.source.clone();
+        let control = Arc::clone(&player.control);
+        let latest = Arc::clone(&player.latest);
+        let process = Arc::clone(&player.process);
+        match thread::Builder::new()
+            .name("maski-video-background".into())
+            .spawn(move || {
+                for decoder in decoders {
+                    // Arranque y reintentos fuera del hilo de composición.
+                    let stdout = {
+                        let mut process = process.lock().unwrap();
+                        if control.0.lock().unwrap().stop {
+                            return;
+                        }
+                        match spawn_decoder(&source, width, height, &decoder) {
+                            Ok((child, stdout)) => {
+                                *process = Some(child);
+                                stdout
+                            }
+                            Err(error) => {
+                                if decoder == Decoder::Software {
+                                    crate::diagnostics::record_error(&format!(
+                                        "Fondo de video: {error}"
+                                    ));
+                                }
+                                continue;
+                            }
+                        }
+                    };
+                    read_frames(
+                        stdout,
+                        width as usize * height as usize * 4,
+                        Duration::from_secs_f64(1.0 / source.fps),
+                        &control,
+                        &latest,
+                    );
+                    let detail = process
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .and_then(|mut child| child.finish());
+                    if control.0.lock().unwrap().stop {
+                        return;
+                    }
+                    // Si falla un driver o el formato no es admitido, probar el
+                    // siguiente dispositivo y finalmente CPU, conservando el último frame.
+                    if decoder == Decoder::Software {
+                        *latest.lock().unwrap() = None;
+                        crate::diagnostics::record_error(&format!(
+                            "Fondo de video: {}",
+                            detail.unwrap_or_else(|| "el decodificador terminó sin frames".into())
+                        ));
+                    }
+                }
+            }) {
+            Ok(reader) => player.reader = Some(reader),
+            Err(error) => crate::diagnostics::record_error(&format!(
+                "Fondo de video: no se pudo crear el hilo: {error}"
+            )),
         }
         player
-    }
-
-    fn spawn(&mut self) -> Result<(), String> {
-        let (width, height) = self.size;
-        if !(self.source.fps.is_finite() && self.source.fps > 0.0) {
-            return Err(format!("FPS inválidos: {}", self.source.fps));
-        }
-        let filter = format!(
-            "scale={width}:{height}:force_original_aspect_ratio=increase:flags=bilinear,crop={width}:{height},format=rgba"
-        );
-        let path = &self.source.variant_for(height).path;
-        let mut child = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-            .args(["-stream_loop", "-1", "-i"])
-            .arg(path)
-            .args(["-an", "-vf", &filter, "-f", "rawvideo", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => {
-                    "los fondos de video necesitan FFmpeg instalado y en PATH".to_string()
-                }
-                _ => format!("no se pudo iniciar FFmpeg: {error}"),
-            })?;
-        let stdout = child.stdout.take();
-        let process = FfmpegCapture::new(child)?;
-        let stdout = stdout.ok_or("FFmpeg no expuso stdout")?;
-        let frame_bytes = width as usize * height as usize * 4;
-        let interval = Duration::from_secs_f64(1.0 / self.source.fps);
-        let stop = Arc::clone(&self.stop);
-        let latest = Arc::clone(&self.latest);
-        let reader = thread::Builder::new()
-            .name("maski-video-background".into())
-            .spawn(move || read_frames(stdout, frame_bytes, interval, &stop, &latest))
-            .map_err(|error| format!("no se pudo crear el hilo del video: {error}"))?;
-        self.process = Some(process);
-        self.reader = Some(reader);
-        Ok(())
     }
 
     pub(crate) fn plays(&self, source: &VideoSource, width: u32, height: u32) -> bool {
         self.source == *source && self.size == (width, height)
     }
 
-    /// Último frame decodificado, sin bloquear. `None` hasta el primero o si
-    /// FFmpeg falló.
+    pub(crate) fn set_active(&self, active: bool) {
+        let mut playback = self.control.0.lock().unwrap();
+        if playback.active != active {
+            playback.active = active;
+            self.control.1.notify_all();
+        }
+    }
+
+    /// Último frame decodificado. El mutex sólo protege el intercambio de Arc;
+    /// nunca se mantiene durante lectura, decodificación o espera.
     pub(crate) fn latest(&self) -> Option<Arc<Vec<u8>>> {
         self.latest.lock().ok().and_then(|latest| latest.clone())
     }
+}
+
+fn spawn_decoder(
+    source: &VideoSource,
+    width: u32,
+    height: u32,
+    decoder: &Decoder,
+) -> Result<(FfmpegCapture, ChildStdout), String> {
+    let software_filter = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=increase:flags=bilinear,crop={width}:{height},format=rgba"
+    );
+    let mut command = Command::new("ffmpeg");
+    maski_linux::prevent_descriptor_inheritance(&mut command);
+    command.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-threads",
+        "2",
+    ]);
+    match decoder {
+        Decoder::Cuda => {
+            command.args(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+        }
+        Decoder::Vaapi(device) => {
+            command
+                .args([
+                    "-hwaccel",
+                    "vaapi",
+                    "-hwaccel_output_format",
+                    "vaapi",
+                    "-hwaccel_device",
+                ])
+                .arg(device);
+        }
+        Decoder::Software => {
+            command.args(["-hwaccel", "none"]);
+        }
+    }
+    let filter = if *decoder == Decoder::Software {
+        software_filter
+    } else {
+        format!("hwdownload,format=nv12,{software_filter}")
+    };
+    let mut child = command
+        .args(["-stream_loop", "-1", "-i"])
+        .arg(&source.variant_for(height).path)
+        .args([
+            "-an",
+            "-sn",
+            "-dn",
+            "-filter_threads",
+            "2",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => {
+                "los fondos de video necesitan FFmpeg instalado y en PATH".to_string()
+            }
+            _ => format!("no se pudo iniciar FFmpeg: {error}"),
+        })?;
+    let stdout = child.stdout.take();
+    let process = FfmpegCapture::new(child)?;
+    Ok((process, stdout.ok_or("FFmpeg no expuso stdout")?))
 }
 
 fn read_frames(
     mut stdout: ChildStdout,
     frame_bytes: usize,
     interval: Duration,
-    stop: &AtomicBool,
+    control: &PlaybackControl,
     latest: &Mutex<Option<Arc<Vec<u8>>>>,
 ) {
     let mut pool = FramePool::new(FRAME_SLOTS, frame_bytes);
     let mut deadline = Instant::now();
-    while !stop.load(Ordering::Acquire) {
-        // Con los tres slots prestados (no debería ocurrir) se espera a que la
-        // composición suelte uno en lugar de asignar otro.
+    let mut first = true;
+    loop {
+        let mut playback = control.0.lock().unwrap();
+        // Se permite un primer frame aun en pausa para mostrar el fondo elegido.
+        while !first && !playback.active && !playback.stop {
+            playback = control.1.wait(playback).unwrap();
+            deadline = Instant::now();
+        }
+        if playback.stop {
+            break;
+        }
+        drop(playback);
         let Some(slot) = pool.acquire() else {
             thread::sleep(Duration::from_millis(2));
             continue;
         };
         let buffer = Arc::get_mut(slot).expect("el pool entrega slots sin lectores");
         if stdout.read_exact(buffer).is_err() {
-            // EOF al detener (se mata FFmpeg) o fallo de decodificación; el
-            // stderr del proceso lo recoge Drop.
             break;
         }
-        // El pipe frena a FFmpeg: decodifica a lo sumo un frame por delante.
+        let mut playback = control.0.lock().unwrap();
         let now = Instant::now();
-        if deadline > now {
-            thread::sleep(deadline - now);
-        } else if now - deadline > interval {
-            // Tras un retraso se retoma el ritmo en lugar de recuperar frames.
+        if now > deadline + interval {
             deadline = now;
         }
-        deadline += interval;
-        if let Ok(mut latest) = latest.lock() {
-            *latest = Some(Arc::clone(slot));
+        // Espera interrumpible: detener un video lento no espera un frame entero.
+        while !playback.stop && playback.active && deadline > Instant::now() {
+            playback = control
+                .1
+                .wait_timeout(playback, deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .0;
         }
+        while !first && !playback.active && !playback.stop {
+            playback = control.1.wait(playback).unwrap();
+            deadline = Instant::now();
+        }
+        if playback.stop {
+            break;
+        }
+        if first || playback.active {
+            *latest.lock().unwrap() = Some(Arc::clone(slot));
+            first = false;
+        }
+        deadline += interval;
     }
 }
 
 impl Drop for VideoPlayer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        // Matar FFmpeg cierra stdout y despierta la lectura bloqueada.
-        let error = self.process.take().and_then(|mut process| {
-            let exited_on_its_own = process.has_exited();
-            let tail = process.finish();
-            tail.filter(|_| exited_on_its_own)
-        });
+        self.control.0.lock().unwrap().stop = true;
+        self.control.1.notify_all();
+        // Matar FFmpeg cierra stdout. El mismo mutex evita que un reintento
+        // lance otro proceso después de esta detención.
+        if let Some(mut process) = self.process.lock().unwrap().take() {
+            process.finish();
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
-        }
-        if let Some(error) = error {
-            crate::diagnostics::record_error(&format!("Fondo de video: {error}"));
         }
     }
 }
@@ -358,7 +525,7 @@ pub(crate) mod tests {
         // 0,4 s a 30 FPS: 6 frames rojos y 6 azules.
         write_test_video(&path, 64, 36, 30, 12);
         let source = single(path, 30.0);
-        let player = VideoPlayer::start(source.clone(), 32, 32);
+        let player = VideoPlayer::start(source.clone(), 32, 32, true);
         assert!(player.plays(&source, 32, 32));
         assert!(!player.plays(&source, 64, 36));
         let first = wait_for(&player, |_| true);
@@ -385,6 +552,86 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pauses_without_readers_and_resumes_without_restarting() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let directory = TempDirectory::new("pause");
+        let path = directory.0.join("fondo.mp4");
+        write_test_video(&path, 64, 36, 30, 30);
+        let player =
+            VideoPlayer::with_decoders(single(path, 30.0), 32, 32, false, vec![Decoder::Software]);
+        let first = wait_for(&player, is_red);
+        thread::sleep(Duration::from_millis(250));
+        assert!(Arc::ptr_eq(&first, &player.latest().unwrap()));
+        drop(first);
+        player.set_active(true);
+        wait_for(&player, is_blue);
+        player.set_active(false);
+        let paused = player.latest().unwrap();
+        thread::sleep(Duration::from_millis(350));
+        assert!(Arc::ptr_eq(&paused, &player.latest().unwrap()));
+        drop(paused);
+        player.set_active(true);
+        wait_for(&player, is_red);
+        player.set_active(false);
+        let stopped = Instant::now();
+        drop(player);
+        assert!(stopped.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn failed_hardware_device_falls_back_to_software() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let directory = TempDirectory::new("fallback");
+        let path = directory.0.join("fondo.mp4");
+        write_test_video(&path, 64, 36, 30, 12);
+        let player = VideoPlayer::with_decoders(
+            single(path, 30.0),
+            32,
+            32,
+            true,
+            vec![
+                Decoder::Vaapi(directory.0.join("dispositivo-inexistente")),
+                Decoder::Software,
+            ],
+        );
+        wait_for(&player, is_red);
+        wait_for(&player, is_blue);
+    }
+
+    #[test]
+    #[ignore = "requiere NVIDIA con NVDEC y FFmpeg con CUDA"]
+    fn decodes_with_nvdec_without_software_fallback() {
+        let directory = TempDirectory::new("nvdec");
+        let path = directory.0.join("fondo.mp4");
+        write_test_video(&path, 128, 72, 30, 12);
+        let player =
+            VideoPlayer::with_decoders(single(path, 30.0), 32, 32, true, vec![Decoder::Cuda]);
+        wait_for(&player, is_red);
+        wait_for(&player, is_blue);
+        wait_for(&player, is_red);
+    }
+
+    #[test]
+    fn stopping_a_slow_video_interrupts_the_frame_deadline() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let directory = TempDirectory::new("slow");
+        let path = directory.0.join("fondo.mp4");
+        write_test_video(&path, 16, 16, 1, 4);
+        let player =
+            VideoPlayer::with_decoders(single(path, 0.1), 16, 16, true, vec![Decoder::Software]);
+        wait_for(&player, |_| true);
+        let stopped = Instant::now();
+        drop(player);
+        assert!(stopped.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn stopping_reaps_ffmpeg_and_invalid_files_leave_no_frames() {
         if !ffmpeg_available() {
             return;
@@ -392,7 +639,7 @@ pub(crate) mod tests {
         let directory = TempDirectory::new("errors");
         let path = directory.0.join("fondo.mp4");
         write_test_video(&path, 16, 16, 30, 4);
-        let player = VideoPlayer::start(single(path, 30.0), 16, 16);
+        let player = VideoPlayer::start(single(path, 30.0), 16, 16, true);
         wait_for(&player, |_| true);
         let reader_running = player
             .reader
@@ -405,12 +652,12 @@ pub(crate) mod tests {
 
         let corrupt = directory.0.join("corrupto.mp4");
         fs::write(&corrupt, b"no es un video").unwrap();
-        let player = VideoPlayer::start(single(corrupt, 30.0), 16, 16);
+        let player = VideoPlayer::start(single(corrupt, 30.0), 16, 16, true);
         thread::sleep(Duration::from_millis(300));
         assert!(player.latest().is_none());
         drop(player);
-        let invalid = VideoPlayer::start(single(directory.0.join("fondo.mp4"), 0.0), 16, 16);
-        assert!(invalid.process.is_none() && invalid.latest().is_none());
+        let invalid = VideoPlayer::start(single(directory.0.join("fondo.mp4"), 0.0), 16, 16, true);
+        assert!(invalid.process.lock().unwrap().is_none() && invalid.latest().is_none());
     }
 
     #[test]

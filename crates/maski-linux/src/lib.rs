@@ -28,6 +28,42 @@ pub struct VideoFormat {
     pub frame_rates: Vec<u32>,
 }
 
+/// Impide heredar descriptores nativos (v4l abre sin O_CLOEXEC) al ejecutar
+/// un hijo. Sólo conserva stdin/stdout/stderr; actúa después de fork para
+/// cubrir también aperturas concurrentes del proceso principal.
+pub fn prevent_descriptor_inheritance(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // Se consulta antes de fork: sólo se usan syscalls sin locks en pre_exec.
+    let max_fd = unsafe { nix::libc::sysconf(nix::libc::_SC_OPEN_MAX) };
+    // SAFETY: close_range/fcntl sólo cambian flags en el hijo, sin asignar
+    // memoria ni tomar locks. Stdio y el canal de error de exec se conservan.
+    unsafe {
+        command.pre_exec(move || {
+            if nix::libc::close_range(3, u32::MAX, nix::libc::CLOSE_RANGE_CLOEXEC as i32) == 0 {
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            if !matches!(
+                error.raw_os_error(),
+                Some(nix::libc::ENOSYS | nix::libc::EINVAL)
+            ) || max_fd < 0
+            {
+                return Err(error);
+            }
+            // Kernels anteriores a 5.11 no admiten CLOSE_RANGE_CLOEXEC.
+            for fd in 3..max_fd.min(i32::MAX as _) as i32 {
+                let flags = nix::libc::fcntl(fd, nix::libc::F_GETFD);
+                if flags >= 0
+                    && nix::libc::fcntl(fd, nix::libc::F_SETFD, flags | nix::libc::FD_CLOEXEC) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 fn has_capture_capability(capabilities: v4l::capability::Flags) -> bool {
     capabilities.intersects(
         v4l::capability::Flags::VIDEO_CAPTURE | v4l::capability::Flags::VIDEO_CAPTURE_MPLANE,
@@ -425,6 +461,30 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn child_process_does_not_inherit_native_descriptors() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let file = std::fs::File::open("/dev/null").unwrap();
+        // F_DUPFD crea una copia sin CLOEXEC, igual que un descriptor de v4l.
+        // Un número alto evita colisiones con canales de stdio del shell.
+        let fd = unsafe { nix::libc::fcntl(file.as_raw_fd(), nix::libc::F_DUPFD, 200) };
+        assert!(fd >= 200);
+        // SAFETY: fd es una copia exclusiva y válida devuelta por fcntl.
+        let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+        let check = format!("test ! -e /proc/self/fd/{}", inherited.as_raw_fd());
+        assert!(
+            !Command::new("sh")
+                .args(["-c", &check])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut command = Command::new("sh");
+        command.args(["-c", &check]);
+        super::prevent_descriptor_inheritance(&mut command);
+        assert!(command.status().unwrap().success());
+    }
 
     #[test]
     fn accepts_video_capture_capability() {

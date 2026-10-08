@@ -989,6 +989,7 @@ fn spawn_ffmpeg_capture(
     let size = format!("{width}x{height}");
     let fps_string = fps.to_string();
     let mut command = Command::new("ffmpeg");
+    maski_linux::prevent_descriptor_inheritance(&mut command);
     command.args(["-hide_banner", "-loglevel", "error", "-f", "v4l2"]);
     if let Some(input_format) = input_format.as_deref() {
         command.args(["-input_format", input_format]);

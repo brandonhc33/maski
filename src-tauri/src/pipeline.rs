@@ -2431,7 +2431,9 @@ mod tests {
             model: loaded,
             settings: Arc::clone(&settings),
             engine: Arc::clone(&engine),
-            preview_enabled: Arc::new(AtomicBool::new(false)),
+            preview_enabled: Arc::new(AtomicBool::new(
+                std::env::var_os("MASKI_SOAK_PREVIEW").is_some(),
+            )),
             app: None,
         })
         .unwrap();
@@ -2691,6 +2693,8 @@ fn run_pipeline(
         config.height,
         config.fps,
     )?;
+    let consumer_connected = Arc::new(AtomicBool::new(false));
+    let consumer_state = Arc::clone(&consumer_connected);
     let consumer_stop = Arc::clone(&stop);
     let consumer_engine = Arc::clone(&config.engine);
     let consumer_app = config.app.clone();
@@ -2702,6 +2706,7 @@ fn run_pipeline(
             let detected =
                 maski_linux::video_device_has_readers(&consumer_path, &[producer]).unwrap_or(false);
             if let Some(connected) = tracker.observe(detected) {
+                consumer_state.store(connected, Ordering::Release);
                 update_runtime_connections(
                     &consumer_engine,
                     consumer_app.as_ref(),
@@ -2886,6 +2891,10 @@ fn run_pipeline(
     let mut last_capture_frame = Instant::now();
     let mut output_error = None::<String>;
     while !stop.load(Ordering::Acquire) {
+        compositor.set_video_active(
+            consumer_connected.load(Ordering::Acquire)
+                || config.preview_enabled.load(Ordering::Acquire),
+        );
         if capture.is_none() {
             if next_capture_attempt <= Instant::now() {
                 if let Some(path) = capture_target.resolve() {
@@ -3426,6 +3435,7 @@ struct Compositor {
     hidden_mask: Mask,
     /// Reproductor del fondo de video activo; se detiene al cambiar de modo.
     video: Option<VideoPlayer>,
+    video_active: bool,
 }
 
 #[derive(Clone)]
@@ -3462,6 +3472,14 @@ impl Compositor {
                 alpha: vec![0],
             },
             video: None,
+            video_active: true,
+        }
+    }
+
+    fn set_video_active(&mut self, active: bool) {
+        self.video_active = active;
+        if let Some(player) = &self.video {
+            player.set_active(active);
         }
     }
 
@@ -3679,7 +3697,12 @@ impl Compositor {
                     .as_ref()
                     .is_some_and(|player| player.plays(source, width, height))
                 {
-                    self.video = Some(VideoPlayer::start(source.as_ref().clone(), width, height));
+                    self.video = Some(VideoPlayer::start(
+                        source.as_ref().clone(),
+                        width,
+                        height,
+                        self.video_active,
+                    ));
                 }
                 // Hasta el primer frame (o si FFmpeg falla) se publica negro,
                 // nunca la habitación real.
