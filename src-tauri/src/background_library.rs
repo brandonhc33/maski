@@ -39,22 +39,31 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Bytes del nombre original: el id (`<timestamp>-<nombre>.webp`) y su miniatura
+/// temporal (`.png.tmp`) deben caber en los 255 bytes de NAME_MAX.
+const MAX_STEM_BYTES: usize = 160;
+
 fn safe_file_stem(file_name: &str) -> String {
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("fondo");
-    let safe: String = stem
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .take(80)
-        .collect();
+    // Conserva letras y números Unicode, y los diacríticos combinantes de los
+    // nombres NFD, para mostrar «café» o «ñandú» tal como se importaron.
+    let mut safe = String::new();
+    for character in stem.chars().take(80) {
+        let character = if character.is_alphanumeric()
+            || matches!(character, '-' | '_' | '\u{300}'..='\u{36f}')
+        {
+            character
+        } else {
+            '_'
+        };
+        if safe.len() + character.len_utf8() > MAX_STEM_BYTES {
+            break;
+        }
+        safe.push(character);
+    }
     if safe.is_empty() {
         "fondo".into()
     } else {
@@ -252,6 +261,25 @@ mod tests {
         delete(&directory.0, &saved.id).unwrap();
         assert!(!directory.0.join(&saved.id).exists());
         assert!(!Path::new(&saved.thumbnail_path).exists());
+    }
+
+    #[test]
+    fn keeps_accented_names_and_bounds_identifiers() {
+        let directory = TempDirectory::new();
+        let saved = save(&directory.0, "fondo con espacios ñandú.png", &png()).unwrap();
+        assert!(saved.id.ends_with("-fondo_con_espacios_ñandú.png"));
+        assert_eq!(saved.name, "fondo con espacios ñandú");
+        assert_eq!(safe_file_stem("cafe\u{301} árbol.jpg"), "cafe\u{301}_árbol");
+        assert_eq!(safe_file_stem("../a/b:c?.png"), "b_c_");
+        assert_eq!(safe_file_stem("..."), "__");
+        assert_eq!(safe_file_stem(".png"), "_png");
+        let long = safe_file_stem(&format!("{}.png", "ñ".repeat(200)));
+        assert_eq!(long.chars().count(), 80);
+        let wide = safe_file_stem(&format!("{}.png", "漢".repeat(80)));
+        assert_eq!(wide, "漢".repeat(MAX_STEM_BYTES / 3));
+        let longest = save(&directory.0, &format!("{}.webp", "ñ".repeat(200)), &png()).unwrap();
+        assert!(Path::new(&longest.thumbnail_path).is_file());
+        assert!(format!("{}.png.tmp", longest.id).len() <= 255);
     }
 
     #[test]

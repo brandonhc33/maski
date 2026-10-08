@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
-import { deleteProfile, saveProfile, setProcessingOptions } from "../lib/api";
+import { deleteProfile, errorMessage, saveProfile, setProcessingOptions } from "../lib/api";
 import { createProcessingOptions } from "../lib/processingOptions";
 import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice } from "../lib/types";
 
@@ -74,7 +74,7 @@ export function useProfiles() {
     setProfileSaving(true);
     setProfileError("");
     try { await persistCurrentProfile(knownDevices); }
-    catch (error) { setProfileError(error instanceof Error ? error.message : "No se pudo guardar el perfil."); }
+    catch (error) { setProfileError(errorMessage(error, "No se pudo guardar el perfil.")); }
     finally { setProfileSaving(false); }
   });
   useEffect(() => {
@@ -127,7 +127,7 @@ export function useProfiles() {
       setActiveProfileId(store.lastProfileId ?? "");
       return true;
     } catch (error) {
-      setProfileError(error instanceof Error ? error.message : "No se pudo crear el perfil.");
+      setProfileError(errorMessage(error, "No se pudo crear el perfil."));
       return false;
     }
     finally { setProfileSaving(false); }
@@ -144,7 +144,7 @@ export function useProfiles() {
         ?? store.profiles.find((item) => item.cameraPath === camera.cameraPath);
       if (fallback) applyProfile(fallback, models);
       else setActiveProfileId("");
-    } catch (error) { setProfileError(error instanceof Error ? error.message : "No se pudo eliminar el perfil."); }
+    } catch (error) { setProfileError(errorMessage(error, "No se pudo eliminar el perfil.")); }
     finally { setProfileSaving(false); }
   }
 

@@ -35,6 +35,10 @@ async function mockTauri(page, { modelAvailable = true } = {}) {
           case "get_recent_errors": return [{ timestampMs: 1, message: "FFmpeg: error de captura de prueba" }];
           case "export_diagnostics": return "/tmp/maski-diagnostico-test.json";
           case "download_model": {
+            if (window.__MASKI_TEST__.failNextDownload) {
+              window.__MASKI_TEST__.failNextDownload = false;
+              throw "No se pudo descargar el modelo: conexión cerrada por el servidor";
+            }
             window.__MASKI_TEST__.emit("model-download-progress", { modelId: args.modelId, downloadedBytes: 40, totalBytes: 100, stage: "downloading" });
             await new Promise((resolve) => { window.__MASKI_TEST__.releaseDownload = resolve; });
             model.available = true;
@@ -296,6 +300,17 @@ test("la descarga muestra progreso de bytes y conserva la navegación", async ({
   await expect(progress).not.toBeVisible();
 });
 
+
+test("la descarga fallida muestra el detalle del error de Rust", async ({ page }) => {
+  await mockTauri(page, { modelAvailable: false });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Recorte", exact: true }).click();
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.evaluate(() => { window.__MASKI_TEST__.failNextDownload = true; });
+  await page.getByRole("button", { name: /Descargar RVM FP32/ }).click();
+  await expect(page.getByRole("alert")).toHaveText("No se pudo descargar el modelo: conexión cerrada por el servidor");
+  await expect(page.getByRole("button", { name: /Descargar RVM FP32/ })).toBeEnabled();
+});
 
 test("importa bytes binarios y usa la miniatura servida como asset", async ({ page }) => {
   await mockTauri(page);

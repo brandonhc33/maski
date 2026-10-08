@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { downloadModel, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, virtualCameraCommand } from "../lib/api";
+import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, virtualCameraCommand } from "../lib/api";
 import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
@@ -61,7 +61,7 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
       const next = await listVideoDevices();
       setDevices(next);
       reconcileDevices(next);
-    } catch (error) { setPreviewError(error instanceof Error ? error.message : "No se pudieron consultar las cámaras."); }
+    } catch (error) { setPreviewError(errorMessage(error, "No se pudieron consultar las cámaras.")); }
     finally { if (showIndicator) setDevicesBusy(false); }
   }, [reconcileDevices]);
   const refresh = useCallback(async () => {
@@ -77,7 +77,7 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
       setModels(nextModels);
       initializeBackgrounds(assets);
       initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine, assets);
-    } catch (error) { setPreviewError(error instanceof Error ? error.message : "No se pudo actualizar el estado de Maski."); }
+    } catch (error) { setPreviewError(errorMessage(error, "No se pudo actualizar el estado de Maski.")); }
     finally { setBusy(false); }
   }, [initializeBackgrounds, initializeProfiles]);
 
@@ -180,7 +180,7 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
       updateCamera({ modelId: selected.id });
       setModels(await listModels());
       setSystem(await getSystemStatus());
-    } catch (error) { setModelError(error instanceof Error ? error.message : "No se pudo cambiar el modelo."); }
+    } catch (error) { setModelError(errorMessage(error, "No se pudo cambiar el modelo.")); }
     finally { setModelSwitching(false); }
   }
   async function downloadAvailableModel(model: ModelDescriptor) {
@@ -195,7 +195,7 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
       updateCamera({ modelId: downloaded.id });
       setModels(await listModels());
       setSystem(await getSystemStatus());
-    } catch (error) { setModelError(error instanceof Error ? error.message : "No se pudo descargar el modelo."); }
+    } catch (error) { setModelError(errorMessage(error, "No se pudo descargar el modelo.")); }
     finally { setModelDownloading(false); downloadingModelId.current = ""; }
   }
   async function refreshErrors() {

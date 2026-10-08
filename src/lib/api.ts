@@ -3,6 +3,12 @@ import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, Pre
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
+/** Los comandos rechazan con el texto del error de Rust; `Error` queda para fallos del frontend. */
+export function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error) return error.message || fallback;
+  return typeof error === "string" && error ? error : fallback;
+}
+
 const mockStatus: SystemStatus = {
   platform: "Browser preview",
   v4l2loopbackLoaded: false,
