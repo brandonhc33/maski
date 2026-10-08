@@ -100,3 +100,18 @@ sintéticas, métricas de luminancia ni una prueba de rendimiento.
 5. Registrar qué modo mejora el recorte, qué defectos quedan y la aprobación
    o rechazo explícito del usuario. El criterio 1.9 permanece abierto hasta
    esa respuesta.
+
+## Respuesta y concurrencia del motor (Fase 3)
+
+Además de las pruebas automáticas, revisar en Tauri nativo:
+
+1. Iniciar y detener mientras se navega entre Fondo, Recorte y Cámara. La
+   ventana debe responder durante la carga ONNX y la espera del pipeline;
+   los controles de inicio y modelo deben impedir solicitudes duplicadas.
+2. Alternar operaciones desde ventana y bandeja; debe existir como máximo
+   un pipeline y los nodos deben quedar libres al detener. Repetir 20 ciclos.
+3. Provocar un error de inicio, consultar el estado y volver a iniciar con una
+   configuración válida. No debe quedar un estado de transición atascado.
+
+La navegación con IPC simulado comprueba el frontend; no acredita por sí sola
+la respuesta de WebKitGTK ni las operaciones concurrentes sobre hardware.

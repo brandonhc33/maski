@@ -34,9 +34,9 @@ export function CaptureControls({ profiles, runtime }: { profiles: ProfilesContr
       <span className={formatsError ? "field-error" : "field-help"} title={formatsError}>
         {formatsBusy ? "Consultando formatos V4L2…" : formatsError || (selectedPixelFormats.length ? `Formatos: ${selectedPixelFormats.join(" / ")}` : "Selecciona un modo de captura.")}
       </span>
-      <button className={`primary-button ${previewActive ? "danger" : ""}`} onClick={() => void runtime.togglePreview()} disabled={!camera.cameraPath || operationBusy || runtime.engine.state === "starting"}>
+      <button className={`primary-button ${previewActive ? "danger" : ""}`} onClick={() => void runtime.togglePreview()} disabled={!camera.cameraPath || operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
         {previewActive ? <Square size={16} /> : <Play size={16} />}
-        {operationBusy || runtime.engine.state === "starting" ? "Espera…" : previewActive ? "Detener cámara" : "Iniciar cámara"}
+        {operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping" ? "Espera…" : previewActive ? "Detener cámara" : "Iniciar cámara"}
       </button>
     </div>
   </section>;

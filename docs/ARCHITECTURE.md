@@ -37,6 +37,16 @@ Orquestador de escritorio:
 - Carga e intercambio en vivo de modelos.
 - Empaquetado y configuración de permisos.
 
+Los comandos de inicio, detención, cambio de modelo, biblioteca y diagnóstico
+del sistema son asíncronos y ejecutan el trabajo bloqueante con
+`tauri::async_runtime::spawn_blocking`. Cada worker posee un `AppHandle` y
+obtiene el estado allí; no cruza un préstamo de `State` ni un guard de mutex
+por un `await`. `AppState::engine_operation` serializa el ciclo de vida,
+incluida la bandeja. Los mutex de estado y pipeline se usan brevemente;
+ONNX y `PipelineHandle::stop` nunca retienen esos bloqueos. Consultas y
+ajustes pueden continuar durante una transición. La bandeja decide su acción
+y publica los errores dentro de la misma operación para evitar estado tardío.
+
 ### Frontend
 
 La ventana usa un grid `auto 1fr auto` con cabecera, espacio de trabajo y estado.

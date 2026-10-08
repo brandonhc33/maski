@@ -33,7 +33,7 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
   const [modelError, setModelError] = useState("");
   const previewImageRef = useRef<HTMLImageElement>(null);
   const previewActive = engine.state === "running";
-  const controlsLocked = previewActive || engine.state === "starting" || operationBusy;
+  const controlsLocked = previewActive || engine.state === "starting" || engine.state === "stopping" || operationBusy || modelSwitching;
   const physicalCameras = useMemo(() => devices.filter((device) => !device.isVirtual), [devices]);
   const resolutionOptions = useMemo(() => videoFormats.length === 0 ? fallbackResolutions
     : [...new Set(videoFormats.map((format) => `${format.width}x${format.height}`))], [videoFormats]);

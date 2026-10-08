@@ -21,7 +21,7 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
       <div className="field-header"><span>Modelo de segmentación</span>
         <span className={modelSwitching ? "model-state switching" : "model-state"}>{modelSwitching ? "Cargando…" : "Cambio en vivo"}</span>
       </div>
-      <select aria-label="Modelo de segmentación" value={camera.modelId} onChange={(event) => void changeModel(event.target.value)} disabled={modelSwitching || modelDownloading}>
+      <select aria-label="Modelo de segmentación" value={camera.modelId} onChange={(event) => void changeModel(event.target.value)} disabled={modelSwitching || modelDownloading || runtime.operationBusy || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
         {!camera.modelId && <option value="">{models.length ? "Descarga un modelo para comenzar" : "Sin modelos registrados"}</option>}
         {models.map((model) => <option key={model.id} value={model.id} disabled={!model.available || !model.compatible}>
           {model.name}{!model.available ? " · no descargado" : !model.compatible ? " · requiere CUDA" : ""}

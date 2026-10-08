@@ -1,5 +1,5 @@
 use crate::{
-    commands::{start_last_profile, stop_engine_impl},
+    commands::toggle_engine_impl,
     state::{AppState, TrayUi},
     types::{EngineState, EngineStatus},
 };
@@ -86,30 +86,11 @@ pub fn hide_main_window(app: &AppHandle) {
 }
 
 fn toggle_service(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let active = state
-        .engine
-        .lock()
-        .map(|engine| matches!(engine.state, EngineState::Starting | EngineState::Running))
-        .unwrap_or(false);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let result = if active {
-            stop_engine_impl(&app, &state)
-        } else {
-            start_last_profile(&app, &state)
-        };
-        if let Err(error) = result {
-            if let Ok(mut engine) = state.engine.lock() {
-                engine.state = EngineState::Error;
-                engine.fps = 0;
-                engine.message = error;
-                let status = engine.clone();
-                drop(engine);
-                sync_tray(&app, &state, &status);
-                let _ = app.emit("engine-status-changed", status);
-            }
+        let result = toggle_engine_impl(&app, &state);
+        if result.is_err() {
             show_main_window(&app);
         }
     });

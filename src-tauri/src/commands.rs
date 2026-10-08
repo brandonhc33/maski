@@ -118,8 +118,14 @@ fn background_asset(path: &Path, bytes: Vec<u8>) -> Option<BackgroundAsset> {
 }
 
 #[tauri::command]
-pub fn list_background_images(app: AppHandle) -> Result<Vec<BackgroundAsset>, String> {
-    let directory = background_directory(&app)?;
+pub async fn list_background_images(app: AppHandle) -> Result<Vec<BackgroundAsset>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_background_images_impl(&app))
+        .await
+        .map_err(|error| format!("La consulta de fondos se interrumpió: {error}"))?
+}
+
+fn list_background_images_impl(app: &AppHandle) -> Result<Vec<BackgroundAsset>, String> {
+    let directory = background_directory(app)?;
     let mut paths: Vec<_> = fs::read_dir(directory)
         .map_err(|error| format!("No se pudo abrir la biblioteca de fondos: {error}"))?
         .filter_map(Result::ok)
@@ -176,7 +182,13 @@ pub fn delete_background_image(background_id: String, app: AppHandle) -> Result<
 }
 
 #[tauri::command]
-pub fn get_system_status() -> SystemStatus {
+pub async fn get_system_status() -> Result<SystemStatus, String> {
+    tauri::async_runtime::spawn_blocking(system_status)
+        .await
+        .map_err(|error| format!("La consulta del sistema se interrumpió: {error}"))
+}
+
+fn system_status() -> SystemStatus {
     let active_model_id = models::active_model_id();
     let (model_path, model_available) = resolve_model_path(active_model_id.as_deref());
     SystemStatus {
@@ -214,19 +226,40 @@ pub fn get_engine_status(state: State<'_, AppState>) -> Result<EngineStatus, Str
 }
 
 #[tauri::command]
-pub fn start_engine(
+pub async fn start_engine(
     camera_path: String,
     fps: u32,
     width: u32,
     height: u32,
     model_id: Option<String>,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    // El AppHandle propietario mantiene vivo el estado dentro del worker.
 ) -> Result<EngineStatus, String> {
-    start_engine_impl(&app, &state, camera_path, fps, width, height, model_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        start_engine_impl(&app, &state, camera_path, fps, width, height, model_id)
+    })
+    .await
+    .map_err(|error| format!("El inicio del motor se interrumpió: {error}"))?
 }
 
 pub(crate) fn start_engine_impl(
+    app: &AppHandle,
+    state: &AppState,
+    camera_path: String,
+    fps: u32,
+    width: u32,
+    height: u32,
+    model_id: Option<String>,
+) -> Result<EngineStatus, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    start_engine_locked(app, state, camera_path, fps, width, height, model_id)
+}
+
+fn start_engine_locked(
     app: &AppHandle,
     state: &AppState,
     camera_path: String,
@@ -253,19 +286,25 @@ pub(crate) fn start_engine_impl(
     let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(|| {
         "No se encontró la cámara virtual Maski. Carga v4l2loopback primero.".to_string()
     })?;
-    if let Some(previous) = state
-        .pipeline
-        .lock()
-        .map_err(|_| "No se pudo acceder al pipeline")?
-        .take()
-    {
-        previous.stop();
-    }
+    // Validar también el modelo antes de retirar una sesión que funciona.
     let model_id = model_id
         .or_else(models::active_model_id)
         .unwrap_or_else(|| "rvm-mobilenetv3-fp32".to_string());
     let descriptor = models::descriptor(&model_id)?;
     let model_path = models::model_path(&model_id)?;
+    let previous = state
+        .pipeline
+        .lock()
+        .map_err(|_| "No se pudo acceder al pipeline")?
+        .take();
+    if let Some(previous) = previous {
+        state
+            .engine
+            .lock()
+            .map_err(|_| "No se pudo leer el estado del motor")?
+            .state = EngineState::Stopping;
+        previous.stop();
+    }
     let starting_status = {
         let mut engine = state
             .engine
@@ -347,11 +386,24 @@ pub(crate) fn start_engine_impl(
 }
 
 #[tauri::command]
-pub fn stop_engine(app: AppHandle, state: State<'_, AppState>) -> Result<EngineStatus, String> {
-    stop_engine_impl(&app, &state)
+pub async fn stop_engine(app: AppHandle) -> Result<EngineStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        stop_engine_impl(&app, &state)
+    })
+    .await
+    .map_err(|error| format!("La detención del motor se interrumpió: {error}"))?
 }
 
 pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    stop_engine_locked(app, state)
+}
+
+fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
     let stopping_status = {
         let mut engine = state
             .engine
@@ -362,12 +414,12 @@ pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<Engi
         engine.clone()
     };
     publish_engine_status(app, state, &stopping_status);
-    if let Some(pipeline) = state
+    let pipeline = state
         .pipeline
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
-        .take()
-    {
+        .take();
+    if let Some(pipeline) = pipeline {
         pipeline.stop();
     }
     let mut engine = state
@@ -403,12 +455,22 @@ pub async fn download_model(
 }
 
 #[tauri::command]
-pub fn select_model(
-    model_id: String,
-    state: State<'_, AppState>,
-) -> Result<ModelDescriptor, String> {
-    let descriptor = models::descriptor(&model_id)?;
-    let path = models::model_path(&model_id)?;
+pub async fn select_model(model_id: String, app: AppHandle) -> Result<ModelDescriptor, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        select_model_impl(&state, &model_id)
+    })
+    .await
+    .map_err(|error| format!("El cambio de modelo se interrumpió: {error}"))?
+}
+
+fn select_model_impl(state: &AppState, model_id: &str) -> Result<ModelDescriptor, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    let descriptor = models::descriptor(model_id)?;
+    let path = models::model_path(model_id)?;
     let loaded = LoadedModel::load(descriptor, &path, maski_linux::cuda_available())?;
     if let Some(pipeline) = state
         .pipeline
@@ -418,7 +480,7 @@ pub fn select_model(
     {
         pipeline.swap_model(loaded)?;
     }
-    models::activate(&model_id)
+    models::activate(model_id)
 }
 
 #[derive(Debug, Deserialize)]
@@ -588,13 +650,46 @@ pub fn delete_profile(profile_id: String, app: AppHandle) -> Result<PreferencesS
     preferences::delete(&app, &profile_id)
 }
 
-pub(crate) fn start_last_profile(
+pub(crate) fn toggle_engine_impl(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<EngineStatus, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    let active = matches!(
+        state
+            .engine
+            .lock()
+            .map_err(|_| "No se pudo leer el estado del motor")?
+            .state,
+        EngineState::Starting | EngineState::Running | EngineState::Stopping
+    );
+    let result = if active {
+        stop_engine_locked(app, state)
+    } else {
+        start_last_profile_locked(app, state)
+    };
+    // Publicar el error antes de liberar la operación; una petición posterior
+    // no debe recibir un Error tardío de la bandeja.
+    if let Err(error) = &result
+        && let Ok(mut engine) = state.engine.lock()
+    {
+        engine.state = EngineState::Error;
+        engine.fps = 0;
+        engine.message = error.clone();
+        let status = engine.clone();
+        drop(engine);
+        publish_engine_status(app, state, &status);
+    }
+    result
+}
+
+fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
     let profile = preferences::last_active(app)?;
     apply_processing_options(ProcessingOptionsRequest::from(&profile), app, state)?;
-    start_engine_impl(
+    start_engine_locked(
         app,
         state,
         profile.camera_path,
@@ -618,6 +713,34 @@ pub fn get_virtual_camera_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_selection_waits_for_lifecycle_without_locking_queries_or_effects() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let state = Arc::new(AppState::default());
+        let first_operation = state.engine_operation.lock().unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker_state = Arc::clone(&state);
+        let worker = thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            finished_tx
+                .send(select_model_impl(&worker_state, "unknown-test-model"))
+                .unwrap();
+        });
+        entered_rx.recv().unwrap();
+        assert!(finished_rx.recv_timeout(Duration::from_millis(30)).is_err());
+        // Una carga ONNX o un join retiene sólo la operación.
+        assert!(state.engine.try_lock().is_ok());
+        assert!(state.pipeline.try_lock().is_ok());
+        assert!(state.settings.try_write().is_ok());
+        drop(first_operation);
+        let result = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(result.unwrap_err().contains("Modelo desconocido"));
+        assert_eq!(state.engine.lock().unwrap().state, EngineState::Idle);
+        assert!(state.pipeline.lock().unwrap().is_none());
+        worker.join().unwrap();
+    }
 
     #[test]
     fn segmentation_quality_selects_the_rvm_input() {

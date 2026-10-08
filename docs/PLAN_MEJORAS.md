@@ -1375,9 +1375,9 @@ manuales ni persistencia real.
 
 ## Fase 3 — Estabilidad y respuesta
 
-- [ ] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,
-  `select_model`, `list_background_images`, `get_system_status`. Hoy corren en
-  el hilo principal y congelan la ventana (carga ONNX, espera de hasta 15 s).
+- [x] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,
+  `select_model`, `list_background_images`, `get_system_status`. Trabajo
+  bloqueante fuera de la WebView y ciclo de vida serializado con la bandeja.
 - [ ] Leer el stderr de los FFmpeg que queden (respaldo) en un buffer circular y
   mostrar el último error en la UI.
 - [ ] Cachear `cuda_available()` en un `OnceLock` (≈5 llamadas por inicio).
@@ -1386,6 +1386,39 @@ manuales ni persistencia real.
 - [ ] Descarga de modelos con progreso (evento Tauri) en lugar de `curl`
   bloqueante.
 - [ ] Diagnóstico exportable: sistema, métricas por etapa y últimos errores.
+
+### Comandos asíncronos y ciclo de vida (07-10-2026)
+
+Se revisan bloqueos, callbacks del pipeline y operaciones de bandeja antes de
+migrar los cinco comandos. Los workers conservan `AppHandle` y obtienen
+`AppState` dentro de `spawn_blocking`; no cruzan préstamos de `State` ni
+mutex guards por `await`. Los errores de ejecución se devuelven por IPC.
+
+`engine_operation` serializa inicio, detención y carga/intercambio de modelo,
+incluida la bandeja. ONNX y los joins sólo retienen ese bloqueo de operación:
+el handle anterior se extrae en una sentencia separada para liberar el mutex
+del pipeline antes de esperar. Estado, consulta y ajustes quedan disponibles.
+Se valida la cámara y el modelo antes de retirar una sesión previa; al
+retirarla se usa Stopping para evitar un falso error de parada inesperada.
+La bandeja decide activar/desactivar dentro del bloqueo y publica errores
+antes de liberarlo; así no aplica una decisión o un Error tardíos.
+
+La interfaz bloquea solicitudes de motor/modelo durante las transiciones y
+permite navegar entre pestañas. Una prueba Rust invoca la selección real de
+un modelo inválido mientras otra operación retiene el bloqueo: comprueba
+espera, acceso simultáneo al estado/pipeline/efectos y estado Idle intacto.
+La prueba Chromium retrasa inicio y detención, verifica navegación y
+controles deshabilitados y exige exactamente una petición de cada tipo.
+
+Pasan formato Rust, clippy estricto, compilación del workspace, **61 pruebas
+Rust** (siete de hardware ignoradas), TypeScript/ESLint, build y **ocho
+pruebas Chromium**. La primera ejecución con ocho procesos de navegador,
+solapada con compilación Rust, tuvo cuatro timeouts en pruebas anteriores;
+la nueva pasó. La repetición con `npm run test:ui -- --workers=2` pasa las
+ocho en 7,8 s. No se atribuyen los timeouts a una regresión corregida.
+No se mide aún la respuesta de WebKitGTK con ONNX real ni los 20 ciclos
+ventana/bandeja de `TEST_PLAN.md`; la evidencia de interfaz usa IPC simulado.
+No se marca la fase completa.
 
 ## Fase 4 — Biblioteca de fondos
 

@@ -12,6 +12,9 @@ pub struct TrayUi {
 }
 
 pub struct AppState {
+    /// Serializa inicio, detención y cambio de modelo, incluida la bandeja.
+    /// Nunca lo necesitan las consultas ni los hilos del pipeline.
+    pub engine_operation: Mutex<()>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub pipeline: Mutex<Option<PipelineHandle>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
@@ -22,6 +25,7 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
+            engine_operation: Mutex::new(()),
             engine: Arc::new(Mutex::new(EngineStatus::default())),
             pipeline: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),

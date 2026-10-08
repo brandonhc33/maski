@@ -20,6 +20,10 @@ async function mockTauri(page) {
       unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args) {
         window.__MASKI_TEST__.calls.push({ command, args });
+        if (window.__MASKI_TEST__.holdEngine === command) {
+          window.__MASKI_TEST__.emit("engine-status-changed", { ...engine, state: command === "start_engine" ? "starting" : "stopping" });
+          await new Promise((resolve) => { window.__MASKI_TEST__.releaseEngine = resolve; });
+        }
         switch (command) {
           case "plugin:event|listen": listeners.set(args.event, args.handler); return nextId++;
           case "plugin:event|unlisten": return;
@@ -209,4 +213,24 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   await page.getByRole("button", { name: "Detener cámara" }).click();
   await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
   await expect(page.getByAltText("Vista previa procesada")).not.toHaveAttribute("src");
+});
+
+
+test("inicio y detención pendientes conservan navegación y bloquean solicitudes duplicadas", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  for (const command of ["start_engine", "stop_engine"]) {
+    await page.evaluate((command) => { window.__MASKI_TEST__.holdEngine = command; }, command);
+    await page.getByRole("button", { name: command === "start_engine" ? "Iniciar cámara" : "Detener cámara" }).click();
+    await expect(page.getByRole("button", { name: "Espera…" })).toBeDisabled();
+    await page.getByRole("tab", { name: "Recorte", exact: true }).click();
+    await expect(page.getByRole("combobox", { name: "Modelo de segmentación" })).toBeDisabled();
+    await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+    await expect(page.getByRole("tab", { name: "Cámara", exact: true })).toHaveAttribute("aria-selected", "true");
+    await page.evaluate(() => { window.__MASKI_TEST__.holdEngine = null; window.__MASKI_TEST__.releaseEngine(); });
+    await expect(page.getByRole("button", { name: command === "start_engine" ? "Detener cámara" : "Iniciar cámara" })).toBeEnabled();
+  }
+  const operations = await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => ["start_engine", "stop_engine"].includes(command)).map(({ command }) => command));
+  expect(operations).toEqual(["start_engine", "stop_engine"]);
 });
