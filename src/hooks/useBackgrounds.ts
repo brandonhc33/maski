@@ -4,11 +4,19 @@ import type { BackgroundAsset, ProcessingOptions } from "../lib/types";
 
 export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch: Partial<ProcessingOptions>) => void) {
   const [backgrounds, setBackgrounds] = useState<BackgroundAsset[]>([]);
+  const [backgroundsLoading, setBackgroundsLoading] = useState(true);
   const [backgroundImporting, setBackgroundImporting] = useState(false);
   const [backgroundDeletingId, setBackgroundDeletingId] = useState("");
   const [backgroundError, setBackgroundError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const initialize = useCallback((assets: BackgroundAsset[]) => setBackgrounds(assets), []);
+  const initialize = useCallback((assets: BackgroundAsset[]) => {
+    setBackgrounds(assets);
+    setBackgroundsLoading(false);
+  }, []);
+  const fail = useCallback((message: string) => {
+    setBackgroundError(message);
+    setBackgroundsLoading(false);
+  }, []);
 
   async function importBackground(file: File | undefined) {
     if (!file) return;
@@ -38,6 +46,6 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
     } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
     finally { setBackgroundDeletingId(""); }
   }
-  return { backgrounds, backgroundImporting, backgroundDeletingId, backgroundError, fileInputRef, initialize, importBackground, removeBackground };
+  return { backgrounds, backgroundsLoading, backgroundImporting, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, importBackground, removeBackground };
 }
 export type BackgroundsController = ReturnType<typeof useBackgrounds>;

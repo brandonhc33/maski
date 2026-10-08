@@ -9,7 +9,7 @@ const modes: { id: ProcessingOptions["mode"]; name: string }[] = [
 ];
 export function BackgroundTab({ profiles, library }: { profiles: ProfilesController; library: BackgroundsController }) {
   const { options, updateOptions } = profiles;
-  const { backgrounds, fileInputRef, backgroundImporting, backgroundDeletingId, backgroundError, importBackground, removeBackground } = library;
+  const { backgrounds, backgroundsLoading, fileInputRef, backgroundImporting, backgroundDeletingId, backgroundError, importBackground, removeBackground } = library;
   return <section className="panel-section">
     <div className="section-title"><WandSparkles size={18} /><h2>Fondo</h2></div>
     <div className="mode-grid">
@@ -30,7 +30,7 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
     </button>
     {options.mode === "image" && <div className="background-library">
       <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => void importBackground(event.target.files?.[0])} />
-      <button className="secondary-button" onClick={() => fileInputRef.current?.click()} disabled={backgroundImporting}>
+      <button className="secondary-button" onClick={() => fileInputRef.current?.click()} disabled={backgroundImporting || backgroundsLoading}>
         {backgroundImporting ? <RefreshCw className="spin" size={15} /> : <ImagePlus size={15} />}{backgroundImporting ? "Copiando…" : "Importar imagen local"}
       </button>
       {backgrounds.length > 0 ? <div className="background-grid" aria-label="Biblioteca de fondos" tabIndex={0}>
@@ -44,7 +44,8 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
             {backgroundDeletingId === background.id ? <RefreshCw className="spin" size={12} /> : <Trash2 size={12} />}
           </button>
         </div>)}
-      </div> : <small className="empty-library">Importa una imagen; Maski guardará una copia interna.</small>}
+      </div> : <small className="empty-library" role={backgroundsLoading ? "status" : undefined}>
+        {backgroundsLoading ? "Cargando biblioteca y preparando miniaturas…" : "Importa una imagen; Maski guardará una copia interna."}</small>}
     </div>}
     {backgroundError && <p role="alert" className="field-error">{backgroundError}</p>}
   </section>;

@@ -17,7 +17,7 @@ const tabs = ["Fondo", "Recorte", "Cámara"] as const;
 function App() {
   const profiles = useProfiles();
   const library = useBackgrounds(profiles.options, profiles.updateOptions);
-  const runtime = useEngine(profiles, library.initialize);
+  const runtime = useEngine(profiles, library);
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>("Fondo");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);

@@ -2,16 +2,17 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
-async function mockTauri(page, { modelAvailable = true } = {}) {
+async function mockTauri(page, { modelAvailable = true, withProfile = true } = {}) {
   await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
-  await page.addInitScript((modelAvailable) => {
+  await page.addInitScript(({ modelAvailable, withProfile }) => {
     const callbacks = new Map();
     const listeners = new Map();
     let nextId = 1;
     const frame = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#7451aa"/></svg>');
     const options = { mode: "image", color: "#7654d6", blurStrength: 50, detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65, brightness: 100, contrast: 100, backgroundId: "bg-0", mirrorCamera: false, mirrorBackground: false, prioritizeFrameRate: false, segmentationQuality: "auto", cameraBrightnessMode: "camera", cameraBrightness: 50 };
     const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" };
-    let store = { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" };
+    let store = withProfile ? { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" }
+      : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32" };
     let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
@@ -23,6 +24,9 @@ async function mockTauri(page, { modelAvailable = true } = {}) {
       convertFileSrc(path) { return `http://asset.localhost/${encodeURIComponent(path)}`; },
       async invoke(command, args, options) {
         window.__MASKI_TEST__.calls.push({ command, args, options });
+        if (command === "list_background_images" && window.__MASKI_TEST__.holdLibrary) {
+          await new Promise((resolve) => { window.__MASKI_TEST__.releaseLibrary = resolve; });
+        }
         if (window.__MASKI_TEST__.holdEngine === command) {
           window.__MASKI_TEST__.emit("engine-status-changed", { ...engine, state: command === "start_engine" ? "starting" : "stopping" });
           await new Promise((resolve) => { window.__MASKI_TEST__.releaseEngine = resolve; });
@@ -77,7 +81,7 @@ async function mockTauri(page, { modelAvailable = true } = {}) {
         }
       },
     };
-  }, modelAvailable);
+  }, { modelAvailable, withProfile });
 }
 
 async function assertWindowFits(page) {
@@ -310,6 +314,34 @@ test("la descarga fallida muestra el detalle del error de Rust", async ({ page }
   await page.getByRole("button", { name: /Descargar RVM FP32/ }).click();
   await expect(page.getByRole("alert")).toHaveText("No se pudo descargar el modelo: conexión cerrada por el servidor");
   await expect(page.getByRole("button", { name: /Descargar RVM FP32/ })).toBeEnabled();
+});
+
+test("la biblioteca carga sin retrasar cámaras, modelos ni perfiles", async ({ page }) => {
+  await mockTauri(page);
+  await page.addInitScript(() => { window.__MASKI_TEST__.holdLibrary = true; });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  await expect(page.getByRole("combobox", { name: "Cámara", exact: true })).toHaveValue("/dev/video0");
+  await expect(page.getByRole("status").filter({ hasText: "Cargando biblioteca y preparando miniaturas…" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Importar imagen local" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeDisabled();
+  await page.evaluate(() => window.__MASKI_TEST__.releaseLibrary());
+  await expect(page.locator(".background-tile")).toHaveCount(30);
+  await expect(page.getByRole("button", { name: "Importar imagen local" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("sin perfil elige el primer fondo cuando termina la biblioteca", async ({ page }) => {
+  await mockTauri(page, { withProfile: false });
+  await page.addInitScript(() => { window.__MASKI_TEST__.holdLibrary = true; });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  await page.evaluate(() => window.__MASKI_TEST__.releaseLibrary());
+  await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeEnabled();
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  const options = await page.evaluate(() => window.__MASKI_TEST__.calls.findLast(({ command }) => command === "set_processing_options").args.options);
+  expect(options.backgroundId).toBe("bg-0");
 });
 
 test("importa bytes binarios y usa la miniatura servida como asset", async ({ page }) => {

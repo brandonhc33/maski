@@ -13,8 +13,9 @@ const initialEngine: EngineStatus = {
 const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
 const fallbackFrameRates = [30, 60, 24];
 
-export function useEngine(profiles: ProfilesController, initializeBackgrounds: (assets: BackgroundAsset[]) => void) {
-  const { camera, options, initialize: initializeProfiles, updateCamera, reconcileDevices } = profiles;
+export function useEngine(profiles: ProfilesController, library: { initialize: (assets: BackgroundAsset[]) => void; fail: (message: string) => void }) {
+  const { camera, options, initialize: initializeProfiles, reconcileBackgrounds, updateCamera, reconcileDevices } = profiles;
+  const { initialize: initializeBackgrounds, fail: failBackgrounds } = library;
   const [system, setSystem] = useState(initialSystem);
   const [engine, setEngine] = useState(initialEngine);
   const [devices, setDevices] = useState<VideoDevice[]>([]);
@@ -66,20 +67,28 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
   }, [reconcileDevices]);
   const refresh = useCallback(async () => {
     setBusy(true);
+    // La primera apertura puede generar miniaturas de toda la biblioteca: no retrasa
+    // cámaras, modelos ni perfiles, que quedan disponibles antes.
+    const backgrounds = listBackgroundImages();
+    backgrounds.catch(() => undefined);
     try {
-      const [nextSystem, nextDevices, nextEngine, nextCommand, assets, nextModels, preferences] = await Promise.all([
-        getSystemStatus(), listVideoDevices(), getEngineStatus(), virtualCameraCommand(), listBackgroundImages(), listModels(), getPreferences(),
+      const [nextSystem, nextDevices, nextEngine, nextCommand, nextModels, preferences] = await Promise.all([
+        getSystemStatus(), listVideoDevices(), getEngineStatus(), virtualCameraCommand(), listModels(), getPreferences(),
       ]);
       setSystem(nextSystem);
       setDevices(nextDevices);
       setEngine(nextEngine);
       setCommand(nextCommand);
       setModels(nextModels);
-      initializeBackgrounds(assets);
-      initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine, assets);
+      initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine);
     } catch (error) { setPreviewError(errorMessage(error, "No se pudo actualizar el estado de Maski.")); }
+    try {
+      const assets = await backgrounds;
+      initializeBackgrounds(assets);
+      reconcileBackgrounds(assets);
+    } catch (error) { failBackgrounds(errorMessage(error, "No se pudo abrir la biblioteca de fondos.")); }
     finally { setBusy(false); }
-  }, [initializeBackgrounds, initializeProfiles]);
+  }, [failBackgrounds, initializeBackgrounds, initializeProfiles, reconcileBackgrounds]);
 
   useEffect(() => {
     void refresh();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { deleteProfile, errorMessage, saveProfile, setProcessingOptions } from "../lib/api";
 import { createProcessingOptions } from "../lib/processingOptions";
 import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice } from "../lib/types";
@@ -15,6 +15,8 @@ export function useProfiles() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [optionsError, setOptionsError] = useState("");
+  // Sin perfil se elige el primer fondo cuando termina de cargar la biblioteca.
+  const backgroundDefaultPending = useRef(false);
 
   const updateOptions = useCallback((patch: Partial<ProcessingOptions>) => {
     setOptions((current) => createProcessingOptions({ ...current, ...patch }));
@@ -34,7 +36,7 @@ export function useProfiles() {
     setOptions(createProcessingOptions(profile));
   }, []);
 
-  const initialize = useCallback((store: PreferencesStore, devices: VideoDevice[], models: ModelDescriptor[], system: SystemStatus, engine: EngineStatus, backgrounds: BackgroundAsset[]) => {
+  const initialize = useCallback((store: PreferencesStore, devices: VideoDevice[], models: ModelDescriptor[], system: SystemStatus, engine: EngineStatus) => {
     const physical = devices.filter((device) => !device.isVirtual);
     const last = store.profiles.find((profile) => profile.id === store.lastProfileId);
     const cameraPath = [engine.selectedCamera, last?.cameraPath, physical[0]?.path]
@@ -47,13 +49,16 @@ export function useProfiles() {
     setKnownDevices(devices);
     setProfiles(store.profiles);
     setCamera((current) => ({ ...current, cameraPath, modelId }));
+    backgroundDefaultPending.current = !profile;
     if (profile) applyProfile(profile, models);
-    else {
-      setActiveProfileId("");
-      setOptions((current) => createProcessingOptions({ ...current, backgroundId: backgrounds.some((asset) => asset.id === current.backgroundId) ? current.backgroundId : backgrounds[0]?.id ?? null }));
-    }
+    else setActiveProfileId("");
     setReady(true);
   }, [applyProfile]);
+  const reconcileBackgrounds = useCallback((backgrounds: BackgroundAsset[]) => {
+    if (!backgroundDefaultPending.current) return;
+    backgroundDefaultPending.current = false;
+    setOptions((current) => createProcessingOptions({ ...current, backgroundId: backgrounds.some((asset) => asset.id === current.backgroundId) ? current.backgroundId : backgrounds[0]?.id ?? null }));
+  }, []);
 
   function currentProfile(id: string, name: string): CameraProfile {
     const [width, height] = camera.resolution.split("x").map(Number);
@@ -148,7 +153,7 @@ export function useProfiles() {
     finally { setProfileSaving(false); }
   }
 
-  return { camera, options, updateOptions, updateCamera, initialize, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, removeProfile,
+  return { camera, options, updateOptions, updateCamera, initialize, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, removeProfile,
     profiles, activeProfileId, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
 }
 export type ProfilesController = ReturnType<typeof useProfiles>;
