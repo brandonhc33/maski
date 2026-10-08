@@ -1141,6 +1141,58 @@ extrapola a una sesión larga ni a reconexiones físicas.
 usuario con poca luz. El criterio de diez minutos a 30 FPS en CPU tampoco
 se acredita con estas muestras breves en CUDA.
 
+### Prueba de diez minutos en CPU (07-10-2026)
+
+Sobre `fa6594a` (pipeline de `e3f54b8`), se ejecuta el comando solicitado sin
+selectores adicionales ni compilaciones concurrentes durante la captura:
+
+```bash
+MASKI_SOAK_CPU=1 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+```
+
+LifeCam HD-3000 `/dev/video0`, salida `/dev/video10`, MJPG 1280×720/30,
+RVM MobileNetV3 FP32 **CPU**, calidad Automática resuelta a **256×144**,
+Fluidez activada, brillo de webcam Sin cambios y efectos predeterminados
+(desenfoque 48, sensibilidad 65, bordes 42, temporal 65, tono 100/100), sin
+espejos, vista previa ni consumidor. La prueba cambia al mismo modelo a los
+2 s. Se comprobaron Maski cerrado y nodos libres antes de iniciar; no se
+interrumpió ninguna aplicación. No se observaron procesos FFmpeg durante
+la captura directa.
+
+**Pasa en 600,39 s**. Las veinte muestras (32 s a 600 s) publican
+**30/30,0/30 FPS** y el contador de inferencia registra **30,0 máscaras/s**
+entre primera y última muestra. RSS impreso inicial/final:
+**188 880 → 99 320 KiB**; rango **99 320–188 896 KiB**, delta usado por
+la prueba **−89 496 KiB**. No se atribuye la caída al cambio de comandos:
+la medición precede esa implementación y no identifica su causa.
+
+| Etapa | p50 / p95 ms |
+| --- | --- |
+| Captura (intervalo) | 32,0 / 36,0 |
+| Decodificación | 4,4 / 6,6 |
+| Preproceso | 0,7 / 1,1 |
+| Inferencia | 20,2 / 24,7 |
+| Posproceso | 0,3 / 0,4 |
+| Composición | 5,4 / 7,1 |
+| Conversión | 0,6 / 0,8 |
+| Escritura | 0,2 / 0,3 |
+
+Son ventanas móviles finales de 300 muestras, no percentiles de toda la
+sesión ni una medición de latencia total. Los FPS son consultas periódicas
+al contador de salida, no un historial de cada segundo. No se midió VRAM,
+frames descartados ni consumidor real; el modelo usa CPU.
+
+La prueba y la consulta independiente posterior confirman restauración:
+**brightness 189 → 189**, **auto_exposure 3 → 3** y
+**exposure_time_absolute 156 → 156**. Maski sigue cerrado y ambos nodos
+libres al terminar. Registro íntegro en
+[`validation/2026-10-07-cpu-soak.txt`](validation/2026-10-07-cpu-soak.txt).
+
+El criterio de diez minutos en CPU queda acreditado en este equipo.
+**Fase 1 sigue abierta por 1.9**: se proporciona la guía de comparación
+visual en `TEST_PLAN.md` y se solicita la revisión del usuario; no se registra
+aprobación sin su confirmación.
+
 ## Fase 2 — Interfaz compacta sin scroll
 
 Antes de esta fase la ventana exigía `minHeight: 1000` y toda la página hacía

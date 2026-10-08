@@ -1,0 +1,43 @@
+Commit de referencia: fa6594a
+Comando: MASKI_SOAK_CPU=1 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames -- --ignored --nocapture
+
+    Finished `release` profile [optimized] target(s) in 0.74s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-0405ca1c922e193d)
+
+running 1 test
+soak: 32 s, 30 FPS, RSS 188880 KiB, brillo None, luminancia None, modo de exposición 1
+test pipeline::tests::sustains_processed_frames_for_ten_minutes has been running for over 60 seconds
+soak: 62 s, 30 FPS, RSS 188888 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 92 s, 30 FPS, RSS 188892 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 122 s, 30 FPS, RSS 188892 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 152 s, 30 FPS, RSS 188896 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 182 s, 30 FPS, RSS 188880 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 212 s, 30 FPS, RSS 187964 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 242 s, 30 FPS, RSS 187968 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 272 s, 30 FPS, RSS 187932 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 302 s, 30 FPS, RSS 187684 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 332 s, 30 FPS, RSS 186560 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 362 s, 30 FPS, RSS 166204 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 392 s, 30 FPS, RSS 166192 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 422 s, 30 FPS, RSS 166080 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 452 s, 30 FPS, RSS 166084 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 482 s, 30 FPS, RSS 166084 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 512 s, 30 FPS, RSS 165076 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 542 s, 30 FPS, RSS 164956 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 572 s, 30 FPS, RSS 99692 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 600 s, 30 FPS, RSS 99320 KiB, brillo None, luminancia None, modo de exposición 1
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CPU; entrada RVM Automatic → Automatic, ancho final 256; FPS min/prom/max 30/30.0/30; máscaras/s 30.0; variación RSS -89496 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 4.4, p95_ms: 6.6 }), preprocess: Some(LatencySummary { p50_ms: 0.7, p95_ms: 1.1 }), inference: Some(LatencySummary { p50_ms: 20.2, p95_ms: 24.7 }), postprocess: Some(LatencySummary { p50_ms: 0.3, p95_ms: 0.4 }), compose: Some(LatencySummary { p50_ms: 5.4, p95_ms: 7.1 }), convert: Some(LatencySummary { p50_ms: 0.6, p95_ms: 0.8 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.3 }) }
+test pipeline::tests::sustains_processed_frames_for_ten_minutes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 600.39s
+
+     Running unittests src/main.rs (target/release/deps/maski_app-5a670366750dd6e6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+Controles antes/después: brightness 189/189, auto_exposure 3/3, exposure_time_absolute 156/156.
+Sin Maski abierto; /dev/video0 y /dev/video10 libres antes y después. Sin FFmpeg observado durante la captura.

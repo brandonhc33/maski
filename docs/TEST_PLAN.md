@@ -78,3 +78,25 @@ La detección V4L2 aislada puede repetirse con:
 ```bash
 cargo test -p maski-linux detects_a_real_v4l2_consumer -- --ignored --nocapture
 ```
+
+## Comparación visual de poca luz (1.9)
+
+Esta revisión necesita confirmación del usuario; no se aprueba con pruebas
+sintéticas, métricas de luminancia ni una prueba de rendimiento.
+
+1. Esperar a que termine cualquier prueba de hardware. Mantener la misma luz,
+   posición y modelo, con 1280×720/30, Fluidez activada, calidad Automática y
+   fondo sólido contrastante. Dejar brillo y contraste de Maski en 100 %:
+   esos ajustes se aplican después de la inferencia.
+2. Observar «Brillo de la webcam: Sin cambios» durante 20 s. Mover despacio
+   manos y cabello, y comprobar el fondo oscuro junto al pelo y la silla.
+3. Elegir Automático y esperar 15–20 s para que se estabilice. Repetir los
+   movimientos y comparar pérdida de cabello/manos, inclusión del fondo,
+   parpadeo, ruido y zonas quemadas. Si el control ya está en su techo,
+   Automático puede conservar el mismo brillo: no presupone una mejora.
+4. Comparar también Manual con cambios pequeños; volver a Sin cambios y
+   detener. Verificar la restauración de brillo y exposición con
+   `v4l2-ctl -d /dev/video0 --list-ctrls` (adaptar el nodo a la cámara).
+5. Registrar qué modo mejora el recorte, qué defectos quedan y la aprobación
+   o rechazo explícito del usuario. El criterio 1.9 permanece abierto hasta
+   esa respuesta.
