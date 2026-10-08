@@ -503,3 +503,34 @@ test("un video sin variante 1080 la deshabilita y un fallo de importación permi
   await expect(resolution.locator('option[value="1080"]')).toHaveAttribute("disabled", "");
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+for (const extension of ["gif", "webp"]) {
+  test(`Importa ${extension.toUpperCase()} animado como fondo de video`, async ({ page }) => {
+    await mockTauri(page);
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeEnabled();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: `Animación.${extension}`, mimeType: `image/${extension}`,
+      buffer: readFileSync(new URL(`./fixtures/variable-delays.${extension}`, import.meta.url)),
+    });
+    await expect(page.getByRole("combobox", { name: "Resolución del video" })).toBeVisible();
+    const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+    expect(calls.some(({ command, args }) => command === "import_background_video" && args.fileName === `Animación.${extension}`)).toBe(true);
+    expect(calls.some(({ command }) => command === "save_background_image")).toBe(false);
+  });
+}
+
+test("WebP estático conserva la importación de imagen", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeEnabled();
+  // Cabecera VP8X válida sin el flag de animación.
+  const header = Buffer.alloc(30);
+  header.write("RIFF", 0); header.write("WEBPVP8X", 8);
+  await page.locator('input[type="file"]').setInputFiles({ name: "Foto.webp", mimeType: "image/webp", buffer: header });
+  await expect(page.getByRole("button", { name: "Fondo año", exact: true })).toBeVisible();
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.some(({ command }) => command === "save_background_image")).toBe(true);
+  expect(calls.some(({ command }) => command === "begin_video_upload")).toBe(false);
+  await expect(page.getByRole("combobox", { name: "Resolución del video" })).toHaveCount(0);
+});

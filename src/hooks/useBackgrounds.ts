@@ -25,7 +25,11 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
     setBackgroundProgress("Copiando…");
     setBackgroundError("");
     try {
-      const video = file.type.startsWith("video/") || /\.(mp4|webm|mov|mkv)$/i.test(file.name);
+      const header = new Uint8Array(await file.slice(0, 30).arrayBuffer());
+      // VP8X marca la animación en el bit 1; WebP estático conserva su ruta de imagen.
+      const animatedWebp = String.fromCharCode(...header.slice(0, 4)) === "RIFF"
+        && String.fromCharCode(...header.slice(8, 16)) === "WEBPVP8X" && (header[20] & 2) !== 0;
+      const video = animatedWebp || file.type.startsWith("video/") || file.type === "image/gif" || /\.(mp4|webm|mov|mkv|gif)$/i.test(file.name);
       const imported = video ? await saveBackgroundVideo(file, setBackgroundProgress) : await saveBackgroundImage(file);
       setBackgrounds((current) => [imported, ...current.filter((item) => item.id !== imported.id)]);
       updateOptions({ backgroundId: imported.id, mode: "image" });

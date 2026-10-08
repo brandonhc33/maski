@@ -30,7 +30,7 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
       <FlipHorizontal2 size={17} /><span><strong>Espejar fondo</strong><small>Invierte sólo el fondo importado.</small></span><b>{options.mirrorBackground ? "Sí" : "No"}</b>
     </button>
     {options.mode === "image" && <div className="background-library">
-      <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,video/x-matroska" hidden onChange={(event) => void importBackground(event.target.files?.[0])} />
+      <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/x-matroska" hidden onChange={(event) => void importBackground(event.target.files?.[0])} />
       <button className="secondary-button" onClick={() => fileInputRef.current?.click()} disabled={backgroundImporting || backgroundsLoading}>
         {backgroundImporting ? <RefreshCw className="spin" size={15} /> : <ImagePlus size={15} />}{backgroundImporting ? backgroundProgress : "Importar imagen o video"}
       </button>

@@ -187,3 +187,36 @@ frontend y la política sobre el build, no el protocolo nativo.
    desarrollo para verificar HMR con su política separada: en escritorio la
    envía Vite como cabecera. Si WebKit conserva una respuesta HTML anterior,
    vaciar su caché para que se aplique.
+
+## Fondos de video — Fase 7
+
+1. Importar MP4, GIF y WebP animado. Comprobar primer frame en la miniatura,
+   duración de una vuelta y cambios de imagen al reproducir. WebP estático
+   debe continuar como imagen, sin selector de resolución del video.
+2. Reproducir 720p y 1080p con vista previa y confirmar un único FFmpeg,
+   `-hwaccel cuda` o `vaapi` cuando el equipo lo admite, y 30 FPS de salida.
+   Un dispositivo no disponible debe dar paso a CPU y conservar la cámara.
+3. Cerrar la ventana sin consumidor, esperar dos segundos y medir CPU del
+   decodificador durante 1,5 s: no debe avanzar. Abrir desde la bandeja o una
+   segunda instancia debe reanudar el mismo PID, sin acelerar para ponerse al día.
+4. Con la ventana oculta, conectar un consumidor V4L2. Debe reanudar el video;
+   al cerrar el consumidor, volver a pausar con el mismo PID. Detener mientras
+   está en pausa debe recoger el decodificador y restaurar los controles.
+
+El escenario `video` del arnés nativo incluye los cuatro pasos. La captura
+WebDriver de la biblioteca es opcional (`MASKI_NATIVE_SCREENSHOT=1`) porque
+puede bloquearse en algunas sesiones gráficas; las comprobaciones usan la
+importación real, el DOM, CPU del proceso y frames de la salida V4L2. El arnés
+activa la carga inmediata de la miniatura seleccionada para comprobar su
+decodificación: WebDriver puede dejar `loading=lazy` en espera aun si está visible.
+
+```bash
+MASKI_NATIVE_VIDEO_1080=/ruta/video-1080.mp4 MASKI_NATIVE_VIDEO_4K=/ruta/video-4k.mp4 node scripts/native-validation/run.mjs video
+cargo test -p maski-app decodes_with_nvdec_without_software_fallback -- --ignored --nocapture
+```
+
+Para repetir la comparación CPU de 40 s con un fondo en movimiento, usar
+`MASKI_SOAK_PREVIEW=1` junto con `MASKI_SOAK_BACKGROUND=/ruta/fondo.video`,
+`MASKI_SOAK_SECONDS=40`, `MASKI_SOAK_CPU=1` y `MASKI_SOAK_PRIORITIZE_FPS=1`.
+Sin vista previa ni consumidor, el fondo se pausa y esa medición sólo ejercita
+la composición del último frame.

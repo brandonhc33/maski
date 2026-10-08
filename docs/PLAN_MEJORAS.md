@@ -1839,9 +1839,10 @@ Depende de las fases 1 (buffers y escalado) y 4 (caché y *cover*).
   de duración y tamaño. Decidido por el usuario: H.264 sin audio, 60 s y
   200 MB como máximo, y dos variantes (1280×720 y, si el original lo permite,
   1920×1080) elegibles por perfil o automáticamente según la salida.
-- [ ] Decodificación por hardware (VAAPI/NVDEC) cuando exista.
-- [ ] Pausar la decodificación sin consumidor (`consumer_connected`).
-- [ ] Admitir GIF y WebP animados con el mismo mecanismo. La miniatura con el
+- [x] Decodificación por hardware (VAAPI/NVDEC) cuando exista.
+- [x] Pausar la decodificación sin consumidor (`consumer_connected`) y con
+  la vista previa oculta.
+- [x] Admitir GIF y WebP animados con el mismo mecanismo. La miniatura con el
   primer frame queda completada en 7.2.
 
 Criterio: fondo de video 720p sin bajar los FPS medidos en la fase 1.
@@ -1950,3 +1951,89 @@ y limpieza si falla su publicación. Chromium verifica fragmentos/progreso,
 filtrado por id, resolución persistida, opción 1080 deshabilitada y reintento
 tras error. También se revisó visualmente la biblioteca en WebKitGTK.
 Registro: [`validation/2026-10-08-video-import.txt`](validation/2026-10-08-video-import.txt).
+
+### 7.3 — NVDEC/VAAPI con respaldo por CPU (08-10-2026)
+
+El hilo del reproductor también arranca FFmpeg y gestiona los reintentos.
+Prueba NVDEC/CUDA si existe `/dev/nvidia0`, los nodos VAAPI `/dev/dri/renderD*`
+en orden y finalmente software. Solicita frames en memoria GPU y descarga
+NV12 antes del *cover* y la conversión RGBA. Un driver ausente, un formato
+no admitido o un error de decodificación recoge el hijo y prueba el siguiente
+backend, conservando el último frame durante el reintento. Si falla CPU,
+limpia el frame y registra el error inmediatamente. Se acotan a dos los hilos
+de decodificación y de filtros de FFmpeg.
+
+La prueba ignorada de NVDEC pasa en la RTX 3060 Ti con H.264 YUV420P, rojo →
+azul → rojo en bucle, usando únicamente CUDA y **sin respaldo software**.
+Un nodo VAAPI inexistente verifica el reintento y el avance por CPU. No hay
+una GPU Intel/AMD con VAAPI operativo en este equipo: su decodificación real
+queda sin medir. La importación continúa codificando por CPU.
+
+### 7.4 — Pausa sin consumidor ni vista previa (08-10-2026)
+
+El compositor recibe el estado estabilizado del consumidor mediante un
+atómico y lo combina con `preview_enabled`. Sin ambos, el hilo publica un
+primer frame para mostrar el fondo y después espera una variable de condición:
+el pipe acotado bloquea también a FFmpeg y conserva la posición y el último
+frame. Abrir la ventana o conectar un consumidor reanuda el mismo proceso,
+reiniciando el reloj para evitar recuperar de golpe el tiempo en pausa.
+Detener interrumpe tanto la pausa como una espera larga entre frames.
+
+La prueba nativa encontró un consumidor falso: `v4l` abre con `O_RDWR` y sin
+`O_CLOEXEC`; FFmpeg heredaba el descriptor del productor de `/dev/video10`.
+Se impide la herencia en los hijos de captura, reproducción, normalización
+y sondeo mediante `close_range(CLOEXEC)` antes de exec, con respaldo `fcntl`
+para kernels anteriores a 5.11. Una prueba con un descriptor nativo sin
+CLOEXEC reproduce la herencia y comprueba su eliminación. En nativo, el
+reproductor no tiene descriptores V4L2; sólo los tiene el consumidor externo.
+
+Con el mar 720p, RVM FP16/CUDA y Fluidez, el decodificador registra **0 ticks
+de CPU en 1,5 s** tras ocultar la ventana sin consumidor. Abrir mediante una
+segunda instancia reanuda el mismo PID; ocultar y conectar un consumidor
+FFmpeg vuelve a activarlo. Al cerrar el consumidor registra otros **0 ticks
+en 1,5 s**, con el mismo PID. Detener recoge el decodificador y restaura los
+controles de la webcam.
+
+### 7.5 — GIF y WebP animados (08-10-2026)
+
+GIF usa la subida binaria de video. WebP con el bit de animación de VP8X usa
+esa misma ruta; WebP estático conserva la importación de imagen. Las
+animaciones se normalizan a H.264 YUV420P sin audio, a 30 FPS, con los límites
+y variantes de 7.2. Se ignora el bucle del original al importar: se conserva
+una vuelta y el reproductor la repite.
+
+WebP animado puede omitir la duración total. El sondeo suma los tiempos de
+los paquetes en streaming y se interrumpe al superar 60,5 s. FFmpeg sin
+soporte de animaciones WebP pide actualizarlo. Dos fixtures originales de
+64×36, rojo/azul/verde y retrasos de 100/300/200 ms verifican una vuelta de
+**0,6 s**, sus colores en 0/0,2/0,5 s y las miniaturas nativas de 320×180.
+
+**Validación final.** Pasan formato, clippy estricto, **101 pruebas Rust**
+(nueve ignoradas), TypeScript/ESLint, build de producción y **23 Chromium**.
+El escenario nativo `video` pasa **35/35 comprobaciones** en Tauri/WebKitGTK:
+GIF/WebP, variantes, movimiento, 30 FPS, pausa/reanudación y limpieza. El
+arnés fuerza carga inmediata de la miniatura seleccionada: WebDriver dejaba
+`loading=lazy` en espera incluso dentro del viewport; al activarla carga
+correctamente. La captura gráfica WebDriver queda opcional porque se bloqueó
+en una pasada; la validación final usa el DOM y frames reales de V4L2.
+
+**Comparación de rendimiento, criterio de cierre.** Dos soaks consecutivos
+release de 40 s, LifeCam MJPG 1280×720/30, Fluidez, RVM FP32/CPU a 256×144,
+sin GUI ni consumidor. `MASKI_SOAK_PREVIEW=1` mantiene el video en movimiento;
+con `app: None` no hay codificación JPEG de vista previa. La imagen es el
+primer frame PNG del mismo mar 720p de 7.2; después se usa la carpeta `.video`.
+No hubo compilaciones ni otras pruebas de cámara durante las mediciones.
+
+| Fondo | FPS min/prom/máx | Máscaras/s | Composición p50/p95 ms | Variación RSS |
+| --- | --- | --- | --- | --- |
+| Imagen del primer frame | 30 / 30,0 / 30 | 30,0 | 3,4 / 4,6 | +68 KiB |
+| Video 720p en movimiento | 30 / 30,0 / 30 | 30,0 | 2,9 / 3,6 | +128 KiB |
+
+Las latencias corresponden a la ventana móvil final; FPS y RSS se toman a
+32 y 40 s. No se atribuye la diferencia de latencia a una mejora estadística,
+ni estas muestras sustituyen la prueba de diez minutos pendiente de Fase 1.
+Se cumple el criterio de Fase 7: el fondo 720p mantiene los FPS de Fase 1.
+Registro: [`validation/2026-10-08-video-phase7.txt`](validation/2026-10-08-video-phase7.txt).
+
+Fuentes técnicas: [opciones de aceleración de FFmpeg](https://ffmpeg.org/ffmpeg.html#Advanced-Video-options),
+[demuxers GIF/WebP y tiempos de frames](https://ffmpeg.org/ffmpeg-formats.html).

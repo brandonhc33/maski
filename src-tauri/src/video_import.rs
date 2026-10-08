@@ -45,10 +45,12 @@ fn parse_rate(rate: &str) -> Option<f64> {
 
 /// Primer flujo de video y duración del contenedor (o del flujo).
 pub(crate) fn probe(path: &Path) -> Result<Probe, String> {
-    let output = Command::new("ffprobe")
+    let mut command = Command::new("ffprobe");
+    maski_linux::prevent_descriptor_inheritance(&mut command);
+    let output = command
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
         .args([
-            "stream=width,height,avg_frame_rate,r_frame_rate,duration:format=duration",
+            "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,duration:format=duration",
             "-of",
             "json",
         ])
@@ -85,25 +87,90 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, String> {
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     };
+    let animation = matches!(
+        stream.get("codec_name").and_then(serde_json::Value::as_str),
+        Some("gif" | "webp" | "webp_anim")
+    );
     let duration_seconds = value
         .get("format")
         .and_then(|format| text(format, "duration"))
         .or_else(|| text(stream, "duration"))
         .and_then(|duration| duration.parse::<f64>().ok())
-        .filter(|duration| duration.is_finite() && *duration > 0.0)
-        .ok_or("No se pudo determinar la duración del video")?;
+        .filter(|duration| duration.is_finite() && *duration > 0.0);
+    // WebP animado no siempre publica duración del flujo o contenedor.
+    // Los paquetes declaran los retrasos reales de cada frame. Se leen en
+    // streaming y se interrumpe el sondeo en cuanto supera el límite.
+    let duration_seconds = match duration_seconds {
+        Some(duration) => duration,
+        None if animation => animation_duration(path).map_err(|error| {
+            if stream.get("codec_name").and_then(serde_json::Value::as_str) == Some("webp") {
+                format!("WebP animado necesita una versión de FFmpeg con soporte de animaciones WebP. Actualiza FFmpeg e inténtalo de nuevo: {error}")
+            } else { error }
+        })?,
+        None => return Err("No se pudo determinar la duración del video".into()),
+    };
     // Sin tasa fiable se asume el máximo: FFmpeg duplica o descarta frames.
-    let fps = text(stream, "avg_frame_rate")
-        .as_deref()
-        .and_then(parse_rate)
-        .or_else(|| text(stream, "r_frame_rate").as_deref().and_then(parse_rate))
-        .unwrap_or(MAX_FPS);
+    let fps = if animation {
+        MAX_FPS
+    } else {
+        text(stream, "avg_frame_rate")
+            .as_deref()
+            .and_then(parse_rate)
+            .or_else(|| text(stream, "r_frame_rate").as_deref().and_then(parse_rate))
+            .unwrap_or(MAX_FPS)
+    };
     Ok(Probe {
         width,
         height,
         duration_seconds,
         fps,
     })
+}
+
+fn animation_duration(path: &Path) -> Result<f64, String> {
+    let mut command = Command::new("ffprobe");
+    maski_linux::prevent_descriptor_inheritance(&mut command);
+    let mut child = command
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=duration_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| missing_ffmpeg("ffprobe", error))?;
+    let stdout = child.stdout.take().ok_or("ffprobe no expuso stdout")?;
+    let mut process = FfmpegCapture::new(child)?;
+    let mut duration = 0.0;
+    for line in BufReader::new(stdout).lines() {
+        let line =
+            line.map_err(|error| format!("No se pudo leer la duración de la animación: {error}"))?;
+        let delay = line
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|delay| delay.is_finite() && *delay > 0.0)
+            .ok_or("La animación no declara la duración de sus frames")?;
+        duration += delay;
+        if duration > MAX_VIDEO_SECONDS + 0.5 {
+            return Ok(duration);
+        }
+    }
+    if !process.wait().is_ok_and(|status| status.success()) || duration == 0.0 {
+        return Err(format!(
+            "No se pudo determinar la duración de la animación: {}",
+            process.finish().unwrap_or_default()
+        ));
+    }
+    Ok(duration)
 }
 
 /// Rechaza lo que supera los límites antes de gastar tiempo en codificar.
@@ -154,6 +221,7 @@ pub(crate) fn normalize(
         ));
     }
     let mut command = Command::new("ffmpeg");
+    maski_linux::prevent_descriptor_inheritance(&mut command);
     command
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(["-progress", "pipe:1", "-nostats", "-i"])
@@ -213,7 +281,9 @@ pub(crate) fn normalize(
 
 /// Primer frame del video en RGBA a su tamaño, para la miniatura.
 pub(crate) fn first_frame(path: &Path, width: u32, height: u32) -> Result<RgbaImage, String> {
-    let output = Command::new("ffmpeg")
+    let mut command = Command::new("ffmpeg");
+    maski_linux::prevent_descriptor_inheritance(&mut command);
+    let output = command
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(path)
         .args([
@@ -546,6 +616,58 @@ mod tests {
             let first = &manifest.variants[0];
             assert_eq!((first.width, first.height), expected, "{size}");
             assert_eq!(manifest.fps, 24.0);
+        }
+    }
+
+    #[test]
+    fn normalizes_gif_and_animated_webp_with_variable_frame_delays() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let directory = TempDirectory::new("animations");
+        for extension in ["gif", "webp"] {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../tests/fixtures/variable-delays.{extension}"));
+            let metadata = match probe(&source) {
+                Ok(metadata) => metadata,
+                Err(error) if extension == "webp" && error.contains("Actualiza FFmpeg") => {
+                    // Distribuciones con FFmpeg antiguo: el GIF se verifica;
+                    // WebP debe pedir actualizar en vez de importar sólo su primer frame.
+                    continue;
+                }
+                Err(error) => panic!("{extension}: {error}"),
+            };
+            assert_eq!((metadata.width, metadata.height), (64, 36));
+            assert!(
+                (metadata.duration_seconds - 0.6).abs() < 0.001,
+                "{metadata:?}"
+            );
+            let output = directory.0.join(extension);
+            fs::create_dir(&output).unwrap();
+            let manifest = normalize(&source, &output, &metadata, |_| {}).unwrap();
+            assert_eq!(manifest.fps, 30.0);
+            assert_eq!(manifest.variants.len(), 1);
+            let encoded = output.join("720.mp4");
+            let actual = probe(&encoded).unwrap();
+            assert!((actual.duration_seconds - 0.6).abs() < 0.04, "{actual:?}");
+            assert_eq!(audio_streams(&encoded), "");
+            // Colores a 0, 0,2 y 0,5 s: respeta retrasos 100/300/200 ms.
+            for (time, channel) in [("0", 0), ("0.2", 2), ("0.5", 1)] {
+                let frame = Command::new("ffmpeg")
+                    .args(["-v", "error", "-ss", time, "-i"])
+                    .arg(&encoded)
+                    .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+                    .output()
+                    .unwrap();
+                assert!(frame.status.success());
+                assert!(
+                    frame.stdout[channel] > 90,
+                    "{extension} t={time}: {:?}",
+                    &frame.stdout[..4]
+                );
+                assert!(frame.stdout[(channel + 1) % 3] < 60);
+                assert!(frame.stdout[(channel + 2) % 3] < 60);
+            }
         }
     }
 

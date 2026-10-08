@@ -332,16 +332,31 @@ rellena `preferred_height`: en automático el compositor elige la variante más
 pequeña que cubre la altura de salida; la elección explícita selecciona la caja
 máxima correspondiente (`720.mp4` / `1080.mp4`), aunque la altura real sea menor
 por la proporción del original. Si no existe, recurre a la mayor disponible.
-El compositor lanza `VideoPlayer`: FFmpeg en
+El compositor lanza `VideoPlayer`; su hilo arranca FFmpeg en
 bucle (`-stream_loop -1`), sin audio, con recorte *cover* al tamaño de salida
 y RGBA por stdout. Un hilo lee cada frame en un pool de tres slots, lo publica
-como último frame y marca el ritmo del video; el pipe frena a FFmpeg, que
-decodifica a lo sumo un frame por delante. El compositor sólo consulta el
+como último frame y marca el ritmo del video; el pipe acotado frena a FFmpeg.
+Prueba NVDEC (`cuda`) cuando existe `/dev/nvidia0`, después VAAPI con cada
+`/dev/dri/renderD*` y finalmente CPU. Los filtros de hardware descargan NV12
+a RAM antes de escalar y convertir a RGBA; si falla un dispositivo o un driver,
+el mismo hilo recoge el proceso y prueba el siguiente, sin bloquear composición. El compositor sólo consulta el
 último frame, nunca espera: hasta el primero (o si FFmpeg falla, con el error
 en el diagnóstico) publica negro. Cambiar de modo o detener el motor mata
-FFmpeg y recoge el proceso.
+FFmpeg y recoge el proceso. Todos los FFmpeg/ffprobe de captura e importación
+se ejecutan sin heredar descriptores nativos: `close_range(CLOEXEC)` en el
+hijo, con respaldo `fcntl` para kernels antiguos. Esto evita que el descriptor
+V4L2 del productor haga aparecer al decodificador como un consumidor falso.
+Los errores definitivos se registran al fallar,
+sin esperar a cambiar de fondo.
 
-La importación de MP4, WebM, MOV y MKV se hace por cuerpos IPC binarios de
+Con `consumer_connected == false` y vista previa oculta, el lector deja de
+avanzar tras el primer frame. Una variable de condición lo duerme y el pipe
+frena también a FFmpeg; el último frame se conserva. Un consumidor o abrir
+la vista previa reanuda el mismo proceso y reinicia el reloj, sin recuperar
+el tiempo en pausa. Detener despierta tanto la pausa como la espera del
+siguiente frame y mata FFmpeg para desbloquear cualquier lectura pendiente.
+
+La importación de MP4, WebM, MOV, MKV, GIF y WebP animado se hace por cuerpos IPC binarios de
 8 MiB: `begin_video_upload` reserva un id seguro para JavaScript y elimina
 `.part` de más de 24 horas; `append_video_upload` comprueba el offset exacto y
 el máximo acumulado de 200 MiB antes de escribir en `backgrounds/uploads`.
@@ -366,4 +381,9 @@ id. El listado incluye carpetas `.video` con `kind`, `videoHeights` (cajas
 máximas disponibles) y `durationSeconds`; reconstruye miniaturas ausentes y
 la eliminación retira la carpeta completa. React conserva assets locales
 para las miniaturas, muestra insignia y duración, y guarda la resolución en
-el perfil. GIF y WebP animado quedan para 7.5.
+el perfil. El frontend reconoce el bit de animación de VP8X y conserva WebP
+estático como imagen. GIF y WebP animado se normalizan a 30 FPS, preservando
+sus retrasos variables con el filtro `fps`. Si WebP no declara duración total,
+se suman los tiempos de los paquetes mediante `ffprobe`, en streaming y sólo
+hasta superar 60,5 s. Una versión de FFmpeg sin soporte de WebP animado pide
+actualizarla, en lugar de importar sólo el primer frame.

@@ -250,6 +250,7 @@ async function launch({ env = {}, prepare } = {}) {
     capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary, args: [] } } },
   });
   const id = session.sessionId;
+  fs.writeFileSync(path.join(work, "webdriver-session.json"), JSON.stringify({ id, driverPort }));
   await wd("POST", `/session/${id}/timeouts`, { script: 300000 });
   const pids = processesWithExe(binary);
   if (pids.length !== 1) throw new Error(`Se esperaba un proceso de Maski y hay ${pids.length}`);
@@ -1152,6 +1153,27 @@ async function videoScenario() {
       return document.querySelector('.panel-section > [role=alert]')?.textContent;`);
     check("Video corrupto rechazado sin subida ni temporales", Boolean(rejected) && fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0
       && !fs.readdirSync(paths.backgrounds).some((name) => name.endsWith(".tmp")), rejected);
+    for (const extension of ["gif", "webp"]) {
+      const bytes = fs.readFileSync(path.join(root, `tests/fixtures/variable-delays.${extension}`));
+      const imported = await app.run(`
+        const [extension, base64] = arguments;
+        const previous = (await __mv.invoke("list_background_images")).map((asset) => asset.id);
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], "Animación." + extension, { type: "image/" + extension }));
+        const input = document.querySelector('input[type=file]'); input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        const done = await __mv.until(async () => (await __mv.invoke("list_background_images")).some((asset) => !previous.includes(asset.id)), 15000);
+        const asset = (await __mv.invoke("list_background_images")).find((asset) => !previous.includes(asset.id));
+        await __mv.until(() => document.querySelector('.background-item.active img')?.src.includes(encodeURIComponent(asset?.id ?? "__missing__")));
+        // WebDriver puede no activar lazy loading aunque la imagen esté visible.
+        const thumbnail = document.querySelector('.background-item.active img');
+        if (thumbnail) thumbnail.loading = "eager";
+        document.querySelector('.background-item.active')?.scrollIntoView({ block: "nearest" });
+        await __mv.until(() => document.querySelector('.background-item.active img')?.naturalWidth > 0, 5000);
+        return { done, asset, thumbnail: document.querySelector('.background-item.active img')?.naturalWidth };`, extension, bytes.toString("base64"));
+      check(`Importación nativa ${extension.toUpperCase()} animado con miniatura`, imported.done && imported.asset?.kind === "video" && imported.thumbnail === 320, JSON.stringify(imported));
+      check(`Duración de ${extension.toUpperCase()} preservada`, Math.abs(imported.asset?.durationSeconds - 0.6) < 0.04);
+    }
     for (const source of inputs) {
       const bytes = fs.readFileSync(source);
       const previous = await app.run("return (await __mv.invoke('list_background_images')).map((asset) => asset.id);");
@@ -1169,7 +1191,12 @@ async function videoScenario() {
         const progress = window.__videoProgress.filter((event) => event.uploadId === window.__videoProgress.at(-1)?.uploadId);
         const first = progress[0]; const last = progress.filter((event) => event.fraction === 1).at(-1);
         const error = document.querySelector('.panel-section > [role=alert]')?.textContent ?? "";
-        await __mv.until(() => document.querySelector('.background-item.active img')?.complete, 5000);
+        await __mv.until(() => document.querySelector('.background-item.active img')?.src.includes(encodeURIComponent(asset?.id ?? "__missing__")));
+        // WebDriver puede no activar lazy loading aunque la imagen esté visible.
+        const thumbnail = document.querySelector('.background-item.active img');
+        if (thumbnail) thumbnail.loading = "eager";
+        document.querySelector('.background-item.active')?.scrollIntoView({ block: "nearest" });
+        await __mv.until(() => document.querySelector('.background-item.active img')?.naturalWidth > 0, 5000);
         return { done, error, imported, progress: progress.map((event) => event.fraction), normalizingMs: last && first ? last.at - first.at : null,
           thumbnail: document.querySelector('.background-item.active img')?.naturalWidth,
           badge: document.querySelector('.background-item.active .video-badge')?.textContent };`, path.basename(source), bytes.toString("base64"), previous);
@@ -1188,7 +1215,9 @@ async function videoScenario() {
         check(`Variante ${variant.file} H.264 sin audio`, encoded.streams.length === 1 && encoded.streams[0].codec_name === "h264" && manifest.fps <= 30);
       }
     }
-    fs.writeFileSync(path.join(work, "video-biblioteca.png"), Buffer.from(await wd("GET", `/session/${app.id}/screenshot`), "base64"));
+    if (process.env.MASKI_NATIVE_SCREENSHOT === "1") {
+      fs.writeFileSync(path.join(work, "video-biblioteca.png"), Buffer.from(await wd("GET", `/session/${app.id}/screenshot`), "base64"));
+    }
     await app.run(`
       await __mv.selectTab("Cámara");
       const fluidez = __mv.button("Fluidez"); if (fluidez.getAttribute("aria-pressed") !== "true") fluidez.click();
@@ -1218,6 +1247,40 @@ async function videoScenario() {
     const second = path.join(work, "salida-movimiento-2.png"); frames.push(second); captureOutputFrame(second);
     const movement = Number(execFileSync("python3", ["-c", "from PIL import Image,ImageChops,ImageStat\nimport sys\na=Image.open(sys.argv[1]).crop((0,0,200,720)).convert('RGB')\nb=Image.open(sys.argv[2]).crop((0,0,200,720)).convert('RGB')\nprint(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3)", first, second], { encoding: "utf8" }));
     check("El fondo avanza entre capturas", movement > 0.5, `diferencia media ${movement.toFixed(2)}`);
+    const decoder = childrenOf(app.pid).find((child) => child.comm === "ffmpeg");
+    const cpuTicks = () => {
+      const fields = fs.readFileSync(`/proc/${decoder.pid}/stat`, "utf8").split(") ")[1].split(" ");
+      return Number(fields[11]) + Number(fields[12]);
+    };
+    const sameDecoder = () => childrenOf(app.pid).some((child) => child.pid === decoder.pid);
+    const hide = () => app.run(`await __mv.invoke("plugin:window|close", { label: "main" }); return true;`);
+    const show = async () => {
+      // La segunda instancia también abre la ventana y reactiva la vista previa;
+      // funciona sin un StatusNotifierWatcher en una sesión D-Bus aislada.
+      const opener = spawn(binary, [], { env: { ...process.env, XDG_DATA_HOME: app.dirs.data, XDG_CONFIG_HOME: app.dirs.config, XDG_CACHE_HOME: app.dirs.cache }, stdio: "ignore" });
+      await new Promise((resolve) => opener.once("exit", resolve));
+    };
+    await hide(); await sleep(2500);
+    let ticks = cpuTicks(); await sleep(1500);
+    check("Sin consumidor ni vista previa el decodificador queda en pausa", sameDecoder() && cpuTicks() - ticks <= 1, `${cpuTicks() - ticks} ticks de CPU / 1,5 s`);
+    await show(); await sleep(1000);
+    ticks = cpuTicks(); await sleep(1500);
+    check("Abrir vista previa reanuda el mismo decodificador", sameDecoder() && cpuTicks() > ticks, `${cpuTicks() - ticks} ticks de CPU / 1,5 s`);
+    await hide(); await sleep(2000);
+    let consumer;
+    try {
+      consumer = spawn("ffmpeg", ["-v", "error", "-f", "v4l2", "-i", output, "-f", "null", "-"], { stdio: "ignore" });
+      const connected = await app.run(`return await __mv.until(async () => (await __mv.invoke("get_engine_status")).consumerConnected, 5000);`);
+      ticks = cpuTicks(); await sleep(1500);
+      check("Consumidor reanuda el video con ventana oculta", connected && sameDecoder() && cpuTicks() > ticks, `${cpuTicks() - ticks} ticks de CPU / 1,5 s`);
+    } finally {
+      consumer?.kill("SIGTERM");
+      if (consumer && consumer.exitCode === null) await new Promise((resolve) => consumer.once("exit", resolve));
+    }
+    const disconnected = await app.run(`return await __mv.until(async () => !(await __mv.invoke("get_engine_status")).consumerConnected, 5000);`);
+    await sleep(1000); ticks = cpuTicks(); await sleep(1500);
+    check("Cerrar consumidor vuelve a pausar sin reiniciar", disconnected && sameDecoder() && cpuTicks() - ticks <= 1, `${cpuTicks() - ticks} ticks de CPU / 1,5 s`);
+    await show();
     await app.run("await __mv.invoke('stop_engine'); return true;");
     check("Detener recoge el decodificador", !childrenOf(app.pid).some((child) => child.comm === "ffmpeg"));
   } finally {
