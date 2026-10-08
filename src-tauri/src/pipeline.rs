@@ -1,4 +1,5 @@
 use crate::{
+    background_video::{VideoPlayer, VideoSource},
     capture::{
         AutomaticExposure, CameraBrightness, CaptureSession, CaptureTarget, ExposureUpdate,
         FrameRateExposure,
@@ -276,6 +277,8 @@ pub enum BackgroundSource {
     Blur,
     Color([u8; 3]),
     Image(Arc<RgbaImage>),
+    /// Los ajustes se clonan en cada frame: el Arc evita copiar la ruta.
+    Video(Arc<VideoSource>),
 }
 
 #[derive(Clone)]
@@ -2129,6 +2132,73 @@ mod tests {
     }
 
     #[test]
+    fn composes_the_latest_video_frame_mirrored_and_stops_it_on_mode_change() {
+        if !crate::background_video::tests::ffmpeg_available() {
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("maski-compose-video-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("fondo.mp4");
+        // Mitad izquierda roja y derecha azul.
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-filter_complex",
+            ])
+            .arg("color=c=red:s=16x16:r=30:d=1[a];color=c=blue:s=16x16:r=30:d=1[b];[a][b]hstack")
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv444p"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let frame = vec![0; 32 * 16 * 4];
+        let hidden = Mask {
+            width: 1,
+            height: 1,
+            alpha: vec![0],
+        };
+        let mut settings = NativeEffectSettings {
+            background: BackgroundSource::Video(Arc::new(crate::background_video::tests::single(
+                path, 30.0,
+            ))),
+            ..NativeEffectSettings::default()
+        };
+        let mut compositor = Compositor::new(32, 16);
+        // Hasta el primer frame se publica negro, sin esperar a FFmpeg.
+        let started = Instant::now();
+        let first = compositor.compose(&frame, Some(&hidden), &settings);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(first.chunks_exact(4).all(|pixel| pixel == [0, 0, 0, 255]));
+        let left_and_right = |output: &[u8]| {
+            let left = &output[..4];
+            let right = &output[(32 - 1) * 4..32 * 4];
+            (
+                left[0] > 200 && left[2] < 60,
+                right[2] > 200 && right[0] < 60,
+            )
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while left_and_right(&compositor.compose(&frame, Some(&hidden), &settings)) != (true, true)
+        {
+            assert!(Instant::now() < deadline, "no llegó el frame del video");
+            thread::sleep(Duration::from_millis(10));
+        }
+        settings.mirror_background = true;
+        let mirrored = compositor.compose(&frame, Some(&hidden), &settings);
+        let (left, right) = (&mirrored[..4], &mirrored[(32 - 1) * 4..32 * 4]);
+        assert!(left[2] > 200 && right[0] > 200, "{left:?} {right:?}");
+        // Otro modo detiene FFmpeg en lugar de dejarlo decodificando.
+        settings.background = BackgroundSource::Color([0, 255, 0]);
+        compositor.compose(&frame, Some(&hidden), &settings);
+        assert!(compositor.video.is_none());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn without_a_mask_publishes_only_the_background() {
         let frame = vec![200, 10, 10, 255, 200, 10, 10, 255];
         let settings = NativeEffectSettings {
@@ -2315,7 +2385,23 @@ mod tests {
             other => panic!("control inesperado: {other:?}"),
         };
         let original_controls = (camera_control(0x0098_0900), camera_control(0x009a_0901));
+        // Fondo de la biblioteca: una imagen o una carpeta `.video`.
+        let background =
+            match std::env::var_os("MASKI_SOAK_BACKGROUND").map(std::path::PathBuf::from) {
+                Some(path)
+                    if path
+                        .extension()
+                        .is_some_and(|extension| extension == "video") =>
+                {
+                    BackgroundSource::Video(Arc::new(VideoSource::load(&path).unwrap()))
+                }
+                Some(path) => BackgroundSource::Image(Arc::new(
+                    crate::background_cache::decode_background(&path).unwrap(),
+                )),
+                None => BackgroundSource::Blur,
+            };
         let settings = Arc::new(RwLock::new(NativeEffectSettings {
+            background,
             prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
             quality,
             camera_brightness,
@@ -3338,6 +3424,8 @@ struct Compositor {
     background_x: Vec<(usize, usize, u32)>,
     background_y: Vec<(usize, usize, u32)>,
     hidden_mask: Mask,
+    /// Reproductor del fondo de video activo; se detiene al cambiar de modo.
+    video: Option<VideoPlayer>,
 }
 
 #[derive(Clone)]
@@ -3373,6 +3461,7 @@ impl Compositor {
                 height: 1,
                 alpha: vec![0],
             },
+            video: None,
         }
     }
 
@@ -3427,7 +3516,11 @@ impl Compositor {
                     };
                     let background_x = match &settings.background {
                         BackgroundSource::Blur if settings.mirror_camera => width - 1 - x,
-                        BackgroundSource::Image(_) if settings.mirror_background => width - 1 - x,
+                        BackgroundSource::Image(_) | BackgroundSource::Video(_)
+                            if settings.mirror_background =>
+                        {
+                            width - 1 - x
+                        }
                         _ => x,
                     };
                     let (x0, x1, fx) = self.mask_x[foreground_x];
@@ -3493,6 +3586,9 @@ impl Compositor {
     }
 
     fn background(&mut self, frame: &[u8], settings: &NativeEffectSettings) -> BackgroundFrame {
+        if !matches!(settings.background, BackgroundSource::Video(_)) {
+            self.video = None;
+        }
         match &settings.background {
             BackgroundSource::Transparent => self.flat_background([0; 4]),
             BackgroundSource::Color([r, g, b]) => self.flat_background([*r, *g, *b, 255]),
@@ -3574,6 +3670,26 @@ impl Compositor {
                         .unwrap_or_else(|| Arc::new(vec![0; frame.len()])),
                     width: self.width as usize,
                     height: self.height as usize,
+                }
+            }
+            BackgroundSource::Video(source) => {
+                let (width, height) = (self.width, self.height);
+                if !self
+                    .video
+                    .as_ref()
+                    .is_some_and(|player| player.plays(source, width, height))
+                {
+                    self.video = Some(VideoPlayer::start(source.as_ref().clone(), width, height));
+                }
+                // Hasta el primer frame (o si FFmpeg falla) se publica negro,
+                // nunca la habitación real.
+                match self.video.as_ref().and_then(VideoPlayer::latest) {
+                    Some(pixels) => BackgroundFrame {
+                        pixels,
+                        width: width as usize,
+                        height: height as usize,
+                    },
+                    None => self.flat_background([0, 0, 0, 255]),
                 }
             }
         }

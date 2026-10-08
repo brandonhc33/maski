@@ -1,4 +1,6 @@
 use crate::{
+    background_cache::safe_background_id,
+    background_video::{VIDEO_EXTENSION, VideoSource},
     models::{self, ModelDescriptor},
     pipeline::{
         self, BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings,
@@ -652,12 +654,21 @@ fn prepare_processing_options(
                 .background_id
                 .ok_or("Selecciona una imagen de fondo")?;
             let directory = background_directory(app)?;
-            let image = state
-                .backgrounds
-                .lock()
-                .map_err(|_| "No se pudo acceder a la caché de fondos")?
-                .load(&directory, &id)?;
-            BackgroundSource::Image(image)
+            // Los videos de la biblioteca son carpetas `<id>.video`.
+            if Path::new(&id)
+                .extension()
+                .is_some_and(|extension| extension == VIDEO_EXTENSION)
+            {
+                let id = safe_background_id(&id)?;
+                BackgroundSource::Video(Arc::new(VideoSource::load(&directory.join(id))?))
+            } else {
+                let image = state
+                    .backgrounds
+                    .lock()
+                    .map_err(|_| "No se pudo acceder a la caché de fondos")?
+                    .load(&directory, &id)?;
+                BackgroundSource::Image(image)
+            }
         }
         _ => return Err(format!("Modo de fondo desconocido: {}", options.mode)),
     };

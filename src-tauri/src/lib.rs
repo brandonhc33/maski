@@ -1,5 +1,6 @@
 mod background_cache;
 mod background_library;
+mod background_video;
 mod capture;
 mod commands;
 mod device_watch;

@@ -1833,13 +1833,51 @@ Fuentes: [MediaPipe Selfie (Qualcomm AI Hub)](https://huggingface.co/qualcomm/Me
 
 Depende de las fases 1 (buffers y escalado) y 4 (caché y *cover*).
 
-- [ ] `BackgroundSource::Video` con hilo decodificador que publica el último
+- [x] `BackgroundSource::Video` con hilo decodificador que publica el último
   frame; el compositor nunca espera al video.
 - [ ] Normalizar al importar con FFmpeg: resolución de salida, sin audio, límite
-  de duración y tamaño.
+  de duración y tamaño. Decidido por el usuario: H.264 sin audio, 60 s y
+  200 MB como máximo, y dos variantes (1280×720 y, si el original lo permite,
+  1920×1080) elegibles por perfil o automáticamente según la salida.
 - [ ] Decodificación por hardware (VAAPI/NVDEC) cuando exista.
 - [ ] Pausar la decodificación sin consumidor (`consumer_connected`).
 - [ ] Miniatura con el primer frame; admitir GIF y WebP animados con el mismo
   mecanismo.
 
 Criterio: fondo de video 720p sin bajar los FPS medidos en la fase 1.
+
+### 7.1 — Reproductor de video en el compositor (08-10-2026)
+
+`BackgroundSource::Video` lleva un `VideoSource` leído de la carpeta
+`<id>.video` de la biblioteca (`video.json` con FPS, duración y variantes).
+El compositor arranca un `VideoPlayer` con la variante más pequeña que cubre
+la salida: FFmpeg en bucle, sin audio, con *cover* al tamaño de salida y RGBA
+por stdout. Un hilo lee cada frame en un pool de tres slots, publica el último
+y marca el ritmo del video; el pipe frena a FFmpeg. El compositor sólo toma
+el último frame: publica negro hasta el primero o si FFmpeg falla (error en
+el diagnóstico). Los ajustes se comparan por valor, así que mover un slider no
+reinicia el video; cambiar de modo o detener mata FFmpeg y lo recoge. El
+espejo del fondo se aplica también al video. La UI e importación llegan en 7.2.
+
+**Medición.** Prueba soak de 40 s en CPU (RVM MobileNetV3 FP32, calidad
+Automática a 256×144, Fluidez, LifeCam MJPG 1280×720/30, sin consumidor),
+una tras otra en las mismas condiciones. Video: 20 s de `testsrc2` H.264
+1280×720/30 (CRF 23, GOP 60), con movimiento en todo el cuadro.
+
+| Fondo | FPS min/prom/máx | Máscaras/s | Composición p50/p95 | CPU (usuario + sistema) |
+| --- | --- | --- | --- | --- |
+| Imagen (JPEG 4K de la biblioteca) | 30 / 30,0 / 30 | 30,0 | 3,2 / 5,2 ms | 100,8 s |
+| Video 720p | 30 / 30,0 / 30 | 30,0 | 2,8 / 4,2 ms | 112,1 s |
+
+El fondo de video no baja los FPS de la Fase 1 y la composición no espera al
+decodificador. La decodificación por software, el *cover* y la conversión a
+RGBA cuestan unos **0,28 núcleos** (11,3 s de CPU en 40 s, incluido FFmpeg).
+La salida capturada de `/dev/video10` muestra a la persona sobre el video en
+movimiento. Sin procesos FFmpeg huérfanos tras las pruebas.
+
+Pruebas nuevas: frames con *cover* al ritmo del video y en bucle, consulta del
+último frame sin espera, detención rápida, archivos corruptos o FPS inválidos
+sin frames, manifiesto con variantes ordenadas y elección por altura, rechazo
+de rutas fuera de la carpeta, y composición con negro hasta el primer frame,
+espejo y detención al cambiar de modo. Las pruebas que necesitan FFmpeg se
+omiten si no está instalado.

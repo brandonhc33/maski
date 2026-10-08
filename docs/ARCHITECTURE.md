@@ -308,3 +308,18 @@ ni eval; desarrollo tiene una política separada para Vite/HMR. En escritorio
 la WebView carga Vite directamente y Tauri no puede inyectar `devCsp` (sólo
 hace de proxy en móvil), por lo que `vite.config.ts` la envía como cabecera
 leyendo `tauri.conf.json`. La vista previa conserva sus JPEG por evento.
+
+## Fondos de video
+
+Un video de la biblioteca es una carpeta `<id>.video` con `video.json`
+(FPS, duración y variantes por resolución) y sus archivos normalizados.
+`BackgroundSource::Video` comparte un `VideoSource` por valor: los ajustes se
+reconstruyen con cada slider sin reiniciar el reproductor. El compositor elige
+la variante más pequeña que cubre la salida y lanza `VideoPlayer`: FFmpeg en
+bucle (`-stream_loop -1`), sin audio, con recorte *cover* al tamaño de salida
+y RGBA por stdout. Un hilo lee cada frame en un pool de tres slots, lo publica
+como último frame y marca el ritmo del video; el pipe frena a FFmpeg, que
+decodifica a lo sumo un frame por delante. El compositor sólo consulta el
+último frame, nunca espera: hasta el primero (o si FFmpeg falla, con el error
+en el diagnóstico) publica negro. Cambiar de modo o detener el motor mata
+FFmpeg y recoge el proceso.
