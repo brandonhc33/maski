@@ -61,6 +61,14 @@ La ventana usa un grid `auto 1fr auto` con cabecera, espacio de trabajo y estado
 Sólo el panel de ajustes y la biblioteca permiten scroll; la vista previa se
 adapta con `object-fit: contain`.
 
+La ventana nativa es opaca, con fondo `#090b10`. La ruta transparente pierde
+contenido durante repintados parciales en el entorno KDE/Wayland con WebKitGTK
+validado, aunque el DOM conserve sus estilos y dimensiones. La comparación
+con ventana opaca corrige tanto desarrollo como producción sin forzar
+repintados ni cambiar los efectos de React. Las esquinas exteriores no dejan
+ver el escritorio. El diagnóstico y sus límites están en
+`validation/2026-10-08-window-rendering.md`.
+
 - `useEngine`: dispositivos, modelos, comandos de motor y suscripciones a eventos.
 - `useProfiles`: captura, efectos y persistencia por cámara; utiliza un único
   constructor `createProcessingOptions` para cargar y normalizar los ajustes.
