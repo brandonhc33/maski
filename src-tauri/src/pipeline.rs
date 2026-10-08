@@ -13,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use fast_image_resize::FilterType;
 use half::f16;
 use image::{RgbaImage, codecs::jpeg::JpegEncoder};
-use maski_core::Mask;
+use maski_core::{AlphaMap, InputSize, Mask, MaskiError, SegmentationEngine, SegmentationQuality};
 use ort::{
     ep,
     memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType},
@@ -72,6 +72,25 @@ impl RvmInput {
 pub enum RvmInputPolicy {
     Automatic,
     Fixed(RvmInput),
+}
+
+impl From<SegmentationQuality> for RvmInputPolicy {
+    fn from(quality: SegmentationQuality) -> Self {
+        match quality {
+            SegmentationQuality::Auto => Self::Automatic,
+            SegmentationQuality::Performance => Self::Fixed(RvmInput::BASE),
+            SegmentationQuality::Detail => Self::Fixed(RvmInput::REFINED),
+        }
+    }
+}
+
+impl From<RvmInput> for InputSize {
+    fn from(input: RvmInput) -> Self {
+        Self {
+            width: input.width,
+            height: input.height,
+        }
+    }
 }
 
 impl RvmInputPolicy {
@@ -272,7 +291,7 @@ pub struct NativeEffectSettings {
     pub mirror_background: bool,
     /// Fija la exposición para que la cámara no baje los FPS con poca luz.
     pub prioritize_frame_rate: bool,
-    pub rvm_input: RvmInputPolicy,
+    pub quality: SegmentationQuality,
     pub camera_brightness: CameraBrightnessSetting,
 }
 
@@ -339,7 +358,7 @@ impl Default for NativeEffectSettings {
             mirror_camera: false,
             mirror_background: false,
             prioritize_frame_rate: false,
-            rvm_input: RvmInputPolicy::Automatic,
+            quality: SegmentationQuality::Auto,
             camera_brightness: CameraBrightnessSetting::Unchanged,
         }
     }
@@ -402,7 +421,7 @@ impl CudaBinding {
         ratio: &Tensor<f32>,
         recurrent: &[Tensor<T>; 4],
         to_f32: fn(T) -> f32,
-    ) -> Result<(RvmAlpha, [Tensor<T>; 4]), String> {
+    ) -> Result<(AlphaMap, [Tensor<T>; 4]), String> {
         let mut result = (|| {
             // MemoryInfo no implementa Send en rc.12. Se crea localmente:
             // LoadedModel y el IoBinding sí pueden viajar al hilo de inferencia.
@@ -478,65 +497,20 @@ fn rvm_session_builder() -> Result<SessionBuilder, String> {
 }
 
 pub struct LoadedModel {
-    segmenter: RvmSegmenter,
+    segmenter: Box<dyn SegmentationEngine>,
     pub descriptor: ModelDescriptor,
     pub backend: String,
 }
 
 impl LoadedModel {
-    /// Backend real: sólo la sesión CUDA conserva un binding; el respaldo CPU no.
-    fn uses_cuda(&self) -> bool {
-        match &self.segmenter.recurrent {
-            RecurrentState::F32(state) => state.cuda.is_some(),
-            RecurrentState::F16(state) => state.cuda.is_some(),
-        }
-    }
-
     pub fn load(
         descriptor: ModelDescriptor,
         path: &Path,
         prefer_cuda: bool,
     ) -> Result<Self, String> {
-        if descriptor.precision == "fp16" && !prefer_cuda {
-            return Err("Este modelo FP16 requiere CUDA Toolkit, cuBLAS y cuDNN; usa la variante FP32 en CPU".into());
-        }
-        let fp16 = descriptor.precision == "fp16";
-        let (segmenter, backend) = if prefer_cuda {
-            let cuda_session = (|| -> Result<RvmSegmenter, String> {
-                let builder = rvm_session_builder()?;
-                let mut builder = builder
-                    .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
-                    .map_err(|error| error.to_string())?;
-                let session = builder.commit_from_file(path).map_err(ort_error)?;
-                RvmSegmenter::new(session, fp16, true)
-            })();
-            match cuda_session {
-                Ok(segmenter) => (segmenter, "ONNX Runtime · CUDA".to_string()),
-                Err(cuda_error) => {
-                    let session = rvm_session_builder()
-                        .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-                        .and_then(|session| RvmSegmenter::new(session, fp16, false))
-                        .map_err(|cpu_error| format!(
-                            "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
-                        ))?;
-                    (
-                        session,
-                        "ONNX Runtime · CPU (CUDA no disponible)".to_string(),
-                    )
-                }
-            }
-        } else {
-            let session = rvm_session_builder()
-                .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-                .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
-            (
-                RvmSegmenter::new(session, fp16, false)?,
-                "ONNX Runtime · CPU".to_string(),
-            )
-        };
-
+        let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
         Ok(Self {
-            segmenter,
+            segmenter: Box::new(segmenter),
             descriptor,
             backend,
         })
@@ -546,9 +520,55 @@ impl LoadedModel {
 struct RvmSegmenter {
     session: Session,
     recurrent: RecurrentState,
+    /// Entrada resuelta en el último `configure`.
+    input: Option<RvmInput>,
 }
 
 impl RvmSegmenter {
+    fn load(
+        descriptor: &ModelDescriptor,
+        path: &Path,
+        prefer_cuda: bool,
+    ) -> Result<(Self, String), String> {
+        if descriptor.precision == "fp16" && !prefer_cuda {
+            return Err("Este modelo FP16 requiere CUDA Toolkit, cuBLAS y cuDNN; usa la variante FP32 en CPU".into());
+        }
+        let fp16 = descriptor.precision == "fp16";
+        if prefer_cuda {
+            let cuda_session = (|| -> Result<RvmSegmenter, String> {
+                let builder = rvm_session_builder()?;
+                let mut builder = builder
+                    .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
+                    .map_err(|error| error.to_string())?;
+                let session = builder.commit_from_file(path).map_err(ort_error)?;
+                RvmSegmenter::new(session, fp16, true)
+            })();
+            match cuda_session {
+                Ok(segmenter) => Ok((segmenter, "ONNX Runtime · CUDA".to_string())),
+                Err(cuda_error) => {
+                    let session = rvm_session_builder()
+                        .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
+                        .and_then(|session| RvmSegmenter::new(session, fp16, false))
+                        .map_err(|cpu_error| format!(
+                            "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
+                        ))?;
+                    Ok((
+                        session,
+                        "ONNX Runtime · CPU (CUDA no disponible)".to_string(),
+                    ))
+                }
+            }
+        } else {
+            let session = rvm_session_builder()
+                .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
+                .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
+            Ok((
+                RvmSegmenter::new(session, fp16, false)?,
+                "ONNX Runtime · CPU".to_string(),
+            ))
+        }
+    }
+
     fn new(session: Session, fp16: bool, cuda: bool) -> Result<Self, String> {
         fn state<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
             session: &Session,
@@ -565,19 +585,24 @@ impl RvmSegmenter {
         } else {
             RecurrentState::F32(state(&session, cuda)?)
         };
-        Ok(Self { session, recurrent })
+        Ok(Self {
+            session,
+            recurrent,
+            input: None,
+        })
     }
 
-    fn reset(&mut self) {
-        match &mut self.recurrent {
-            RecurrentState::F32(state) => state.reset(),
-            RecurrentState::F16(state) => state.reset(),
+    /// Backend real: sólo la sesión CUDA conserva un binding; el respaldo CPU no.
+    fn uses_cuda(&self) -> bool {
+        match &self.recurrent {
+            RecurrentState::F32(state) => state.cuda.is_some(),
+            RecurrentState::F16(state) => state.cuda.is_some(),
         }
     }
 
     /// Ejecuta RVM sobre RGB planar y devuelve el alfa crudo del modelo con
     /// las dimensiones que entregó `pha`.
-    fn infer(&mut self, source_f32: Vec<f32>, input: RvmInput) -> Result<RvmAlpha, String> {
+    fn infer(&mut self, source_f32: Vec<f32>, input: RvmInput) -> Result<AlphaMap, String> {
         match &mut self.recurrent {
             RecurrentState::F32(state) => {
                 infer_rvm(&mut self.session, state, source_f32, input, |value| value)
@@ -592,11 +617,43 @@ impl RvmSegmenter {
     }
 }
 
-/// Alfa crudo de RVM. Sus dimensiones salen de la forma real de `pha`.
-struct RvmAlpha {
-    values: Vec<f32>,
-    width: usize,
-    height: usize,
+impl SegmentationEngine for RvmSegmenter {
+    fn name(&self) -> &str {
+        "RVM"
+    }
+
+    /// La política automática depende del backend real, no del solicitado.
+    fn configure(
+        &mut self,
+        quality: SegmentationQuality,
+        frame_width: u32,
+        frame_height: u32,
+    ) -> (InputSize, bool) {
+        let input =
+            RvmInputPolicy::from(quality).resolve(self.uses_cuda(), frame_width, frame_height);
+        let changed = self.input != Some(input);
+        // Los estados recurrentes dependen de la resolución interna.
+        if changed && self.input.is_some() {
+            self.reset();
+        }
+        self.input = Some(input);
+        (input.into(), changed)
+    }
+
+    fn segment(&mut self, rgb_planar: Vec<f32>) -> Result<AlphaMap, MaskiError> {
+        let input = self
+            .input
+            .ok_or_else(|| MaskiError::Processing("RVM sin configurar".into()))?;
+        self.infer(rgb_planar, input)
+            .map_err(MaskiError::Processing)
+    }
+
+    fn reset(&mut self) {
+        match &mut self.recurrent {
+            RecurrentState::F32(state) => state.reset(),
+            RecurrentState::F16(state) => state.reset(),
+        }
+    }
 }
 
 fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
@@ -605,7 +662,7 @@ fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default
     source: Vec<T>,
     input: RvmInput,
     to_f32: fn(T) -> f32,
-) -> Result<RvmAlpha, String> {
+) -> Result<AlphaMap, String> {
     let src = Tensor::from_array(([1, 3, input.height, input.width], source)).map_err(ort_error)?;
     let ratio = Tensor::from_array(([1], vec![input.downsample_ratio])).map_err(ort_error)?;
     let (alpha, next) = if let Some(cuda) = &mut state.cuda {
@@ -639,7 +696,7 @@ fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + 
     mut outputs: SessionOutputs<'_>,
     to_f32: fn(T) -> f32,
     recurrent_device: AllocationDevice,
-) -> Result<(RvmAlpha, [Tensor<T>; 4]), String> {
+) -> Result<(AlphaMap, [Tensor<T>; 4]), String> {
     let (shape, values) = outputs
         .get("pha")
         .ok_or_else(|| "RVM no entregó pha".to_string())?
@@ -651,7 +708,7 @@ fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + 
         [1, 1, height, width] if *height > 0 && *width > 0 => (*width as usize, *height as usize),
         other => return Err(format!("RVM entregó pha con forma inesperada {other:?}")),
     };
-    let alpha = RvmAlpha {
+    let alpha = AlphaMap {
         values: values.iter().copied().map(to_f32).collect(),
         width,
         height,
@@ -672,13 +729,13 @@ fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + 
 }
 
 struct InferencePreprocessor {
-    input: RvmInput,
+    input: InputSize,
     resizer: RgbaResizer,
     reduced_rgba: Vec<u8>,
 }
 
 impl InferencePreprocessor {
-    fn new(input: RvmInput) -> Self {
+    fn new(input: InputSize) -> Self {
         Self {
             input,
             resizer: RgbaResizer::default(),
@@ -713,8 +770,8 @@ fn ort_error(error: ort::Error) -> String {
     error.to_string()
 }
 
-fn process_alpha(alpha: RvmAlpha, sensitivity: u8, softness: u8) -> Mask {
-    let RvmAlpha {
+fn process_alpha(alpha: AlphaMap, sensitivity: u8, softness: u8) -> Mask {
+    let AlphaMap {
         values: alpha,
         width,
         height,
@@ -1129,8 +1186,8 @@ mod tests {
     const INFERENCE_HEIGHT: usize = RvmInput::BASE.height;
     const RVM_INPUTS: [RvmInput; 2] = [RvmInput::BASE, RvmInput::REFINED];
 
-    fn raw_alpha(value: f32, width: usize, height: usize) -> RvmAlpha {
-        RvmAlpha {
+    fn raw_alpha(value: f32, width: usize, height: usize) -> AlphaMap {
+        AlphaMap {
             values: vec![value; width * height],
             width,
             height,
@@ -1141,7 +1198,7 @@ mod tests {
     fn inference_preprocess_filters_high_frequency_detail_before_reducing() {
         for input in RVM_INPUTS {
             let (width, height) = (input.width, input.height);
-            let mut preprocessor = InferencePreprocessor::new(input);
+            let mut preprocessor = InferencePreprocessor::new(input.into());
             let pixel_count = width * height;
             let mut results = Vec::new();
             for phase in 0..2 {
@@ -1184,7 +1241,7 @@ mod tests {
     #[test]
     fn inference_preprocess_keeps_planar_rgb_and_reuses_scratch_after_errors() {
         for input in RVM_INPUTS {
-            let mut preprocessor = InferencePreprocessor::new(input);
+            let mut preprocessor = InferencePreprocessor::new(input.into());
             let pixel_count = input.width * input.height;
             let pointer = preprocessor.reduced_rgba.as_ptr();
             for (width, height, color) in [
@@ -1421,15 +1478,16 @@ mod tests {
     ) {
         let path = models::model_path(model_id).unwrap();
         let descriptor = models::descriptor(model_id).unwrap();
-        let mut loaded = LoadedModel::load(descriptor.clone(), &path, cuda).unwrap();
-        let mut reference = LoadedModel::load(descriptor, &path, cuda).unwrap();
+        let (mut loaded, backend) = RvmSegmenter::load(&descriptor, &path, cuda).unwrap();
+        let (mut reference, reference_backend) =
+            RvmSegmenter::load(&descriptor, &path, cuda).unwrap();
         if cuda {
-            assert!(loaded.backend.ends_with("CUDA"));
-            assert!(reference.backend.ends_with("CUDA"));
+            assert!(backend.ends_with("CUDA"));
+            assert!(reference_backend.ends_with("CUDA"));
         }
         // La política automática depende del backend real, no del solicitado.
         assert_eq!(loaded.uses_cuda(), cuda);
-        let initial = recurrent_views::<T>(&loaded.segmenter);
+        let initial = recurrent_views::<T>(&loaded);
         let device = if cuda {
             AllocationDevice::CUDA
         } else {
@@ -1460,13 +1518,13 @@ mod tests {
                 .map(|value| (value + frame as f32 * 0.07).min(1.0))
                 .collect();
             let expected = copied_recurrent_infer(
-                &mut reference.segmenter.session,
+                &mut reference.session,
                 &mut copied,
                 source.iter().copied().map(from_f32).collect(),
                 input,
                 to_f32,
             );
-            let alpha = loaded.segmenter.infer(source, input).unwrap();
+            let alpha = loaded.infer(source, input).unwrap();
             // Con ratio < 1 el refinador devuelve pha al tamaño de src.
             assert_eq!((alpha.width, alpha.height), (input.width, input.height));
             let alpha = alpha.values;
@@ -1480,13 +1538,13 @@ mod tests {
             );
             if frame == 0 {
                 first_alpha = alpha;
-                retained_first = recurrent_views::<T>(&loaded.segmenter);
+                retained_first = recurrent_views::<T>(&loaded);
                 first_snapshots = retained_first
                     .iter()
                     .map(tensor_snapshot)
                     .collect::<Vec<_>>();
             }
-            for tensor in recurrent_views::<T>(&loaded.segmenter) {
+            for tensor in recurrent_views::<T>(&loaded) {
                 assert_eq!(tensor.memory_info().allocation_device(), device);
             }
             // Ningún run posterior debe escribir sobre un output retenido:
@@ -1496,26 +1554,23 @@ mod tests {
             }
         }
         // Un error de entrada no avanza ni pierde los estados anteriores.
-        let before_error = recurrent_views::<T>(&loaded.segmenter);
+        let before_error = recurrent_views::<T>(&loaded);
         let before_snapshots: Vec<_> = before_error.iter().map(tensor_snapshot).collect();
-        assert!(loaded.segmenter.infer(vec![0.0; 1], input).is_err());
+        assert!(loaded.infer(vec![0.0; 1], input).is_err());
         if cuda {
-            assert_bound_run_error(&mut loaded.segmenter);
+            assert_bound_run_error(&mut loaded);
         }
-        for (tensor, snapshot) in recurrent_views::<T>(&loaded.segmenter)
-            .iter()
-            .zip(&before_snapshots)
-        {
+        for (tensor, snapshot) in recurrent_views::<T>(&loaded).iter().zip(&before_snapshots) {
             assert_eq!(&tensor_snapshot(tensor), snapshot);
         }
         let expected = copied_recurrent_infer(
-            &mut reference.segmenter.session,
+            &mut reference.session,
             &mut copied,
             first_source.iter().copied().map(from_f32).collect(),
             input,
             to_f32,
         );
-        let actual = loaded.segmenter.infer(first_source.clone(), input).unwrap();
+        let actual = loaded.infer(first_source.clone(), input).unwrap();
         assert!(
             actual
                 .values
@@ -1523,12 +1578,12 @@ mod tests {
                 .zip(expected)
                 .all(|(a, b)| (a - b).abs() <= 1e-5)
         );
-        loaded.segmenter.reset();
-        for (tensor, zero) in recurrent_views::<T>(&loaded.segmenter).iter().zip(&initial) {
+        loaded.reset();
+        for (tensor, zero) in recurrent_views::<T>(&loaded).iter().zip(&initial) {
             assert_eq!(tensor.data_ptr(), zero.data_ptr());
             assert_eq!(tensor_snapshot(tensor).1, [T::default()]);
         }
-        let reset_alpha = loaded.segmenter.infer(first_source, input).unwrap();
+        let reset_alpha = loaded.infer(first_source, input).unwrap();
         assert!(
             reset_alpha
                 .values
@@ -1537,8 +1592,8 @@ mod tests {
                 .all(|(a, b)| (a - b).abs() <= 1e-5)
         );
 
-        // Los outputs propietarios mantienen viva su sesión aun al soltar LoadedModel.
-        let retained = recurrent_views::<T>(&loaded.segmenter);
+        // Los outputs propietarios mantienen viva su sesión aun al soltar el motor.
+        let retained = recurrent_views::<T>(&loaded);
         let snapshots: Vec<_> = retained.iter().map(tensor_snapshot).collect();
         drop(loaded);
         for (tensor, snapshot) in retained.iter().zip(snapshots) {
@@ -1792,6 +1847,18 @@ mod tests {
 
     #[test]
     fn automatic_policy_refines_only_on_cuda_with_enough_capture() {
+        assert_eq!(
+            RvmInputPolicy::from(SegmentationQuality::Auto),
+            RvmInputPolicy::Automatic
+        );
+        assert_eq!(
+            RvmInputPolicy::from(SegmentationQuality::Performance),
+            RvmInputPolicy::Fixed(RvmInput::BASE)
+        );
+        assert_eq!(
+            RvmInputPolicy::from(SegmentationQuality::Detail),
+            RvmInputPolicy::Fixed(RvmInput::REFINED)
+        );
         let policy = RvmInputPolicy::Automatic;
         assert_eq!(policy.resolve(true, 1280, 720), RvmInput::REFINED);
         assert_eq!(policy.resolve(true, 640, 360), RvmInput::REFINED);
@@ -2200,16 +2267,16 @@ mod tests {
         };
         let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, swap_cuda).unwrap();
         // Sin selector se usa la política del producto; 1/0 fijan la entrada.
-        let rvm_input = match std::env::var("MASKI_SOAK_REFINER").as_deref() {
-            Ok("1") => RvmInputPolicy::Fixed(RvmInput::REFINED),
-            Ok("0") => RvmInputPolicy::Fixed(RvmInput::BASE),
-            _ => RvmInputPolicy::Automatic,
+        let quality = match std::env::var("MASKI_SOAK_REFINER").as_deref() {
+            Ok("1") => SegmentationQuality::Detail,
+            Ok("0") => SegmentationQuality::Performance,
+            _ => SegmentationQuality::Auto,
         };
         // Cambio de calidad en vivo, simultáneo al cambio de modelo.
-        let swapped_input = match std::env::var("MASKI_SOAK_SWAP_REFINER").as_deref() {
-            Ok("1") => RvmInputPolicy::Fixed(RvmInput::REFINED),
-            Ok("0") => RvmInputPolicy::Fixed(RvmInput::BASE),
-            _ => rvm_input,
+        let swapped_quality = match std::env::var("MASKI_SOAK_SWAP_REFINER").as_deref() {
+            Ok("1") => SegmentationQuality::Detail,
+            Ok("0") => SegmentationQuality::Performance,
+            _ => quality,
         };
         // Brillo de la webcam: "auto" o un porcentaje del rango.
         let camera_brightness = match std::env::var("MASKI_SOAK_BRIGHTNESS").as_deref() {
@@ -2231,7 +2298,7 @@ mod tests {
         let original_controls = (camera_control(0x0098_0900), camera_control(0x009a_0901));
         let settings = Arc::new(RwLock::new(NativeEffectSettings {
             prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
-            rvm_input,
+            quality,
             camera_brightness,
             ..NativeEffectSettings::default()
         }));
@@ -2265,7 +2332,7 @@ mod tests {
         .unwrap();
         thread::sleep(Duration::from_secs(2));
         handle.swap_model(swap_loaded).unwrap();
-        settings.write().unwrap().rvm_input = swapped_input;
+        settings.write().unwrap().quality = swapped_quality;
         let mut fps_samples = Vec::new();
         let mut rss_samples = Vec::new();
         let mut mask_samples = Vec::new();
@@ -2342,11 +2409,11 @@ mod tests {
             .filter(|(first, last)| last.0 > first.0)
             .map(|(first, last)| (last.1 - first.1) as f64 / (last.0 - first.0).as_secs_f64());
         eprintln!(
-            "resultado soak: {backend}; entrada RVM {rvm_input:?} → {swapped_input:?}, ancho final {rvm_width}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
+            "resultado soak: {backend}; calidad {quality:?} → {swapped_quality:?}, ancho final {rvm_width}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
             mask_rate.map_or_else(|| "sin muestras".into(), |rate| format!("{rate:.1}"))
         );
         eprintln!("latencias por etapa (ms): {latency:?}");
-        let expected = match swapped_input {
+        let expected = match RvmInputPolicy::from(swapped_quality) {
             RvmInputPolicy::Fixed(input) => input,
             RvmInputPolicy::Automatic if backend.ends_with("CUDA") => RvmInput::REFINED,
             RvmInputPolicy::Automatic => RvmInput::BASE,
@@ -2399,12 +2466,12 @@ mod tests {
         let mut variants: Vec<_> = RVM_INPUTS
             .into_iter()
             .map(|input| {
-                let model = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
-                eprintln!("{input:?}: {}", model.backend);
+                let (model, backend) = RvmSegmenter::load(&descriptor, &path, prefer_cuda).unwrap();
+                eprintln!("{input:?}: {backend}");
                 (
                     input,
                     model,
-                    InferencePreprocessor::new(input),
+                    InferencePreprocessor::new(input.into()),
                     TemporalMaskSmoother::default(),
                     None::<Mask>,
                 )
@@ -2428,7 +2495,7 @@ mod tests {
                 .unwrap();
             for (input, model, preprocessor, smoother, mask) in &mut variants {
                 let source = preprocessor.preprocess(&frame, width, height).unwrap();
-                let alpha = model.segmenter.infer(source, *input).unwrap();
+                let alpha = model.infer(source, *input).unwrap();
                 let processed = process_alpha(
                     alpha,
                     settings.detection_sensitivity,
@@ -2568,7 +2635,7 @@ fn run_pipeline(
         let report = inference_report;
         let mut model = config.model;
         // Se resuelve con los ajustes de cada frame, empezando por el primero.
-        let mut active_input = None::<(RvmInput, InferencePreprocessor)>;
+        let mut active_input = None::<(InputSize, InferencePreprocessor)>;
         let mut temporal_smoother = TemporalMaskSmoother::default();
         while !inference_stop.load(Ordering::Acquire) {
             if inference_reset.swap(false, Ordering::AcqRel) {
@@ -2605,18 +2672,18 @@ fn run_pipeline(
                 .map(|value| value.clone())
                 .unwrap_or_default();
             // La calidad puede cambiar en vivo y otro modelo puede usar otro
-            // backend. Al cambiar la entrada, estados e historial vuelven a
-            // empezar; el compositor se adapta al tamaño de la nueva máscara.
-            let next_input =
-                settings
-                    .rvm_input
-                    .resolve(model.uses_cuda(), width as u32, height as u32);
-            if active_input
-                .as_ref()
-                .is_none_or(|(input, _)| *input != next_input)
+            // backend. Al cambiar la entrada, el motor descarta su estado y se
+            // reinicia el historial; el compositor se adapta a la nueva máscara.
+            let (next_input, changed) =
+                model
+                    .segmenter
+                    .configure(settings.quality, width as u32, height as u32);
+            if changed
+                || active_input
+                    .as_ref()
+                    .is_none_or(|(input, _)| *input != next_input)
             {
                 if active_input.is_some() {
-                    model.segmenter.reset();
                     temporal_smoother.clear();
                     if let Ok(mut metrics) = inference_metrics.lock() {
                         metrics.clear(&MODEL_STAGES);
@@ -2625,12 +2692,16 @@ fn run_pipeline(
                 active_input = Some((next_input, InferencePreprocessor::new(next_input)));
                 report.rvm_width.store(next_input.width, Ordering::Release);
             }
-            let (rvm_input, preprocessor) = active_input.as_mut().expect("entrada resuelta");
-            let rvm_input = *rvm_input;
+            let (_, preprocessor) = active_input.as_mut().expect("entrada resuelta");
             let started = Instant::now();
             let source = preprocessor.preprocess(&frame, width as u32, height as u32);
             let preprocessed = Instant::now();
-            let result = source.and_then(|source| model.segmenter.infer(source, rvm_input));
+            let result = source.and_then(|source| {
+                model
+                    .segmenter
+                    .segment(source)
+                    .map_err(|error| error.to_string())
+            });
             let inferred = Instant::now();
             match result {
                 Ok(alpha) => {

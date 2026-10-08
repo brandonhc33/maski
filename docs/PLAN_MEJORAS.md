@@ -1748,11 +1748,40 @@ Revisión de alternativas a octubre de 2026:
 | MatAnyone 2 (CVPR 2026) | NTU S-Lab (restrictiva) | No: requiere máscara inicial, sólo PyTorch | Descartado; seguir |
 | SAM2Matting / BiRefNet | Varias | No en webcam | Descartado para video en vivo |
 
-- [ ] Hacer que `RvmSegmenter` implemente `SegmentationEngine` de `maski-core`;
+- [x] Hacer que `RvmSegmenter` implemente `SegmentationEngine` de `maski-core`;
   hoy esa abstracción no se usa.
 - [ ] Describir entradas y salidas por familia en `models/registry.json`.
 - [ ] Integrar MediaPipe Selfie (ONNX con procedencia verificada y SHA-256).
   Además de bajo consumo, ofrece una opción sin GPL para distribuir.
+
+### 6.1 — RVM detrás de `SegmentationEngine` (08-10-2026)
+
+El contrato anterior (`process(&Frame, ProcessingOptions) -> Mask`) obligaba
+a copiar el frame y a repetir umbral y bordes en cada modelo. Se sustituye
+por `configure` / `segment` / `reset` (ver `ARCHITECTURE.md`): el pipeline
+reduce el frame al tamaño que pide el motor y aplica el mismo posproceso a
+cualquier familia. `SegmentationQuality` pasa a `maski-core` con el mismo
+formato de perfil; la política de entrada RVM (Automática → refinador sólo
+con CUDA real y capturas ≥ 640×360) se resuelve dentro de `RvmSegmenter`,
+que reinicia sus estados recurrentes al cambiar de entrada. `LoadedModel`
+guarda un `Box<dyn SegmentationEngine>`; se eliminan `Frame` y
+`ProcessingOptions`, sin uso.
+
+Pasan formato, clippy estricto y **80 pruebas Rust** (ocho ignoradas), más
+las dos ignoradas de ciclo recurrente FP32/FP16 con CUDA. Soak de 40 s
+consecutivo antes (`28123c6`) y después, mismas condiciones:
+
+| Pasada | FPS min/prom/max | Máscaras/s | Entrada final | Inferencia p50/p95 ms | RSS |
+| --- | --- | --- | --- | --- | --- |
+| FP32 CPU antes | 30/30,0/30 | 30,0 | 256 | 21,2 / 28,2 | +68 KiB |
+| FP32 CPU después | 30/30,0/30 | 30,0 | 256 | 20,5 / 27,3 | +68 KiB |
+| FP16 CUDA antes | 30/30,0/30 | 30,0 | 640 | 8,7 / 12,2 | +64 KiB |
+| FP16 CUDA después | 30/30,0/30 | 30,1 | 640 | 7,4 / 11,4 | +76 KiB |
+
+Las diferencias están dentro de la variación entre muestras; no se atribuye
+una mejora a la refactorización. Controles 171/3/156 restaurados y nodos
+libres. Registro:
+[`validation/2026-10-08-segmentation-engine.txt`](validation/2026-10-08-segmentation-engine.txt).
 
 Fuentes: [MediaPipe Selfie (Qualcomm AI Hub)](https://huggingface.co/qualcomm/MediaPipe-Selfie-Segmentation),
 [rendimiento MediaPipe](https://www.forasoft.com/learn/ai-for-video-engineering/articles-ai/mediapipe-selfie-segmentation-webgpu-background-blur),

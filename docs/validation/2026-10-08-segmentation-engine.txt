@@ -1,0 +1,24 @@
+Fase 6.1 — RVM detrás de SegmentationEngine: soak de 40 s antes/después — 08-10-2026
+Antes: worktree de 28123c6 (target/before). Después: árbol con la refactorización. Ejecución consecutiva,
+LifeCam /dev/video0, salida /dev/video10, MJPG 1280×720/30, Fluidez (MASKI_SOAK_PRIORITIZE_FPS=1), sin compilar
+durante las mediciones. Maski cerrado y nodos libres; controles 171/3/156 antes y después de cada pasada.
+
+$ MASKI_SOAK_SECONDS=40 MASKI_SOAK_CPU=1 MASKI_SOAK_PRIORITIZE_FPS=1 … sustains_processed_frames (before)
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CPU; entrada RVM Automatic → Automatic, ancho final 256; FPS min/prom/max 30/30.0/30; máscaras/s 30.0; variación RSS +68 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 4.5, p95_ms: 8.6 }), preprocess: Some(LatencySummary { p50_ms: 0.7, p95_ms: 1.6 }), inference: Some(LatencySummary { p50_ms: 21.2, p95_ms: 28.2 }), postprocess: Some(LatencySummary { p50_ms: 0.3, p95_ms: 0.4 }), compose: Some(LatencySummary { p50_ms: 5.9, p95_ms: 8.5 }), convert: Some(LatencySummary { p50_ms: 0.7, p95_ms: 1.2 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.4 }) }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 40.28s
+
+$ MASKI_SOAK_SECONDS=40 MASKI_SOAK_CPU=1 MASKI_SOAK_PRIORITIZE_FPS=1 … sustains_processed_frames (after)
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CPU; calidad Auto → Auto, ancho final 256; FPS min/prom/max 30/30.0/30; máscaras/s 30.0; variación RSS +68 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 3.8, p95_ms: 5.7 }), preprocess: Some(LatencySummary { p50_ms: 0.7, p95_ms: 1.3 }), inference: Some(LatencySummary { p50_ms: 20.5, p95_ms: 27.3 }), postprocess: Some(LatencySummary { p50_ms: 0.3, p95_ms: 0.4 }), compose: Some(LatencySummary { p50_ms: 5.2, p95_ms: 8.4 }), convert: Some(LatencySummary { p50_ms: 0.7, p95_ms: 1.4 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.5 }) }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 40.27s
+
+$ MASKI_SOAK_SECONDS=40 MASKI_SOAK_MODEL=rvm-mobilenetv3-fp16 MASKI_SOAK_PRIORITIZE_FPS=1 … sustains_processed_frames (before)
+resultado soak: RVM MobileNetV3 FP16 · ONNX Runtime · CUDA; entrada RVM Automatic → Automatic, ancho final 640; FPS min/prom/max 30/30.0/30; máscaras/s 30.0; variación RSS +64 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 2.9, p95_ms: 3.5 }), preprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 2.5 }), inference: Some(LatencySummary { p50_ms: 8.7, p95_ms: 12.2 }), postprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 1.6 }), compose: Some(LatencySummary { p50_ms: 3.8, p95_ms: 6.0 }), convert: Some(LatencySummary { p50_ms: 0.7, p95_ms: 1.3 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.4 }) }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 41.11s
+
+$ MASKI_SOAK_SECONDS=40 MASKI_SOAK_MODEL=rvm-mobilenetv3-fp16 MASKI_SOAK_PRIORITIZE_FPS=1 … sustains_processed_frames (after)
+resultado soak: RVM MobileNetV3 FP16 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 30/30.0/30; máscaras/s 30.1; variación RSS +76 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 2.9, p95_ms: 3.7 }), preprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 2.7 }), inference: Some(LatencySummary { p50_ms: 7.4, p95_ms: 11.4 }), postprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 2.0 }), compose: Some(LatencySummary { p50_ms: 3.7, p95_ms: 5.8 }), convert: Some(LatencySummary { p50_ms: 0.6, p95_ms: 1.6 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.4 }) }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 40.51s

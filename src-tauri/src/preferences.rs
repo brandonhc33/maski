@@ -17,18 +17,9 @@ fn default_temporal_smoothing() -> u8 {
     65
 }
 
-/// Entrada RVM elegida por el usuario. `Auto` usa el refinador sólo con CUDA y
-/// capturas de al menos 640×360; los perfiles anteriores la reciben por defecto.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SegmentationQuality {
-    #[default]
-    Auto,
-    /// 256×144 con ratio 1,0.
-    Performance,
-    /// 640×360 con ratio 0,4, también en CPU o con capturas menores.
-    Detail,
-}
+/// Calidad del recorte por perfil; RVM la traduce a su entrada (`Auto` usa el
+/// refinador sólo con CUDA y capturas de al menos 640×360).
+pub use maski_core::SegmentationQuality;
 
 /// Uso del control `brightness` de la webcam. Los perfiles anteriores no lo
 /// tocan: la cámara conserva su valor.

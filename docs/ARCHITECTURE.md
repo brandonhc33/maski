@@ -12,11 +12,15 @@ JavaScript y el backend, pausas del recolector de basura y consumo excesivo.
 
 No depende de Linux ni de Tauri. Contiene:
 
-- `Frame`: buffer RGBA validado.
-- `Mask`: canal alfa del sujeto.
-- `ProcessingOptions`.
-- `SegmentationEngine`: interfaz común de inferencia.
-- `NoopSegmenter`: implementación de desarrollo.
+- `Mask`: canal alfa del sujeto en bytes.
+- `SegmentationQuality`: calidad del perfil (Automática, Rendimiento, Detalle).
+- `SegmentationEngine`: contrato común de los modelos. `configure` elige el
+  tamaño de entrada para la calidad y la captura (y descarta el estado
+  temporal si cambia), `segment` recibe RGB planar NCHW en 0..1 y devuelve un
+  `AlphaMap` crudo con las dimensiones reales de la salida, y `reset` limpia
+  la memoria recurrente. Umbral, bordes y suavizado temporal son comunes y se
+  aplican después en el pipeline.
+- `NoopSegmenter`: implementación sin modelo para pruebas.
 
 ### `maski-linux`
 

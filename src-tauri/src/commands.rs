@@ -2,7 +2,7 @@ use crate::{
     models::{self, ModelDescriptor},
     pipeline::{
         self, BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings,
-        PipelineConfig, RvmInput, RvmInputPolicy,
+        PipelineConfig,
     },
     preferences::{
         self, CameraBrightnessMode, CameraProfile, PreferencesStore, SegmentationQuality,
@@ -573,14 +573,6 @@ fn default_camera_brightness() -> u8 {
     50
 }
 
-fn rvm_input_policy(quality: SegmentationQuality) -> RvmInputPolicy {
-    match quality {
-        SegmentationQuality::Auto => RvmInputPolicy::Automatic,
-        SegmentationQuality::Performance => RvmInputPolicy::Fixed(RvmInput::BASE),
-        SegmentationQuality::Detail => RvmInputPolicy::Fixed(RvmInput::REFINED),
-    }
-}
-
 fn camera_brightness_setting(mode: CameraBrightnessMode, percent: u8) -> CameraBrightnessSetting {
     match mode {
         CameraBrightnessMode::Camera => CameraBrightnessSetting::Unchanged,
@@ -680,7 +672,7 @@ fn prepare_processing_options(
         mirror_camera: options.mirror_camera,
         mirror_background: options.mirror_background,
         prioritize_frame_rate: options.prioritize_frame_rate,
-        rvm_input: rvm_input_policy(options.segmentation_quality),
+        quality: options.segmentation_quality,
         camera_brightness: camera_brightness_setting(
             options.camera_brightness_mode,
             options.camera_brightness,
@@ -889,19 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn segmentation_quality_selects_the_rvm_input() {
-        assert_eq!(
-            rvm_input_policy(SegmentationQuality::Auto),
-            RvmInputPolicy::Automatic
-        );
-        assert_eq!(
-            rvm_input_policy(SegmentationQuality::Performance),
-            RvmInputPolicy::Fixed(RvmInput::BASE)
-        );
-        assert_eq!(
-            rvm_input_policy(SegmentationQuality::Detail),
-            RvmInputPolicy::Fixed(RvmInput::REFINED)
-        );
+    fn segmentation_quality_defaults_to_automatic() {
         // Una petición anterior, sin el campo, conserva la elección automática.
         let request: ProcessingOptionsRequest = serde_json::from_value(serde_json::json!({
             "mode": "blur",
