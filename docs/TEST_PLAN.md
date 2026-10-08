@@ -115,3 +115,15 @@ Además de las pruebas automáticas, revisar en Tauri nativo:
 
 La navegación con IPC simulado comprueba el frontend; no acredita por sí sola
 la respuesta de WebKitGTK ni las operaciones concurrentes sobre hardware.
+
+4. Conectar/desconectar la webcam: el selector debe actualizarse por avisos
+   de dispositivos. Si falla la vigilancia, usar Actualizar cámaras y comprobar
+   el último error en el desplegable de diagnóstico.
+5. Descargar un modelo aceptando su licencia, comprobar progreso de bytes,
+   verificación y recuperación ante un fallo de red. La navegación debe seguir
+   disponible. Los pesos instalados no se alteran si falla tamaño/SHA-256.
+6. Usar Exportar diagnóstico: comprobar el JSON en Descargas, sus métricas,
+   sistema y últimos errores, y que otra exportación cree otro archivo.
+7. Con una cámara que necesite respaldo FFmpeg, provocar un error de captura:
+   el detalle debe aparecer en estado y diagnóstico sin bloquear stdout ni
+   dejar un proceso o lector huérfano.

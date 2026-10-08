@@ -116,3 +116,10 @@ export type EngineStatus = {
   backend: string;
   message: string;
 };
+
+export type ModelDownloadProgress = {
+  modelId: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  stage: "downloading" | "verifying" | "complete" | "error";
+};

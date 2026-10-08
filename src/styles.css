@@ -163,3 +163,8 @@ input[type="range"] { width: 100%; margin: 0; accent-color: #8a62ee; }
   .capture-controls { padding: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+.download-progress { display: grid; gap: 4px; }
+.download-progress progress { width: 100%; accent-color: var(--accent); }
+
+.diagnostics-error { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; }

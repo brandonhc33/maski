@@ -6,6 +6,7 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
     process::Command,
+    sync::OnceLock,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,47 +28,17 @@ pub struct VideoFormat {
     pub frame_rates: Vec<u32>,
 }
 
-fn udev_capabilities(path: &str) -> Option<String> {
-    let output = Command::new("udevadm")
-        .args(["info", "--query=property", "--name", path])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    String::from_utf8(output.stdout)
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("ID_V4L_CAPABILITIES=").map(str::to_owned))
+fn has_capture_capability(capabilities: v4l::capability::Flags) -> bool {
+    capabilities.intersects(
+        v4l::capability::Flags::VIDEO_CAPTURE | v4l::capability::Flags::VIDEO_CAPTURE_MPLANE,
+    )
 }
 
-fn has_capture_capability(capabilities: &str) -> bool {
-    capabilities
-        .split(':')
-        .any(|capability| capability == "capture")
-}
-
-/// Indica si el nodo V4L2 entrega frames de video. Esto excluye los nodos de
-/// metadatos que muchas webcams UVC publican junto a la cámara real.
+/// QUERYCAP usa las capacidades del nodo (device_caps), excluyendo metadatos.
 pub fn is_capture_device(path: &str) -> bool {
-    if let Some(capabilities) = udev_capabilities(path) {
-        return has_capture_capability(&capabilities);
-    }
-
-    // Fallback para sistemas sin udevadm. Un dispositivo de captura válido
-    // debe poder enumerar al menos un formato de pixeles con v4l2-ctl.
-    Command::new("v4l2-ctl")
-        .args(["--device", path, "--list-formats-ext"])
-        .output()
-        .map(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .any(|line| line.trim_start().starts_with('['))
-        })
-        .unwrap_or(false)
+    v4l::Device::with_path(path)
+        .and_then(|device| device.query_caps())
+        .is_ok_and(|caps| has_capture_capability(caps.capabilities))
 }
 
 pub fn list_video_devices() -> Vec<VideoDevice> {
@@ -306,6 +277,11 @@ fn fdinfo_opens_for_read(contents: &str) -> bool {
 }
 
 pub fn cuda_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(detect_cuda)
+}
+
+fn detect_cuda() -> bool {
     let driver_available = Command::new("nvidia-smi")
         .arg("--query-gpu=name")
         .arg("--format=csv,noheader")
@@ -325,6 +301,63 @@ pub fn cuda_available() -> bool {
         && libraries.contains("libcudnn.so")
 }
 
+/// Avisos de aparición, desaparición y permisos de nodos videoN; no abre
+/// cámaras ni lanza subprocessos cuando no hay cambios.
+pub struct VideoDeviceWatcher {
+    watch: nix::sys::inotify::Inotify,
+}
+
+impl VideoDeviceWatcher {
+    pub fn new() -> std::io::Result<Self> {
+        Self::at(Path::new("/dev"))
+    }
+
+    fn at(path: &Path) -> std::io::Result<Self> {
+        use nix::sys::inotify::{AddWatchFlags as Flags, InitFlags, Inotify};
+        let watch = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
+        watch.add_watch(
+            path,
+            Flags::IN_CREATE
+                | Flags::IN_DELETE
+                | Flags::IN_MOVED_FROM
+                | Flags::IN_MOVED_TO
+                | Flags::IN_ATTRIB,
+        )?;
+        Ok(Self { watch })
+    }
+
+    pub fn has_changes(&self) -> std::io::Result<bool> {
+        use nix::{errno::Errno, sys::inotify::AddWatchFlags as Flags};
+        let mut changed = false;
+        loop {
+            match self.watch.read_events() {
+                Ok(events) => {
+                    for event in events {
+                        if event.mask.intersects(Flags::IN_IGNORED | Flags::IN_UNMOUNT) {
+                            return Err(std::io::Error::other("Se perdió la vigilancia de /dev"));
+                        }
+                        changed |= event.mask.contains(Flags::IN_Q_OVERFLOW)
+                            || event
+                                .name
+                                .as_ref()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(is_video_node);
+                    }
+                }
+                Err(Errno::EAGAIN) => return Ok(changed),
+                Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+fn is_video_node(name: &str) -> bool {
+    name.strip_prefix("video").is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -339,14 +372,40 @@ mod tests {
 
     #[test]
     fn accepts_video_capture_capability() {
-        assert!(has_capture_capability(":capture:"));
+        assert!(has_capture_capability(
+            v4l::capability::Flags::VIDEO_CAPTURE
+        ));
+        assert!(has_capture_capability(
+            v4l::capability::Flags::VIDEO_CAPTURE_MPLANE
+        ));
     }
 
     #[test]
     fn rejects_metadata_and_output_capabilities() {
-        assert!(!has_capture_capability(":"));
-        assert!(!has_capture_capability(":metadata_capture:"));
-        assert!(!has_capture_capability(":video_output:"));
+        assert!(!has_capture_capability(v4l::capability::Flags::empty()));
+        assert!(!has_capture_capability(
+            v4l::capability::Flags::META_CAPTURE
+        ));
+        assert!(!has_capture_capability(
+            v4l::capability::Flags::VIDEO_OUTPUT
+        ));
+    }
+
+    #[test]
+    fn watches_video_node_creation_and_deletion_without_irrelevant_events() {
+        let path = std::env::temp_dir().join(format!("maski-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        let watcher = super::VideoDeviceWatcher::at(&path).unwrap();
+        assert!(!watcher.has_changes().unwrap());
+        std::fs::write(path.join("unrelated"), b"x").unwrap();
+        assert!(!watcher.has_changes().unwrap());
+        std::fs::write(path.join("video98"), b"x").unwrap();
+        assert!(watcher.has_changes().unwrap());
+        assert!(!watcher.has_changes().unwrap());
+        std::fs::remove_file(path.join("video98")).unwrap();
+        assert!(watcher.has_changes().unwrap());
+        drop(watcher);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

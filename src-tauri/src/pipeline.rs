@@ -2669,6 +2669,7 @@ fn run_pipeline(
                 Err(error) => {
                     if let Ok(mut engine) = engine_for_inference.lock() {
                         engine.message = format!("Error de inferencia: {error}");
+                        crate::diagnostics::record_error(&engine.message);
                     }
                 }
             }
@@ -2757,7 +2758,7 @@ fn run_pipeline(
                         continue;
                     }
                 }
-                disconnect_capture(
+                let capture_error = disconnect_capture(
                     &mut capture,
                     &config.engine,
                     config.app.as_ref(),
@@ -2766,6 +2767,12 @@ fn run_pipeline(
                     &latest_mask,
                     &mut camera_connected,
                 );
+                if !startup_reported && let Some(error) = capture_error {
+                    let error = format!("FFmpeg no pudo iniciar la captura: {error}");
+                    let _ = startup_tx.try_send(Err(error.clone()));
+                    output_error = Some(error);
+                    break;
+                }
                 exposure = None;
                 exposure_unavailable = false;
                 auto_exposure = None;
@@ -3016,6 +3023,9 @@ fn run_pipeline(
         );
         unexpected_status = Some(engine.clone());
     }
+    if let Some(status) = &unexpected_status {
+        crate::diagnostics::record_error(&status.message);
+    }
     if let (Some(app), Some(status)) = (status_app, unexpected_status) {
         let state = app.state::<crate::state::AppState>();
         crate::tray::sync_tray(&app, &state, &status);
@@ -3032,16 +3042,18 @@ fn disconnect_capture(
     reset_stream: &AtomicBool,
     latest_mask: &RwLock<Option<Mask>>,
     camera_connected: &mut bool,
-) {
-    if let Some(session) = capture.take() {
-        session.stop();
-    }
+) -> Option<String> {
+    let error = capture.take().and_then(CaptureSession::stop_with_error);
     reset_stream.store(true, Ordering::Release);
     if let Ok(mut mask) = latest_mask.write() {
         *mask = None;
     }
     *camera_connected = false;
     update_runtime_connections(engine, app, virtual_camera_path, Some(false), None, None);
+    if let Some(error) = &error {
+        update_recovery_message(engine, app, &format!("FFmpeg: {error}"));
+    }
+    error
 }
 
 fn update_recovery_message(
@@ -3053,6 +3065,7 @@ fn update_recovery_message(
         engine.camera_connected = false;
         engine.fps = 0;
         engine.message = format!("Esperando reconexión de la webcam: {error}");
+        crate::diagnostics::record_error(&engine.message);
         engine.clone()
     });
     emit_engine_status(app, status);
@@ -3090,6 +3103,7 @@ fn publish_auto_exposure_message(
 ) {
     let status = engine.lock().ok().map(|mut engine| {
         engine.message = format!("Exposición automática: {detail}");
+        crate::diagnostics::record_error(&engine.message);
         engine.clone()
     });
     emit_engine_status(app, status);
@@ -3102,6 +3116,7 @@ fn publish_brightness_message(
 ) {
     let status = engine.lock().ok().map(|mut engine| {
         engine.message = format!("Brillo de la webcam: {detail}");
+        crate::diagnostics::record_error(&engine.message);
         engine.clone()
     });
     emit_engine_status(app, status);
@@ -3114,6 +3129,7 @@ fn publish_exposure_message(
 ) {
     let status = engine.lock().ok().map(|mut engine| {
         engine.message = format!("Priorizar fluidez: {detail}");
+        crate::diagnostics::record_error(&engine.message);
         engine.clone()
     });
     emit_engine_status(app, status);

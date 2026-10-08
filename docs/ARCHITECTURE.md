@@ -22,10 +22,10 @@ No depende de Linux ni de Tauri. Contiene:
 
 Capa específica de Linux:
 
-- Enumeración de `/sys/class/video4linux`.
+- Enumeración de `/sys/class/video4linux` con QUERYCAP y avisos inotify de `/dev`.
 - Identificación de cámaras físicas y virtuales.
 - Detección de `v4l2loopback`.
-- Detección de NVIDIA y de las bibliotecas CUDA requeridas por ONNX Runtime.
+- Detección de NVIDIA y bibliotecas CUDA cacheada por proceso en `OnceLock`.
 
 ### `src-tauri`
 
@@ -252,3 +252,18 @@ Rust emite métricas agregadas mediante `engine-status-changed`. La vista previa
 recibe JPEG reducidos por `native-preview-frame`, sin enviar buffers RGBA
 completos; se actualiza directamente el elemento de imagen para evitar un
 render de React por frame.
+
+## Errores y diagnóstico
+
+El respaldo FFmpeg drena stderr en un hilo y conserva 8 KiB; al finalizar
+recolecta el proceso y une el lector. El historial del proceso conserva 32
+errores (hasta 2048 caracteres finales), agrupa repetidos consecutivos y
+alimenta el último error del desplegable y el JSON de diagnóstico. El comando
+asíncrono de exportación escribe un archivo nuevo en Descargas y devuelve su
+ruta. El informe contiene sistema/kernel, estado y latencias; no frames.
+
+Las descargas usan `ureq` en `spawn_blocking`, HTTPS, timeouts y buffers de
+64 KiB. Comprueban tamaño/SHA-256 antes de renombrar el temporal, emiten
+`model-download-progress` y serializan las descargas por separado del ciclo
+de vida. inotify emite `video-devices-changed` tras agrupar eventos de videoN;
+la ventana escucha el catálogo y conserva la consulta manual asíncrona.

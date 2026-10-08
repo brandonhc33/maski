@@ -15,6 +15,8 @@ pub struct AppState {
     /// Serializa inicio, detención y cambio de modelo, incluida la bandeja.
     /// Nunca lo necesitan las consultas ni los hilos del pipeline.
     pub engine_operation: Mutex<()>,
+    pub model_download: Mutex<()>,
+    pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub pipeline: Mutex<Option<PipelineHandle>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
@@ -26,6 +28,8 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             engine_operation: Mutex::new(()),
+            model_download: Mutex::new(()),
+            device_monitor: Mutex::new(None),
             engine: Arc::new(Mutex::new(EngineStatus::default())),
             pipeline: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),

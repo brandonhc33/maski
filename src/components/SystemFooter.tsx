@@ -20,11 +20,17 @@ export function SystemFooter({ runtime }: { runtime: EngineController }) {
       <StatusPill active={engine.cameraConnected} activeLabel="Webcam" inactiveLabel={engine.state === "running" ? "Reconectando" : "Sin webcam"} />
       <StatusPill active={engine.consumerConnected} activeLabel="Consumidor" inactiveLabel="Sin consumidor" />
     </div>
-    <details className="diagnostics">
+    <details className="diagnostics" onToggle={(event) => { if (event.currentTarget.open) void runtime.refreshErrors(); }}>
       <summary title="Ver latencias por etapa y comando de cámara virtual">{engine.fps || 0} FPS · IA p50 {engine.latency.inference?.p50Ms.toFixed(1) ?? "—"} ms</summary>
       <div className="diagnostics-popover">
         <strong>Latencias por etapa (ms)</strong>
         <p>p50 · {formatLatency(engine.latency, "p50Ms")}</p><p>p95 · {formatLatency(engine.latency, "p95Ms")}</p>
+        {runtime.recentErrors.length > 0 && <><strong>Último error</strong><p className="diagnostics-error">{runtime.recentErrors.at(-1)?.message}</p></>}
+        <button className="secondary-button" disabled={runtime.diagnosticsBusy} onClick={() => void runtime.saveDiagnostics()}>
+          {runtime.diagnosticsBusy ? "Exportando…" : "Exportar diagnóstico"}
+        </button>
+        {runtime.diagnosticsPath && <p role="status">Guardado en {runtime.diagnosticsPath}</p>}
+        {runtime.diagnosticsError && <p role="alert" className="field-error">{runtime.diagnosticsError}</p>}
         {!system.v4l2loopbackLoaded && <><strong>Preparar cámara virtual</strong><code>{runtime.command}</code></>}
       </div>
     </details>

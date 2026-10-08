@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { downloadModel, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, virtualCameraCommand } from "../lib/api";
-import type { BackgroundAsset, EngineStatus, ModelDescriptor, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
+import { downloadModel, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, virtualCameraCommand } from "../lib/api";
+import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
@@ -31,6 +31,12 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
   const [modelSwitching, setModelSwitching] = useState(false);
   const [modelDownloading, setModelDownloading] = useState(false);
   const [modelError, setModelError] = useState("");
+  const [downloadProgress, setDownloadProgress] = useState<ModelDownloadProgress | null>(null);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+  const [diagnosticsError, setDiagnosticsError] = useState("");
+  const [diagnosticsPath, setDiagnosticsPath] = useState("");
+  const [recentErrors, setRecentErrors] = useState<{ timestampMs: number; message: string }[]>([]);
+  const downloadingModelId = useRef("");
   const previewImageRef = useRef<HTMLImageElement>(null);
   const previewActive = engine.state === "running";
   const controlsLocked = previewActive || engine.state === "starting" || engine.state === "stopping" || operationBusy || modelSwitching;
@@ -77,9 +83,8 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refreshDevices(), 5000);
-    return () => window.clearInterval(timer);
-  }, [refresh, refreshDevices]);
+
+  }, [refresh]);
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
@@ -89,6 +94,15 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
       void promise.then((stop) => { if (disposed) stop(); else stops.push(stop); })
         .catch((error) => { if (!disposed) setPreviewError(String(error)); });
     }
+    track(listen<VideoDevice[]>("video-devices-changed", ({ payload }) => {
+      if (!disposed) { setDevices(payload); reconcileDevices(payload); }
+    }));
+    track(listen<string>("video-device-watch-error", ({ payload }) => {
+      if (!disposed) setPreviewError(payload);
+    }));
+    track(listen<ModelDownloadProgress>("model-download-progress", ({ payload }) => {
+      if (!disposed && payload.modelId === downloadingModelId.current) setDownloadProgress(payload);
+    }));
     track(listen<{ dataUrl: string; width: number; height: number }>("native-preview-frame", ({ payload }) => {
       if (!disposed && previewImageRef.current) previewImageRef.current.src = payload.dataUrl;
     }));
@@ -101,7 +115,7 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
       if (!disposed && !payload && previewImageRef.current) previewImageRef.current.removeAttribute("src");
     }));
     return () => { disposed = true; stops.forEach((stop) => stop()); };
-  }, []);
+  }, [reconcileDevices]);
 
   // La consulta depende del dispositivo; al terminar valida la selección actual.
   const onFormats = useEffectEvent((formats: VideoFormat[]) => {
@@ -172,19 +186,33 @@ export function useEngine(profiles: ProfilesController, initializeBackgrounds: (
   async function downloadAvailableModel(model: ModelDescriptor) {
     if (!window.confirm(`${model.name} se distribuye bajo licencia ${model.license}.\n\nFuente: ${model.source}\n\n¿Aceptas la licencia y deseas descargar ${(model.sizeBytes / 1024 / 1024).toFixed(1)} MB?`)) return;
     setModelDownloading(true);
+    setDownloadProgress(null);
+    downloadingModelId.current = model.id;
     setModelError("");
     try {
       const downloaded = await downloadModel(model.id);
-      if (previewActive) await selectModel(downloaded.id);
+      if ((await getEngineStatus()).state === "running") await selectModel(downloaded.id);
       updateCamera({ modelId: downloaded.id });
       setModels(await listModels());
       setSystem(await getSystemStatus());
     } catch (error) { setModelError(error instanceof Error ? error.message : "No se pudo descargar el modelo."); }
-    finally { setModelDownloading(false); }
+    finally { setModelDownloading(false); downloadingModelId.current = ""; }
+  }
+  async function refreshErrors() {
+    try { setRecentErrors(await getRecentErrors()); }
+    catch (error) { setDiagnosticsError(String(error)); }
+  }
+  async function saveDiagnostics() {
+    setDiagnosticsBusy(true);
+    setDiagnosticsError("");
+    try {
+      setDiagnosticsPath(await exportDiagnostics());
+    } catch (error) { setDiagnosticsError(String(error)); }
+    finally { setDiagnosticsBusy(false); }
   }
   const downloadableModel = models.some((model) => model.available && model.compatible)
     ? undefined : models.find((model) => !model.available && model.compatible);
-  return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError,
+  return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
     refresh, refreshDevices, togglePreview, changeModel, downloadAvailableModel, downloadableModel };
 }

@@ -203,8 +203,10 @@ fn system_status() -> SystemStatus {
 }
 
 #[tauri::command]
-pub fn list_video_devices() -> Vec<maski_linux::VideoDevice> {
-    maski_linux::list_video_devices()
+pub async fn list_video_devices() -> Result<Vec<maski_linux::VideoDevice>, String> {
+    tauri::async_runtime::spawn_blocking(maski_linux::list_video_devices)
+        .await
+        .map_err(|error| format!("La consulta de cámaras se interrumpió: {error}"))
 }
 
 #[tauri::command]
@@ -238,6 +240,7 @@ pub async fn start_engine(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         start_engine_impl(&app, &state, camera_path, fps, width, height, model_id)
+            .inspect_err(|error| crate::diagnostics::record_error(error))
     })
     .await
     .map_err(|error| format!("El inicio del motor se interrumpió: {error}"))?
@@ -389,7 +392,7 @@ fn start_engine_locked(
 pub async fn stop_engine(app: AppHandle) -> Result<EngineStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        stop_engine_impl(&app, &state)
+        stop_engine_impl(&app, &state).inspect_err(|error| crate::diagnostics::record_error(error))
     })
     .await
     .map_err(|error| format!("La detención del motor se interrumpió: {error}"))?
@@ -448,10 +451,74 @@ pub fn list_models() -> Result<Vec<ModelDescriptor>, String> {
 pub async fn download_model(
     model_id: String,
     license_accepted: bool,
+    app: AppHandle,
 ) -> Result<ModelDescriptor, String> {
-    tauri::async_runtime::spawn_blocking(move || models::download(&model_id, license_accepted))
-        .await
-        .map_err(|error| format!("La descarga del modelo se interrumpió: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _download = state
+            .model_download
+            .try_lock()
+            .map_err(|_| "Ya hay una descarga de modelo en curso")?;
+        let result = models::download(&model_id, license_accepted, |progress| {
+            let _ = app.emit("model-download-progress", progress);
+        })
+        .and_then(|_| {
+            // La red no retiene el ciclo de vida; sólo la activación del manifest.
+            let _operation = state
+                .engine_operation
+                .lock()
+                .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+            models::activate(&model_id)
+        });
+        result.inspect_err(|error| crate::diagnostics::record_error(error))
+    })
+    .await
+    .map_err(|error| format!("La descarga del modelo se interrumpió: {error}"))?
+}
+
+#[tauri::command]
+pub fn get_recent_errors() -> Vec<crate::diagnostics::ErrorRecord> {
+    crate::diagnostics::recent_errors()
+}
+
+#[tauri::command]
+pub async fn export_diagnostics(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let engine = state.engine.lock().map_err(|_| "No se pudo leer el estado del motor")?.clone();
+        let report = serde_json::to_string_pretty(&serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "architecture": std::env::consts::ARCH,
+            "kernel": fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|value| value.trim().to_owned()),
+            "capturedAtMs": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            "system": system_status(),
+            "engine": engine,
+            "recentErrors": crate::diagnostics::recent_errors(),
+        })).map_err(|error| format!("No se pudo serializar el diagnóstico: {error}"))?;
+        let directory = app.path().download_dir().map_err(|error| format!("No se pudo localizar Descargas: {error}"))?;
+        fs::create_dir_all(&directory).map_err(|error| format!("No se pudo abrir Descargas: {error}"))?;
+        let path = write_diagnostic_report(&directory, &report)?;
+        Ok(path.to_string_lossy().into_owned())
+    }).await.map_err(|error| format!("La exportación se interrumpió: {error}"))?
+}
+
+fn write_diagnostic_report(directory: &Path, report: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = directory.join(format!("maski-diagnostico-{timestamp}.json"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("No se pudo crear el diagnóstico: {error}"))?;
+    if let Err(error) = file.write_all(report.as_bytes()) {
+        let _ = fs::remove_file(&path);
+        return Err(format!("No se pudo guardar el diagnóstico: {error}"));
+    }
+    Ok(path)
 }
 
 #[tauri::command]
@@ -459,6 +526,7 @@ pub async fn select_model(model_id: String, app: AppHandle) -> Result<ModelDescr
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         select_model_impl(&state, &model_id)
+            .inspect_err(|error| crate::diagnostics::record_error(error))
     })
     .await
     .map_err(|error| format!("El cambio de modelo se interrumpió: {error}"))?
@@ -701,6 +769,9 @@ fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<Engine
 }
 
 fn publish_engine_status(app: &AppHandle, state: &AppState, status: &EngineStatus) {
+    if status.state == EngineState::Error {
+        crate::diagnostics::record_error(&status.message);
+    }
     crate::tray::sync_tray(app, state, status);
     let _ = app.emit("engine-status-changed", status);
 }
@@ -713,6 +784,20 @@ pub fn get_virtual_camera_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_exported_diagnostics_without_overwriting_other_files() {
+        let directory =
+            std::env::temp_dir().join(format!("maski-diagnostics-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let report = serde_json::json!({"system": {"platform": "Linux"}, "engine": {"fps": 30, "latency": {"inference": {"p50Ms": 20.2, "p95Ms": 24.7}}}, "recentErrors": ["FFmpeg: error"]}).to_string();
+        let first = write_diagnostic_report(&directory, &report).unwrap();
+        let second = write_diagnostic_report(&directory, &report).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(first).unwrap(), report);
+        assert!(write_diagnostic_report(&directory.join("inexistente"), &report).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn model_selection_waits_for_lifecycle_without_locking_queries_or_effects() {

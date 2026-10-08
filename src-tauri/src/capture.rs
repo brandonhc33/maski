@@ -558,7 +558,7 @@ struct DirectLayout {
 
 enum CaptureBackend {
     Direct,
-    Ffmpeg(Child),
+    Ffmpeg(crate::ffmpeg_stderr::FfmpegCapture),
 }
 
 pub(crate) struct CaptureSession {
@@ -666,11 +666,12 @@ impl CaptureSession {
         let input_format = candidates.first().map(|format| ffmpeg_input_format(format));
         let mut child = spawn_ffmpeg_capture(width, height, fps, camera_path, input_format)?;
         let stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
+        let fallback = crate::ffmpeg_stderr::FfmpegCapture::new(child)?;
         let join = thread::spawn(move || {
             run_ffmpeg_capture(stdout, width, height, frame_tx, stop, metrics, frames)
         });
         Ok(Self {
-            backend: CaptureBackend::Ffmpeg(child),
+            backend: CaptureBackend::Ffmpeg(fallback),
             session_stop,
             frame_rx,
             join,
@@ -681,7 +682,7 @@ impl CaptureSession {
     pub(crate) fn has_exited(&mut self) -> bool {
         match &mut self.backend {
             CaptureBackend::Direct => self.join.is_finished(),
-            CaptureBackend::Ffmpeg(child) => child.try_wait().ok().flatten().is_some(),
+            CaptureBackend::Ffmpeg(child) => child.has_exited(),
         }
     }
 
@@ -689,13 +690,21 @@ impl CaptureSession {
         let _ = self.stop_and_recycle();
     }
 
-    pub(crate) fn stop_and_recycle(mut self) -> Option<FramePool> {
+    pub(crate) fn stop_and_recycle(self) -> Option<FramePool> {
+        self.finish().0
+    }
+
+    pub(crate) fn stop_with_error(self) -> Option<String> {
+        self.finish().1
+    }
+
+    fn finish(mut self) -> (Option<FramePool>, Option<String>) {
         self.session_stop.store(true, Ordering::Release);
-        if let CaptureBackend::Ffmpeg(child) = &mut self.backend {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        self.join.join().ok()
+        let error = match &mut self.backend {
+            CaptureBackend::Ffmpeg(child) => child.finish(),
+            CaptureBackend::Direct => None,
+        };
+        (self.join.join().ok(), error)
     }
 }
 
@@ -1003,7 +1012,7 @@ fn spawn_ffmpeg_capture(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     spawn_capture_fallback(command, camera_path)
 }
 

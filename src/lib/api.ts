@@ -119,3 +119,20 @@ export async function deleteProfile(profileId: string): Promise<PreferencesStore
     ? invoke("delete_profile", { profileId })
     : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
+
+export async function exportDiagnostics(): Promise<string> {
+  if (isTauri) return invoke("export_diagnostics");
+  const fileName = "maski-diagnostico-navegador.json";
+  const json = JSON.stringify({ system: mockStatus, engine: mockEngine, recentErrors: [] }, null, 2);
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return fileName;
+}
+
+export async function getRecentErrors(): Promise<{ timestampMs: number; message: string }[]> {
+  return isTauri ? invoke("get_recent_errors") : [];
+}

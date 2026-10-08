@@ -1378,14 +1378,14 @@ manuales ni persistencia real.
 - [x] Comandos `async` + `spawn_blocking`: `start_engine`, `stop_engine`,
   `select_model`, `list_background_images`, `get_system_status`. Trabajo
   bloqueante fuera de la WebView y ciclo de vida serializado con la bandeja.
-- [ ] Leer el stderr de los FFmpeg que queden (respaldo) en un buffer circular y
+- [x] Leer el stderr de los FFmpeg que queden (respaldo) en un buffer circular y
   mostrar el último error en la UI.
-- [ ] Cachear `cuda_available()` en un `OnceLock` (≈5 llamadas por inicio).
-- [ ] Reemplazar el sondeo de cámaras cada 5 s (un `udevadm` por nodo) por
+- [x] Cachear `cuda_available()` en un `OnceLock` (≈5 llamadas por inicio).
+- [x] Reemplazar el sondeo de cámaras cada 5 s por
   `VIDIOC_QUERYCAP` con `v4l` y avisos de inotify sobre `/dev`.
-- [ ] Descarga de modelos con progreso (evento Tauri) en lugar de `curl`
+- [x] Descarga de modelos con progreso (evento Tauri) en lugar de `curl`
   bloqueante.
-- [ ] Diagnóstico exportable: sistema, métricas por etapa y últimos errores.
+- [x] Diagnóstico exportable: sistema, métricas por etapa y últimos errores.
 
 ### Comandos asíncronos y ciclo de vida (07-10-2026)
 
@@ -1419,6 +1419,52 @@ ocho en 7,8 s. No se atribuyen los timeouts a una regresión corregida.
 No se mide aún la respuesta de WebKitGTK con ONNX real ni los 20 ciclos
 ventana/bandeja de `TEST_PLAN.md`; la evidencia de interfaz usa IPC simulado.
 No se marca la fase completa.
+
+### Errores, dispositivos, descargas y diagnóstico (07-10-2026)
+
+- El respaldo FFmpeg drena stderr en un hilo propio y retiene **8 KiB** en
+  un buffer circular. Al desconectar o fallar se mata/recolecta el proceso,
+  se une el lector y se publica el detalle. Un fallo anterior al primer frame
+  vuelve como error de inicio, sin esperar el timeout genérico. El pool RGBA
+  sigue reciclándose; la ruta directa no crea ese lector.
+- `cuda_available` conserva el resultado de `nvidia-smi`/`ldconfig` en un
+  `OnceLock` por proceso. ONNX sigue comprobando su backend real y conserva
+  el respaldo CPU; los cambios de instalación requieren reiniciar Maski.
+- Las capacidades de captura proceden de `Device::query_caps` (`device_caps`):
+  captura simple o multiplanar, excluyendo metadatos/salida. No se lanza
+  `udevadm`. Un monitor inotify de `/dev` agrupa avisos de videoN y permisos
+  durante 300 ms; el frontend recibe el catálogo por evento y deja de
+  enumerarlo cada cinco segundos. La consulta manual es asíncrona. La
+  enumeración de formatos aún usa `v4l2-ctl`; no se afirma haber eliminado
+  todos los subprocessos. El monitor se cierra al salir; su fallo se registra
+  y conserva la actualización manual.
+- La descarga reemplaza `curl` por HTTP nativo con `ureq` en un worker,
+  HTTPS y timeouts. Usa chunks de **64 KiB**, SHA-256 incremental, el tamaño
+  del registro como límite y `.part`, que se elimina ante errores. Publica
+  bytes/total y etapas de descarga/verificación; la interfaz muestra progreso.
+  Un bloqueo independiente impide dos descargas sobre el mismo temporal;
+  la red no retiene el ciclo de vida y sólo la activación lo serializa.
+  Después se consulta el estado real para intercambiar el modelo si el
+  motor está activo, evitando usar el estado capturado antes de descargar.
+- El historial retiene **32 errores**, hasta **2048 caracteres** finales cada
+  uno, agrupando duplicados consecutivos. El desplegable muestra el último
+  al abrir. «Exportar diagnóstico» guarda JSON en **Descargas**, desde Rust,
+  con versión, arquitectura/kernel, sistema, estado, métricas por etapa y
+  errores; muestra la ruta y no sobrescribe otros informes. La vista de
+  navegador conserva su descarga local sin Tauri.
+
+Pruebas nuevas: stderr de 1 MiB drenado sin bloquear el proceso, cola acotada,
+UTF-8 inválido, recolección del hijo/lector, historial y mensajes acotados,
+inotify sobre un directorio temporal (ignora otros nombres), exportación sin
+sobrescritura, streaming/tamaño/hash/progreso y errores de lectura/licencia.
+Chromium verifica cambios por evento, último error/exportación y progreso con
+navegación. Pasan formato, clippy estricto, compilación del workspace y
+**68 pruebas Rust** (siete ignoradas), TypeScript/ESLint y **11 Chromium**
+con dos procesos. No se descargan pesos reales ni se fuerzan fallos de una
+webcam para verificar el respaldo. Siguen pendientes la descarga remota y
+reconexión física en Tauri nativo, la respuesta con ONNX real y los 20 ciclos
+ventana/bandeja; se detallan en `TEST_PLAN.md`. Los puntos están implementados,
+pero **no se declara Fase 3 completa** sin esas comprobaciones manuales.
 
 ## Fase 4 — Biblioteca de fondos
 

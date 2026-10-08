@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
-async function mockTauri(page) {
-  await page.addInitScript(() => {
+async function mockTauri(page, { modelAvailable = true } = {}) {
+  await page.addInitScript((modelAvailable) => {
     const callbacks = new Map();
     const listeners = new Map();
     let nextId = 1;
@@ -10,8 +10,8 @@ async function mockTauri(page) {
     const options = { mode: "image", color: "#7654d6", blurStrength: 50, detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65, brightness: 100, contrast: 100, backgroundId: "bg-0", mirrorCamera: false, mirrorBackground: false, prioritizeFrameRate: false, segmentationQuality: "auto", cameraBrightnessMode: "camera", cameraBrightness: 50 };
     const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" };
     let store = { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" };
-    const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: true, active: true, compatible: true, unavailableReason: null };
-    const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", cudaAvailable: true, modelAvailable: true, modelPath: "rvm.onnx", activeModelId: "rvm-fp32" };
+    const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
+    const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32" };
     let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
@@ -29,6 +29,15 @@ async function mockTauri(page) {
           case "plugin:event|unlisten": return;
           case "get_system_status": return system;
           case "get_engine_status": return engine;
+          case "get_recent_errors": return [{ timestampMs: 1, message: "FFmpeg: error de captura de prueba" }];
+          case "export_diagnostics": return "/tmp/maski-diagnostico-test.json";
+          case "download_model": {
+            window.__MASKI_TEST__.emit("model-download-progress", { modelId: args.modelId, downloadedBytes: 40, totalBytes: 100, stage: "downloading" });
+            await new Promise((resolve) => { window.__MASKI_TEST__.releaseDownload = resolve; });
+            model.available = true;
+            system.modelAvailable = true;
+            return model;
+          }
           case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
           case "list_video_devices": return [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
           case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
@@ -52,7 +61,7 @@ async function mockTauri(page) {
         }
       },
     };
-  });
+  }, modelAvailable);
 }
 
 async function assertWindowFits(page) {
@@ -233,4 +242,44 @@ test("inicio y detención pendientes conservan navegación y bloquean solicitude
   }
   const operations = await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => ["start_engine", "stop_engine"].includes(command)).map(({ command }) => command));
   expect(operations).toEqual(["start_engine", "stop_engine"]);
+});
+
+
+test("los avisos de dispositivos actualizan cámaras sin sondeo periódico", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  const camera = page.getByRole("combobox", { name: "Cámara", exact: true });
+  await expect(camera).toHaveValue("/dev/video0");
+  await page.evaluate(() => window.__MASKI_TEST__.emit("video-devices-changed", []));
+  await expect(camera).toHaveValue("");
+  await expect(camera.locator("option:checked")).toHaveText("No se encontraron cámaras");
+  await page.evaluate(() => window.__MASKI_TEST__.emit("video-devices-changed", [{ id: "video2", path: "/dev/video2", name: "Reconectada", isVirtual: false }]));
+  await expect(camera).toHaveValue("/dev/video2");
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "list_video_devices").length)).toBe(1);
+});
+
+test("muestra el último error y permite exportar diagnóstico", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.locator(".diagnostics summary").click();
+  await expect(page.getByText("FFmpeg: error de captura de prueba", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Exportar diagnóstico" }).click();
+  await expect(page.getByText("Guardado en /tmp/maski-diagnostico-test.json", { exact: true })).toBeVisible();
+});
+
+test("la descarga muestra progreso de bytes y conserva la navegación", async ({ page }) => {
+  await mockTauri(page, { modelAvailable: false });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Recorte", exact: true }).click();
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: /Descargar RVM FP32/ }).click();
+  const progress = page.getByRole("progressbar", { name: "Progreso de descarga del modelo" });
+  await expect(progress).toHaveAttribute("value", "40");
+  await expect(progress).toHaveAttribute("max", "100");
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("tab", { name: "Recorte", exact: true }).click();
+  await page.evaluate(() => window.__MASKI_TEST__.emit("model-download-progress", { modelId: "rvm-fp32", downloadedBytes: 100, totalBytes: 100, stage: "verifying" }));
+  await expect(page.getByText("Verificando SHA-256…", { exact: true })).toBeVisible();
+  await page.evaluate(() => window.__MASKI_TEST__.releaseDownload());
+  await expect(progress).not.toBeVisible();
 });

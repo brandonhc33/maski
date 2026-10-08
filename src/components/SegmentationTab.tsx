@@ -12,7 +12,7 @@ const qualityOptions: { value: SegmentationQuality; label: string; help: string 
 
 export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesController; runtime: EngineController }) {
   const { options, updateOptions, camera } = profiles;
-  const { models, modelSwitching, modelDownloading, modelError, downloadableModel, changeModel, downloadAvailableModel } = runtime;
+  const { models, modelSwitching, modelDownloading, modelError, downloadProgress, downloadableModel, changeModel, downloadAvailableModel } = runtime;
   const activeModel = models.find((model) => model.id === camera.modelId);
   const quality = qualityOptions.find((option) => option.value === options.segmentationQuality) ?? qualityOptions[0];
   return <section className="panel-section">
@@ -33,6 +33,10 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
         {modelDownloading ? <RefreshCw className="spin" size={15} /> : <Download size={15} />}
         {modelDownloading ? "Descargando y verificando…" : `Descargar ${downloadableModel.name} · ${(downloadableModel.sizeBytes / 1024 / 1024).toFixed(1)} MB`}
       </button>}
+      {modelDownloading && downloadProgress && <div className="download-progress" role="status" aria-live="polite">
+        <progress aria-label="Progreso de descarga del modelo" value={downloadProgress.downloadedBytes} max={downloadProgress.totalBytes || 1} />
+        <small>{downloadProgress.stage === "verifying" ? "Verificando SHA-256…" : `${Math.min(100, Math.round(downloadProgress.downloadedBytes / Math.max(1, downloadProgress.totalBytes) * 100))} % · ${(downloadProgress.downloadedBytes / 1024 / 1024).toFixed(1)} / ${(downloadProgress.totalBytes / 1024 / 1024).toFixed(1)} MB`}</small>
+      </div>}
     </div>
     <div className="field-group">
       <label className="field-header" htmlFor="segmentation-quality"><span>Calidad del recorte</span></label>

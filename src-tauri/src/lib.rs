@@ -1,5 +1,8 @@
 mod capture;
 mod commands;
+mod device_watch;
+mod diagnostics;
+mod ffmpeg_stderr;
 mod frame_pool;
 mod models;
 mod output;
@@ -11,10 +14,11 @@ mod tray;
 mod types;
 
 use commands::{
-    delete_background_image, delete_profile, download_model, get_engine_status, get_preferences,
-    get_system_status, get_virtual_camera_command, list_background_images, list_models,
-    list_video_devices, list_video_formats, save_background_image, save_profile, select_model,
-    set_processing_options, start_engine, stop_engine,
+    delete_background_image, delete_profile, download_model, export_diagnostics, get_engine_status,
+    get_preferences, get_recent_errors, get_system_status, get_virtual_camera_command,
+    list_background_images, list_models, list_video_devices, list_video_formats,
+    save_background_image, save_profile, select_model, set_processing_options, start_engine,
+    stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
@@ -32,6 +36,15 @@ pub fn run() {
         .setup(|app| {
             models::initialize(app.handle())?;
             tray::setup(app)?;
+            match device_watch::DeviceMonitor::start(app.handle().clone()) {
+                Ok(monitor) => {
+                    *app.state::<AppState>()
+                        .device_monitor
+                        .lock()
+                        .expect("device monitor poisoned") = Some(monitor)
+                }
+                Err(error) => diagnostics::record_error(&error),
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -44,6 +57,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            export_diagnostics,
+            get_recent_errors,
             get_system_status,
             list_video_devices,
             list_video_formats,
@@ -62,6 +77,13 @@ pub fn run() {
             save_profile,
             delete_profile,
         ])
-        .run(tauri::generate_context!())
-        .expect("error al ejecutar Maski");
+        .build(tauri::generate_context!())
+        .expect("error al ejecutar Maski")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Ok(mut monitor) = app.state::<AppState>().device_monitor.lock()
+            {
+                monitor.take();
+            }
+        });
 }

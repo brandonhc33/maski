@@ -4,7 +4,6 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
     sync::OnceLock,
 };
 use tauri::{AppHandle, Manager};
@@ -180,11 +179,24 @@ pub fn activate(model_id: &str) -> Result<ModelDescriptor, String> {
     Ok(model)
 }
 
-pub fn download(model_id: &str, license_accepted: bool) -> Result<ModelDescriptor, String> {
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub model_id: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub stage: &'static str,
+}
+
+pub fn download(
+    model_id: &str,
+    license_accepted: bool,
+    mut progress: impl FnMut(DownloadProgress),
+) -> Result<ModelDescriptor, String> {
     if !license_accepted {
         return Err("Debes aceptar la licencia GPL-3.0 del modelo antes de descargarlo".into());
     }
-    let model = descriptor(model_id)?;
+    let mut model = descriptor(model_id)?;
     if !model.compatible {
         return Err(model
             .unavailable_reason
@@ -200,63 +212,158 @@ pub fn download(model_id: &str, license_accepted: bool) -> Result<ModelDescripto
         .map_err(|error| format!("No se pudo crear el directorio de modelos: {error}"))?;
     let destination = directory.join(file_name);
     let temporary = directory.join(format!("{file_name}.part"));
-    let _ = fs::remove_file(&temporary);
-
-    let output = Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
-        .arg(&temporary)
-        .arg(&model.download_url)
-        .output()
-        .map_err(|error| format!("No se pudo ejecutar curl para descargar el modelo: {error}"))?;
-    if !output.status.success() {
+    let report = |bytes, stage| DownloadProgress {
+        model_id: model_id.into(),
+        downloaded_bytes: bytes,
+        total_bytes: model.size_bytes,
+        stage,
+    };
+    progress(report(0, "downloading"));
+    let result = (|| {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_global(Some(std::time::Duration::from_secs(600)))
+            .timeout_connect(Some(std::time::Duration::from_secs(15)))
+            .timeout_recv_body(Some(std::time::Duration::from_secs(30)))
+            .build()
+            .into();
+        let mut response = agent
+            .get(&model.download_url)
+            .call()
+            .map_err(|error| format!("No se pudo descargar el modelo: {error}"))?;
+        let file = fs::File::create(&temporary)
+            .map_err(|error| format!("No se pudo preparar la descarga: {error}"))?;
+        let (bytes, hash) = stream_model(
+            response.body_mut().as_reader(),
+            file,
+            model.size_bytes,
+            |bytes| progress(report(bytes, "downloading")),
+        )?;
+        progress(report(bytes, "verifying"));
+        validate_download(bytes, &hash, &model)?;
+        fs::rename(&temporary, &destination)
+            .map_err(|error| format!("No se pudo guardar el modelo descargado: {error}"))?;
+        progress(report(bytes, "complete"));
+        Ok(())
+    })();
+    if let Err(error) = result {
         let _ = fs::remove_file(&temporary);
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            "No se pudo descargar el modelo".into()
-        } else {
-            format!("No se pudo descargar el modelo: {detail}")
-        });
+        progress(report(0, "error"));
+        return Err(error);
     }
+    model.available = true;
+    Ok(model)
+}
 
-    let actual_size = fs::metadata(&temporary)
-        .map_err(|error| format!("No se pudo validar el modelo descargado: {error}"))?
-        .len();
-    if actual_size != model.size_bytes {
-        let _ = fs::remove_file(&temporary);
+fn stream_model(
+    mut reader: impl Read,
+    mut writer: impl std::io::Write,
+    expected_bytes: u64,
+    mut progress: impl FnMut(u64),
+) -> Result<(u64, String), String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut received = 0;
+    let mut last_report = std::time::Instant::now();
+    loop {
+        let count = match reader.read(&mut buffer) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result.map_err(|error| format!("La descarga se interrumpió: {error}"))?,
+        };
+        if count == 0 {
+            break;
+        }
+        received += count as u64;
+        if received > expected_bytes {
+            return Err("La descarga supera el tamaño registrado del modelo".into());
+        }
+        writer
+            .write_all(&buffer[..count])
+            .map_err(|error| format!("No se pudo escribir el modelo: {error}"))?;
+        hasher.update(&buffer[..count]);
+        if last_report.elapsed() >= std::time::Duration::from_millis(100) {
+            progress(received);
+            last_report = std::time::Instant::now();
+        }
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("No se pudo guardar el modelo: {error}"))?;
+    progress(received);
+    Ok((received, format!("{:x}", hasher.finalize())))
+}
+
+fn validate_download(bytes: u64, hash: &str, model: &ModelDescriptor) -> Result<(), String> {
+    if bytes != model.size_bytes {
         return Err(format!(
-            "El tamaño del modelo no coincide: {actual_size} bytes recibidos, {} esperados",
+            "El tamaño del modelo no coincide: {bytes} bytes recibidos, {} esperados",
             model.size_bytes
         ));
     }
-    let actual_sha256 = sha256(&temporary)?;
-    if actual_sha256 != model.sha256 {
-        let _ = fs::remove_file(&temporary);
+    if hash != model.sha256 {
         return Err("La verificación SHA-256 del modelo falló".into());
     }
-    fs::rename(&temporary, &destination)
-        .map_err(|error| format!("No se pudo guardar el modelo descargado: {error}"))?;
-    activate(model_id)
+    Ok(())
 }
 
-fn sha256(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("No se pudo abrir el modelo para verificarlo: {error}"))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("No se pudo verificar el modelo: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn streams_with_bounded_bytes_progress_and_incremental_hash() {
+        let bytes = vec![42; 128 * 1024 + 7];
+        let mut destination = Vec::new();
+        let mut progress = Vec::new();
+        let (received, hash) =
+            stream_model(&bytes[..], &mut destination, bytes.len() as u64, |count| {
+                progress.push(count)
+            })
+            .unwrap();
+        assert_eq!(destination, bytes);
+        assert_eq!(received, bytes.len() as u64);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(progress.last(), Some(&received));
+        assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
+        let mut model: ModelDescriptor = serde_json::from_str::<Vec<ModelDescriptor>>(REGISTRY)
+            .unwrap()
+            .remove(0);
+        model.size_bytes = received;
+        model.sha256 = hash.clone();
+        assert!(validate_download(received, &hash, &model).is_ok());
+        assert!(
+            validate_download(received - 1, &hash, &model)
+                .unwrap_err()
+                .contains("tamaño")
+        );
+        assert!(
+            validate_download(received, "wrong", &model)
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        destination.clear();
+        assert!(stream_model(&bytes[..], &mut destination, 100, |_| {}).is_err());
+        assert!(destination.is_empty());
     }
-    Ok(format!("{:x}", hasher.finalize()))
+
+    #[test]
+    fn rejects_a_failed_read_without_reporting_completion() {
+        struct Fails;
+        impl Read for Fails {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("sin red"))
+            }
+        }
+        let mut progress = Vec::new();
+        assert!(
+            stream_model(Fails, Vec::new(), 100, |bytes| progress.push(bytes))
+                .unwrap_err()
+                .contains("sin red")
+        );
+        assert!(progress.is_empty());
+        assert!(
+            download("unknown", false, |_| {})
+                .unwrap_err()
+                .contains("licencia")
+        );
+    }
 }
