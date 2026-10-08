@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
 async function mockTauri(page, { modelAvailable = true, withProfile = true, system: systemOverrides = {} } = {}) {
-  await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
+  await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
   await page.addInitScript(({ modelAvailable, withProfile, systemOverrides }) => {
     const callbacks = new Map();
     const listeners = new Map();
@@ -411,10 +411,14 @@ test("importa bytes binarios y usa la miniatura servida como asset", async ({ pa
   await page.goto("/");
   await expect(page.locator(".background-tile")).toHaveCount(30);
   const file = { name: "Fondo año.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB1sAAAAASUVORK5CYII=", "base64") };
+  const thumbnailRequest = page.waitForRequest((request) => request.url().includes("bg-imported.png"));
   await page.locator('input[type="file"]').setInputFiles(file);
   const imported = page.getByRole("button", { name: "Fondo año", exact: true });
   await expect(imported).toHaveAttribute("aria-pressed", "true");
   await expect(imported.locator("img")).toHaveAttribute("src", /http:\/\/asset\.localhost\//);
+  // La respuesta permite el origen de la app, como el protocolo de Tauri.
+  expect((await thumbnailRequest).headers().origin).toBe("http://127.0.0.1:1432");
+  await expect.poll(() => imported.locator("img").evaluate((image) => image.naturalWidth)).toBe(320);
   const request = await page.evaluate(() => {
     const call = window.__MASKI_TEST__.calls.find(({ command }) => command === "save_background_image");
     return { binary: call.args instanceof Uint8Array, bytes: call.args.length, name: call.options.headers["x-maski-file-name"] };

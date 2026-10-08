@@ -44,7 +44,8 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
         {backgrounds.map((background) => <div className="background-tile" key={background.id}>
           <button className={options.backgroundId === background.id ? "background-item active" : "background-item"}
             onClick={() => updateOptions({ backgroundId: background.id })} title={background.name} aria-pressed={options.backgroundId === background.id}>
-            <img loading="lazy" decoding="async" src={background.dataUrl} alt={background.name} />
+            {/* WebKitGTK exige CORS explícito para cargar asset:// desde Vite. */}
+            <img crossOrigin="anonymous" loading="lazy" decoding="async" src={background.dataUrl} alt={background.name} />
             {background.kind === "video" && <span className="video-badge" aria-label={`Video, ${Math.round(background.durationSeconds ?? 0)} segundos`}>
               <Film size={12} />{Math.floor((background.durationSeconds ?? 0) / 60)}:{String(Math.floor((background.durationSeconds ?? 0) % 60)).padStart(2, "0")}
             </span>}
