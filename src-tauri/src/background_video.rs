@@ -286,7 +286,7 @@ fn spawn_decoder(
     decoder: &Decoder,
 ) -> Result<(FfmpegCapture, ChildStdout), String> {
     let software_filter = format!(
-        "scale={width}:{height}:force_original_aspect_ratio=increase:flags=bilinear,crop={width}:{height},format=rgba"
+        "scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},format=rgba"
     );
     let mut command = Command::new("ffmpeg");
     maski_linux::prevent_descriptor_inheritance(&mut command);

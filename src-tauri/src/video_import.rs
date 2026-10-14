@@ -1,6 +1,7 @@
 //! Normaliza videos importados con FFmpeg: H.264 sin audio, a lo sumo 30 FPS,
-//! en una variante de hasta 1280×720 y otra de hasta 1920×1080 si el original
-//! la supera. Decodifica el original una sola vez para ambas.
+//! en variantes de hasta 1280×720, 1920×1080 y resolución de origen
+//! cuando supera Full HD. Usa CRF 18 para conservar el detalle y decodifica
+//! el original una sola vez para todas las variantes.
 use crate::{
     background_video::{ManifestVariant, VideoManifest},
     ffmpeg_stderr::FfmpegCapture,
@@ -17,7 +18,11 @@ pub(crate) const MAX_VIDEO_SECONDS: f64 = 60.0;
 const MAX_FPS: f64 = 30.0;
 /// Caja máxima de cada variante y su archivo. La segunda sólo se genera si el
 /// original supera la primera.
-const VARIANTS: [(u32, u32, &str); 2] = [(1280, 720, "720.mp4"), (1920, 1080, "1080.mp4")];
+const VARIANTS: [(u32, u32, &str); 3] = [
+    (1280, 720, "720.mp4"),
+    (1920, 1080, "1080.mp4"),
+    (16_384, 16_384, "original.mp4"),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Probe {
@@ -185,11 +190,12 @@ pub(crate) fn validate(probe: &Probe) -> Result<(), String> {
     Ok(())
 }
 
-/// Variantes a generar: siempre hasta 720p; hasta 1080p sólo si el original
-/// es mayor que 1280×720.
+/// Variantes sin ampliar: 720p, 1080p y resolución de origen si supera Full HD.
 fn planned_variants(probe: &Probe) -> &'static [(u32, u32, &'static str)] {
-    if probe.width > VARIANTS[0].0 || probe.height > VARIANTS[0].1 {
+    if probe.width > VARIANTS[1].0 || probe.height > VARIANTS[1].1 {
         &VARIANTS
+    } else if probe.width > VARIANTS[0].0 || probe.height > VARIANTS[0].1 {
+        &VARIANTS[..2]
     } else {
         &VARIANTS[..1]
     }
@@ -217,7 +223,7 @@ pub(crate) fn normalize(
         // Ajusta dentro de la caja sin ampliar ni recortar: la proporción
         // original se conserva y el compositor hace el *cover* a la salida.
         graph.push_str(&format!(
-            ";[s{index}]scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p[v{index}]"
+            ";[s{index}]scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p[v{index}]"
         ));
     }
     let mut command = Command::new("ffmpeg");
@@ -231,7 +237,7 @@ pub(crate) fn normalize(
         command
             .args(["-map", &format!("[v{index}]"), "-an", "-sn", "-dn"])
             .args([
-                "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "23", "-t", "60",
+                "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "18", "-t", "60",
             ])
             .args(["-g", &gop, "-movflags", "+faststart", "-map_metadata", "-1"])
             .arg(directory.join(file));
@@ -562,13 +568,13 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_large_videos_into_two_variants_without_audio() {
+    fn preserves_source_resolution_alongside_smaller_variants_without_audio() {
         if !ffmpeg_available() {
             return;
         }
         let directory = TempDirectory::new("large");
         let source = directory.0.join("original.mp4");
-        // 2560×1440 a 60 FPS: ambas variantes y FPS limitados a 30.
+        // 2560×1440 a 60 FPS: se conserva la resolución de origen a 30 FPS.
         source_video(&source, "2560x1440", "60", 1.0);
         let probe = probe(&source).unwrap();
         assert_eq!((probe.width, probe.height, probe.fps), (2560, 1440, 60.0));
@@ -583,7 +589,14 @@ mod tests {
             .iter()
             .map(|variant| (variant.width, variant.height, variant.file.as_str()))
             .collect();
-        assert_eq!(sizes, [(1280, 720, "720.mp4"), (1920, 1080, "1080.mp4")]);
+        assert_eq!(
+            sizes,
+            [
+                (1280, 720, "720.mp4"),
+                (1920, 1080, "1080.mp4"),
+                (2560, 1440, "original.mp4")
+            ]
+        );
         assert_eq!(reported.last(), Some(&1.0));
         assert!(reported.windows(2).all(|pair| pair[0] <= pair[1]));
         for variant in &manifest.variants {
@@ -611,7 +624,7 @@ mod tests {
             let manifest = normalize(&source, &output, &probe, |_| {}).unwrap();
             assert_eq!(
                 manifest.variants.len(),
-                if size == "640x360" { 1 } else { 2 }
+                if size == "640x360" { 1 } else { 3 }
             );
             let first = &manifest.variants[0];
             assert_eq!((first.width, first.height), expected, "{size}");
