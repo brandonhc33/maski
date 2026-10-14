@@ -3,11 +3,7 @@ import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
 async function mockTauri(page, { modelAvailable = true, withProfile = true, system: systemOverrides = {} } = {}) {
-  await page.route("http://asset.localhost/**", (route) => {
-    const video = decodeURIComponent(route.request().url()).endsWith(".mp4");
-    return route.fulfill({ contentType: video ? "video/mp4" : "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" },
-      body: video ? readFileSync(new URL("./fixtures/preview.mp4", import.meta.url)) : '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' });
-  });
+  await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
   await page.addInitScript(({ modelAvailable, withProfile, systemOverrides }) => {
     const callbacks = new Map();
     const listeners = new Map();
@@ -84,9 +80,9 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
             window.__MASKI_TEST__.emit("background-import-progress", { uploadId: args.uploadId, stage: "normalizing", fraction: 0.4 });
             if (window.__MASKI_TEST__.holdImport) await new Promise((resolve) => { window.__MASKI_TEST__.releaseImport = resolve; });
             if (window.__MASKI_TEST__.failVideo) throw "El video dura 62 s; el máximo es 60 s";
-            return { id: "bg-video.video", name: "Parque", kind: "video", videoHeights: window.__MASKI_TEST__.videoOnly720 ? [720] : [720, 1080], durationSeconds: 12, thumbnailPath: "/library/thumbnails/bg-video.png", previewPath: "/library/bg-video.video/1080.mp4", videoVariants: [
-              { resolution: "720", width: 1280, height: 720, path: "/library/bg-video.video/720.mp4" },
-              ...window.__MASKI_TEST__.videoOnly720 ? [] : [{ resolution: "1080", width: 1920, height: 1080, path: "/library/bg-video.video/1080.mp4" }],
+            return { id: "bg-video.video", name: "Parque", kind: "video", videoHeights: window.__MASKI_TEST__.videoOnly720 ? [720] : [720, 1080], durationSeconds: 12, thumbnailPath: "/library/thumbnails/bg-video.png", videoVariants: [
+              { resolution: "720", width: 1280, height: 720 },
+              ...window.__MASKI_TEST__.videoOnly720 ? [] : [{ resolution: "1080", width: 1920, height: 1080 }],
             ] };
           }
           case "delete_background_image": return;

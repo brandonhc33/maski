@@ -89,10 +89,10 @@ export async function setProcessingOptions(options: ProcessingOptions): Promise<
   return invoke("set_processing_options", { options });
 }
 
-type StoredBackgroundAsset = Omit<BackgroundAsset, "dataUrl" | "previewUrl" | "videoVariants"> & { thumbnailPath: string; previewPath: string; videoVariants: { resolution: string; width: number; height: number; path: string }[] };
+type StoredBackgroundAsset = Omit<BackgroundAsset, "dataUrl"> & { thumbnailPath: string };
 
 function backgroundFromStorage(asset: StoredBackgroundAsset): BackgroundAsset {
-  return { previewUrl: convertFileSrc(asset.previewPath ?? asset.thumbnailPath), videoVariants: (asset.videoVariants ?? []).map(({ path, ...variant }) => ({ ...variant, dataUrl: convertFileSrc(path) })), id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath), kind: asset.kind, videoHeights: asset.videoHeights, durationSeconds: asset.durationSeconds };
+  return { id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath), kind: asset.kind, videoHeights: asset.videoHeights, videoVariants: asset.videoVariants ?? [], durationSeconds: asset.durationSeconds };
 }
 
 export async function listBackgroundImages(): Promise<BackgroundAsset[]> {
@@ -108,8 +108,7 @@ export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> 
       id: `${Date.now()}-${file.name}`,
       name: file.name,
       dataUrl: URL.createObjectURL(file),
-      previewUrl: URL.createObjectURL(file), videoVariants: [],
-      kind: "image", videoHeights: [], durationSeconds: null,
+      kind: "image", videoHeights: [], videoVariants: [], durationSeconds: null,
     };
   }
   const asset = await invoke<StoredBackgroundAsset>("save_background_image", bytes, {

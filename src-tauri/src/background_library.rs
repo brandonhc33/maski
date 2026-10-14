@@ -120,7 +120,6 @@ fn asset(directory: &Path, id: &str, thumbnail: &Path) -> BackgroundAsset {
         id: id.into(),
         name,
         thumbnail_path: thumbnail.to_string_lossy().into_owned(),
-        preview_path: directory.join(id).to_string_lossy().into_owned(),
         video_variants: Vec::new(),
         kind: BackgroundKind::Image,
         video_heights: Vec::new(),
@@ -261,11 +260,7 @@ pub(crate) fn prepare_video(
         let frame =
             video_import::first_frame(&temporary.join(&first.file), first.width, first.height)?;
         let thumbnail = write_thumbnail(directory, &id, &frame)?;
-        Ok(video_metadata(
-            asset(directory, &id, &thumbnail),
-            &manifest,
-            &directory.join(&id),
-        ))
+        Ok(video_metadata(asset(directory, &id, &thumbnail), &manifest))
     })();
     match result {
         Ok(asset) => Ok((id, temporary, asset)),
@@ -277,11 +272,7 @@ pub(crate) fn prepare_video(
     }
 }
 
-fn video_metadata(
-    mut asset: BackgroundAsset,
-    manifest: &VideoManifest,
-    directory: &Path,
-) -> BackgroundAsset {
+fn video_metadata(mut asset: BackgroundAsset, manifest: &VideoManifest) -> BackgroundAsset {
     asset.kind = BackgroundKind::Video;
     asset.video_variants = manifest
         .variants
@@ -294,16 +285,8 @@ fn video_metadata(
                 .to_string(),
             width: variant.width,
             height: variant.height,
-            path: directory.join(&variant.file).to_string_lossy().into_owned(),
         })
         .collect();
-    if let Some(best) = asset
-        .video_variants
-        .iter()
-        .max_by_key(|variant| variant.width as u64 * variant.height as u64)
-    {
-        asset.preview_path = best.path.clone();
-    }
     // Las opciones describen las cajas máximas, también en videos verticales.
     asset.video_heights = manifest
         .variants
@@ -339,11 +322,7 @@ fn video_asset(directory: &Path, id: &str) -> Result<BackgroundAsset, String> {
         let frame = video_import::first_frame(&first.path, dimensions.width, dimensions.height)?;
         write_thumbnail(directory, id, &frame)?;
     }
-    Ok(video_metadata(
-        asset(directory, id, &thumbnail),
-        &manifest,
-        &path,
-    ))
+    Ok(video_metadata(asset(directory, id, &thumbnail), &manifest))
 }
 
 #[cfg(test)]
@@ -407,8 +386,6 @@ mod tests {
             ),
             (64, 36)
         );
-        assert_eq!(assets[0].preview_path, assets[0].video_variants[0].path);
-        assert!(Path::new(&assets[0].preview_path).is_file());
         assert!((assets[0].duration_seconds.unwrap() - 0.4).abs() < 0.05);
         fs::remove_file(&saved.thumbnail_path).unwrap();
         assert_eq!(list(&directory.0).unwrap().len(), 1);

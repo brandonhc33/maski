@@ -6,7 +6,6 @@ pub struct BackgroundAsset {
     pub id: String,
     pub name: String,
     pub thumbnail_path: String,
-    pub preview_path: String,
     pub video_variants: Vec<BackgroundVideoVariant>,
     pub kind: BackgroundKind,
     pub video_heights: Vec<u32>,
@@ -19,7 +18,6 @@ pub struct BackgroundVideoVariant {
     pub resolution: String,
     pub width: u32,
     pub height: u32,
-    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

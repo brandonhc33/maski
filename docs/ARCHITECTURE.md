@@ -305,8 +305,10 @@ generan miniatura al primer listado sin cambiar sus ids. El id conserva letras
 y números Unicode del nombre (también diacríticos combinantes NFD), hasta 80
 caracteres y 160 bytes para respetar NAME_MAX; el resto pasa a `_`.
 
-El listado devuelve rutas de miniaturas; React usa `convertFileSrc`, carga
-diferida y `crossOrigin="anonymous"`. WebKitGTK exige la petición CORS explícita
+El listado devuelve rutas de miniaturas y, en los videos, las dimensiones de
+cada variante para rotular la calidad; React usa `convertFileSrc`, carga
+diferida y `crossOrigin="anonymous"`. El panel Fondo no reproduce originales
+ni videos: sólo muestra miniaturas. WebKitGTK exige la petición CORS explícita
 para cargar `asset://` desde el origen HTTP de Vite; Tauri ya devuelve
 `Access-Control-Allow-Origin` para el origen de la ventana. La comprobación está
 en `validation/2026-10-08-thumbnail-loading.md`.
@@ -314,7 +316,7 @@ La primera consulta se lanza junto al refresco inicial, pero cámaras,
 modelos y perfiles no la esperan: una migración larga sólo mantiene la
 biblioteca en «Cargando» e impide importar hasta terminar. Sin perfil, el
 primer fondo se elige al recibir el listado. El protocolo de assets sólo
-expone la carpeta de miniaturas, no los originales. La CSP de producción
+expone `backgrounds/thumbnails`, no los originales ni las variantes de video. La CSP de producción
 permite recursos locales, IPC e imágenes asset/data/blob, sin scripts inline
 ni eval; desarrollo tiene una política separada para Vite/HMR. En escritorio
 la WebView carga Vite directamente y Tauri no puede inyectar `devCsp` (sólo

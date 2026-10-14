@@ -17,8 +17,7 @@ export type BackgroundAsset = {
   id: string;
   name: string;
   dataUrl: string;
-  previewUrl: string;
-  videoVariants: { resolution: string; width: number; height: number; dataUrl: string }[];
+  videoVariants: { resolution: string; width: number; height: number }[];
   kind: "image" | "video";
   videoHeights: number[];
   durationSeconds: number | null;
