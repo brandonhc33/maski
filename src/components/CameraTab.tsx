@@ -1,4 +1,4 @@
-import { Camera, Gauge, SunMedium } from "lucide-react";
+import { Camera, FlipHorizontal2, Gauge, SunMedium } from "lucide-react";
 import type { ProfilesController } from "../hooks/useProfiles";
 import type { CameraBrightnessMode } from "../lib/types";
 import { ControlSlider } from "./ControlSlider";
@@ -14,6 +14,11 @@ export function CameraTab({ profiles }: { profiles: ProfilesController }) {
   const brightnessMode = brightnessModes.find((mode) => mode.value === options.cameraBrightnessMode) ?? brightnessModes[0];
   return <section className="panel-section">
     <div className="section-title"><Camera size={18} /><h2>Imagen de la cámara</h2></div>
+    <button type="button" className={options.mirrorCamera ? "mirror-button active" : "mirror-button"}
+      onClick={() => updateOptions({ mirrorCamera: !options.mirrorCamera })} aria-pressed={options.mirrorCamera}
+      title="Invertir horizontalmente la cámara y su recorte">
+      <FlipHorizontal2 size={17} /><span><strong>Espejar cámara</strong><small>Invierte la cámara y su recorte.</small></span><b>{options.mirrorCamera ? "Sí" : "No"}</b>
+    </button>
     <div className="field-group">
       <label className="field-header" htmlFor="camera-brightness-mode"><span><SunMedium size={13} /> Brillo de la webcam</span></label>
       <select id="camera-brightness-mode" value={brightnessMode.value} aria-describedby="camera-brightness-help"

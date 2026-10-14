@@ -3,7 +3,11 @@ import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
 async function mockTauri(page, { modelAvailable = true, withProfile = true, system: systemOverrides = {} } = {}) {
-  await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
+  await page.route("http://asset.localhost/**", (route) => {
+    const video = decodeURIComponent(route.request().url()).endsWith(".mp4");
+    return route.fulfill({ contentType: video ? "video/mp4" : "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" },
+      body: video ? readFileSync(new URL("./fixtures/preview.mp4", import.meta.url)) : '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' });
+  });
   await page.addInitScript(({ modelAvailable, withProfile, systemOverrides }) => {
     const callbacks = new Map();
     const listeners = new Map();
@@ -16,7 +20,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
     const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
-    let engine = { state: "idle", selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
+    let engine = { state: "idle", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
@@ -80,7 +84,10 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
             window.__MASKI_TEST__.emit("background-import-progress", { uploadId: args.uploadId, stage: "normalizing", fraction: 0.4 });
             if (window.__MASKI_TEST__.holdImport) await new Promise((resolve) => { window.__MASKI_TEST__.releaseImport = resolve; });
             if (window.__MASKI_TEST__.failVideo) throw "El video dura 62 s; el máximo es 60 s";
-            return { id: "bg-video.video", name: "Parque", kind: "video", videoHeights: window.__MASKI_TEST__.videoOnly720 ? [720] : [720, 1080], durationSeconds: 12, thumbnailPath: "/library/thumbnails/bg-video.png" };
+            return { id: "bg-video.video", name: "Parque", kind: "video", videoHeights: window.__MASKI_TEST__.videoOnly720 ? [720] : [720, 1080], durationSeconds: 12, thumbnailPath: "/library/thumbnails/bg-video.png", previewPath: "/library/bg-video.video/1080.mp4", videoVariants: [
+              { resolution: "720", width: 1280, height: 720, path: "/library/bg-video.video/720.mp4" },
+              ...window.__MASKI_TEST__.videoOnly720 ? [] : [{ resolution: "1080", width: 1920, height: 1080, path: "/library/bg-video.video/1080.mp4" }],
+            ] };
           }
           case "delete_background_image": return;
           case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet];
@@ -100,7 +107,8 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
             return store;
           }
           case "start_engine": engine = { ...engine, state: "running", selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
-          case "stop_engine": engine = { ...engine, state: "idle", cameraConnected: false, fps: 0, message: "Motor detenido" }; return engine;
+          case "stop_engine": engine = { ...engine, state: "idle", standby: false, cameraConnected: false, fps: 0, message: "Motor detenido" }; return engine;
+          case "set_standby": engine = { ...engine, standby: args.enabled, message: args.enabled ? "En espera · cámara virtual activa con el fondo de pausa" : "Cámara reanudada · efectos activos" }; return engine;
           case "select_model": system.activeModelId = args.modelId; return { ...model, id: args.modelId };
           default: throw new Error(`IPC inesperado: ${command}`);
         }
@@ -120,6 +128,10 @@ async function assertWindowFits(page) {
       documentScroll: document.documentElement.scrollHeight - window.innerHeight,
       footerBottom: footer.bottom,
       buttonBottom: start.bottom,
+      buttonLeft: start.left,
+      buttonRight: start.right,
+      captureLeft: document.querySelector(".capture-controls").getBoundingClientRect().left,
+      captureRight: document.querySelector(".capture-controls").getBoundingClientRect().right,
       height: window.innerHeight,
     };
   });
@@ -128,6 +140,31 @@ async function assertWindowFits(page) {
   expect(metrics.documentScroll).toBe(0);
   expect(metrics.footerBottom).toBeLessThanOrEqual(metrics.height);
   expect(metrics.buttonBottom).toBeLessThan(metrics.footerBottom);
+  expect(metrics.buttonLeft).toBeGreaterThanOrEqual(metrics.captureLeft);
+  expect(metrics.buttonRight).toBeLessThanOrEqual(metrics.captureRight);
+}
+
+async function assertBackgroundPanelFits(page) {
+  await expect(page.locator(".background-preview")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Imagen o video de espera" })).toHaveCount(0);
+  const metrics = await page.locator(".background-panel").evaluate((panel) => {
+    const bounds = panel.getBoundingClientRect();
+    const grid = panel.querySelector(".background-grid").getBoundingClientRect();
+    return {
+      extraScroll: panel.scrollHeight - panel.clientHeight,
+      scrollTop: panel.scrollTop,
+      gridHeight: grid.height,
+      gridBottom: grid.bottom,
+      panelBottom: bounds.bottom,
+      controlsVisible: [...panel.querySelectorAll(".background-library > label, .background-library > button")]
+        .every((element) => { const rect = element.getBoundingClientRect(); return rect.top >= bounds.top && rect.bottom <= bounds.bottom; }),
+    };
+  });
+  expect(metrics.extraScroll).toBe(0);
+  expect(metrics.scrollTop).toBe(0);
+  expect(metrics.controlsVisible).toBe(true);
+  expect(metrics.gridHeight).toBeGreaterThanOrEqual(50);
+  expect(metrics.gridBottom).toBeLessThanOrEqual(metrics.panelBottom);
 }
 
 for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
@@ -138,6 +175,7 @@ for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
     await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
     await expect(page.locator(".background-tile")).toHaveCount(30);
     await assertWindowFits(page);
+    await assertBackgroundPanelFits(page);
     await page.getByRole("button", { name: "Iniciar cámara" }).click();
     await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
     await assertWindowFits(page);
@@ -150,6 +188,10 @@ for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
     await page.locator(".background-grid").evaluate((element) => element.scrollTop = element.scrollHeight);
     await page.getByRole("button", { name: "Fondo 29", exact: true }).click();
     await expect(page.getByRole("button", { name: "Fondo 29", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await assertBackgroundPanelFits(page);
+    await page.getByRole("tab", { name: "En espera", exact: true }).click();
+    await assertBackgroundPanelFits(page);
+    await page.getByRole("tab", { name: "Habitual", exact: true }).click();
     for (const name of ["Recorte", "Cámara", "Fondo"]) {
       await page.getByRole("tab", { name, exact: true }).click();
       await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
@@ -286,6 +328,53 @@ test("editar permite cancelar, valida el nombre y conserva los errores para rein
   await expect(select.locator("option:checked")).toHaveText("Trabajo");
 });
 
+test("el espejo de cámara se guarda y cambia en vivo independientemente de composición y fondos", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
+  const composition = page.getByRole("button", { name: /^Espejar composición/ });
+  const background = page.getByRole("button", { name: /^Espejar fondo/ });
+  await expect(composition).toHaveAttribute("aria-pressed", "false");
+  await background.click();
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: "Fondo 1", exact: true }).click();
+  await background.click();
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const camera = page.getByRole("button", { name: /^Espejar cámara/ });
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(composition).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await composition.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_processing_options").at(-1)?.args.options))
+    .toMatchObject({ mirrorComposition: true, mirrorCamera: true, mirrorBackground: true, mirrorStandbyBackground: true });
+  await camera.click();
+  await expect(composition).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile))
+    .toMatchObject({ mirrorComposition: true, mirrorCamera: false, mirrorBackground: true, mirrorStandbyBackground: true });
+  await page.getByRole("button", { name: "Actualizar todo", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Actualizar todo", exact: true })).toBeEnabled();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await expect(composition).toHaveAttribute("aria-pressed", "true");
+  await camera.click();
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.mirrorCamera)).toBe(true);
+  await page.getByRole("button", { name: "Actualizar todo", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Actualizar todo", exact: true })).toBeEnabled();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "Fondo", exact: true }).click();
+  await expect(background).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await expect(background).toHaveAttribute("aria-pressed", "true");
+  await assertWindowFits(page);
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
+  expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
+});
+
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
@@ -297,7 +386,7 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   await expect(page.getByRole("button", { name: /Fluidez/ })).toContainText("Exposición automática");
   await page.getByRole("button", { name: /Fluidez/ }).click();
   await expect(page.getByRole("button", { name: /Fluidez/ })).toContainText("exposición fija");
-  await page.getByRole("button", { name: /Espejar No/ }).click();
+  await page.getByRole("button", { name: /^Espejar cámara/ }).click();
   const webcamBrightness = page.getByRole("combobox", { name: "Brillo de la webcam" });
   await expect(webcamBrightness).toHaveValue("camera");
   await expect(page.getByRole("slider", { name: "Nivel de brillo de la webcam" })).toHaveCount(0);
@@ -327,7 +416,7 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
       profile: calls.filter((call) => call.command === "save_profile").at(-1).args.profile,
       start: calls.find((call) => call.command === "start_engine").args };
   });
-  expect(payloads.options).toMatchObject({ brightness: 120, prioritizeFrameRate: true, mirrorCamera: true, backgroundId: "bg-0", segmentationQuality: "detail", cameraBrightnessMode: "auto", cameraBrightness: 70 });
+  expect(payloads.options).toMatchObject({ brightness: 120, prioritizeFrameRate: true, mirrorComposition: false, mirrorCamera: true, backgroundId: "bg-0", segmentationQuality: "detail", cameraBrightnessMode: "auto", cameraBrightness: 70 });
   for (const [key, value] of Object.entries(payloads.options)) expect(payloads.profile[key]).toEqual(value);
   expect(payloads.start).toEqual({ cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" });
   await expect(page.getByRole("combobox", { name: "Resolución" })).toBeDisabled();
@@ -549,14 +638,14 @@ test("importar un video usa fragmentos, muestra progreso y guarda la variante po
   ]);
   await page.evaluate(() => window.__MASKI_TEST__.releaseImport());
   await expect(page.getByLabel("Video, 12 segundos", { exact: true })).toHaveText("0:12");
-  const resolution = page.getByRole("combobox", { name: "Resolución del video" });
+  const resolution = page.getByRole("combobox", { name: "Calidad del video" });
   await expect(resolution).toHaveValue("auto");
   await assertWindowFits(page);
   await resolution.selectOption("1080");
-  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "save_profile").at(-1).args.profile.videoResolution)).toBe("1080");
-  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "set_processing_options").at(-1).args.options.videoResolution)).toBe("1080");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "save_profile").at(-1)?.args.profile.videoResolution)).toBe("1080");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "set_processing_options").at(-1)?.args.options.videoResolution)).toBe("1080");
   await resolution.selectOption("720");
-  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "save_profile").at(-1).args.profile.videoResolution)).toBe("720");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "save_profile").at(-1)?.args.profile.videoResolution)).toBe("720");
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command, args }) => command === "plugin:event|unlisten" && args.event === "background-import-progress").length)).toBe(1);
 });
 
@@ -568,11 +657,11 @@ test("un video sin variante 1080 la deshabilita y un fallo de importación permi
   await page.evaluate(() => window.__MASKI_TEST__.failVideo = true);
   await page.locator('input[type="file"]').setInputFiles(file);
   await expect(page.getByRole("alert")).toHaveText("El video dura 62 s; el máximo es 60 s");
-  await expect(page.getByRole("combobox", { name: "Resolución del video" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Calidad del video" })).toHaveCount(0);
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.some(({ command, args }) => command === "cancel_video_upload" && args.uploadId === 42))).toBe(true);
   await page.evaluate(() => { window.__MASKI_TEST__.failVideo = false; window.__MASKI_TEST__.videoOnly720 = true; });
   await page.locator('input[type="file"]').setInputFiles(file);
-  const resolution = page.getByRole("combobox", { name: "Resolución del video" });
+  const resolution = page.getByRole("combobox", { name: "Calidad del video" });
   await expect(resolution).toBeVisible();
   await expect(resolution.locator('option[value="1080"]')).toHaveAttribute("disabled", "");
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -587,7 +676,7 @@ for (const extension of ["gif", "webp"]) {
       name: `Animación.${extension}`, mimeType: `image/${extension}`,
       buffer: readFileSync(new URL(`./fixtures/variable-delays.${extension}`, import.meta.url)),
     });
-    await expect(page.getByRole("combobox", { name: "Resolución del video" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Calidad del video" })).toBeVisible();
     const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
     expect(calls.some(({ command, args }) => command === "import_background_video" && args.fileName === `Animación.${extension}`)).toBe(true);
     expect(calls.some(({ command }) => command === "save_background_image")).toBe(false);
@@ -606,5 +695,195 @@ test("WebP estático conserva la importación de imagen", async ({ page }) => {
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
   expect(calls.some(({ command }) => command === "save_background_image")).toBe(true);
   expect(calls.some(({ command }) => command === "begin_video_upload")).toBe(false);
-  await expect(page.getByRole("combobox", { name: "Resolución del video" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Calidad del video" })).toHaveCount(0);
+});
+
+
+test("pausa con un segundo fondo y reanuda sin detener el servicio", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fondo oscuro", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const pause = page.getByRole("button", { name: "Pausar cámara", exact: true });
+  const resume = page.getByRole("button", { name: "Reanudar cámara", exact: true });
+  const dot = page.locator(".preview-badge > span");
+  await expect(pause).toBeDisabled();
+  await expect(pause).toHaveCSS("opacity", "0.5");
+  await expect(pause).toHaveCSS("cursor", "not-allowed");
+  await pause.hover();
+  await expect(pause).toHaveCSS("background-color", "rgb(56, 40, 25)");
+  await expect(dot).toHaveCSS("background-color", "rgb(133, 139, 153)");
+  await page.getByRole("button", { name: "Fondo 1", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fondo 1", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
+  await expect(dot).toHaveCSS("background-color", "rgb(101, 232, 154)");
+  await expect(pause).toHaveCSS("color", "rgb(255, 192, 120)");
+  await pause.hover();
+  await expect(pause).toHaveCSS("background-color", "rgb(75, 50, 28)");
+  await page.keyboard.press("Tab");
+  await pause.focus();
+  await expect(pause).toHaveCSS("outline-color", "rgb(244, 166, 69)");
+  await expect(pause).toHaveCSS("outline-style", "solid");
+  await pause.click();
+  await expect(page.getByText("EN ESPERA · SEÑAL ACTIVA", { exact: true })).toBeVisible();
+  await expect(dot).toHaveCSS("background-color", "rgb(244, 166, 69)");
+  await expect(resume).toHaveAttribute("aria-pressed", "true");
+  await expect(resume).toHaveCSS("color", "rgb(131, 229, 170)");
+  await resume.hover();
+  await expect(resume).toHaveCSS("background-color", "rgb(28, 62, 44)");
+  await page.keyboard.press("Tab");
+  await resume.focus();
+  await expect(resume).toHaveCSS("outline-color", "rgb(67, 218, 126)");
+  await expect(resume).toHaveCSS("outline-style", "solid");
+  await expect(page.getByRole("button", { name: "Detener cámara", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Detener cámara", exact: true })).toHaveCSS("background-color", "rgb(206, 76, 98)");
+  await assertWindowFits(page);
+  await page.screenshot({ path: "/tmp/maski-standby-ui.png" });
+  await page.getByRole("button", { name: "Reanudar cámara", exact: true }).click();
+  await expect(page.getByText("EFECTOS NATIVOS ACTIVOS", { exact: true })).toBeVisible();
+  await expect(dot).toHaveCSS("background-color", "rgb(101, 232, 154)");
+  await expect(pause).toHaveCSS("color", "rgb(255, 192, 120)");
+  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
+  expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
+  expect(calls.filter((call) => call.command === "set_standby").map((call) => call.args.enabled)).toEqual([true, false]);
+  expect(calls.filter((call) => call.command === "set_processing_options").at(-1).args.options).toMatchObject({ backgroundId: "bg-0", standbyBackgroundId: "bg-1" });
+});
+
+test("importa un video de espera sin cambiar el fondo habitual y sincroniza la pausa del tray", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
+  await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Calidad del video")).toHaveValue("original");
+  await page.getByRole("button", { name: "Fondo oscuro", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fondo oscuro", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByLabel("Calidad del video")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.standbyBackgroundId)).toBe(null);
+  await page.getByTitle("Parque", { exact: true }).click();
+  await expect(page.getByLabel("Calidad del video")).toHaveValue("original");
+  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
+  await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
+    state: "running", standby: true, selectedCamera: "/dev/video0", virtualCamera: "/dev/video10",
+    cameraConnected: true, consumerConnected: true, fps: 30, latency: {}, backend: "RVM CUDA", message: "En espera",
+  }));
+  await expect(page.getByRole("button", { name: "Reanudar cámara", exact: true })).toBeEnabled();
+  await expect(page.getByText("EN ESPERA · SEÑAL ACTIVA", { exact: true })).toBeVisible();
+  await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(244, 166, 69)");
+  await expect(page.getByRole("button", { name: "Reanudar cámara", exact: true })).toHaveCSS("color", "rgb(131, 229, 170)");
+  await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
+    state: "running", standby: false, selectedCamera: "/dev/video0", virtualCamera: "/dev/video10",
+    cameraConnected: true, consumerConnected: true, fps: 30, latency: {}, backend: "RVM CUDA", message: "Cámara reanudada",
+  }));
+  await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toHaveCSS("color", "rgb(255, 192, 120)");
+  await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(101, 232, 154)");
+  await page.getByRole("button", { name: "Detener cámara", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toBeDisabled();
+  await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(133, 139, 153)");
+});
+
+test("la vista previa conserva el frame anterior hasta decodificar el siguiente y descarta cargas ocultas", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
+  const image = page.locator(".effect-preview");
+  const frame = (color) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="${color}"/></svg>`);
+  const first = frame("red");
+  const second = frame("blue");
+  await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), first);
+  await expect(image).toHaveAttribute("src", first);
+  await page.evaluate(() => {
+    const decode = Image.prototype.decode;
+    window.__MASKI_TEST__.previewDecodes = 0;
+    Image.prototype.decode = async function () {
+      if (window.__MASKI_TEST__.holdPreview) {
+        window.__MASKI_TEST__.holdPreview = false;
+        await new Promise((resolve) => { window.__MASKI_TEST__.releasePreview = resolve; });
+      }
+      try { return await decode.call(this); }
+      finally { window.__MASKI_TEST__.previewDecodes += 1; }
+    };
+    window.__MASKI_TEST__.holdPreview = true;
+  });
+  await page.getByRole("button", { name: "Pausar cámara", exact: true }).click();
+  await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), second);
+  await expect(image).toHaveAttribute("src", first);
+  await page.evaluate(() => window.__MASKI_TEST__.releasePreview());
+  await expect(image).toHaveAttribute("src", second);
+  await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: "data:image/jpeg;base64,invalid", width: 640, height: 480 }));
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.previewDecodes)).toBe(2);
+  await expect(image).toHaveAttribute("src", second);
+  await page.evaluate((dataUrl) => {
+    window.__MASKI_TEST__.holdPreview = true;
+    window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 });
+    window.__MASKI_TEST__.emit("gui-visibility-changed", false);
+    window.__MASKI_TEST__.releasePreview();
+  }, first);
+  await expect(image).not.toHaveAttribute("src");
+  await page.evaluate(() => window.__MASKI_TEST__.emit("gui-visibility-changed", true));
+  await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), second);
+  await expect(image).toHaveAttribute("src", second);
+});
+
+
+test("los subpaneles conservan calidad y espejo independientes con opciones visibles sin scroll del panel", async ({ page }) => {
+  const csp = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.security.csp;
+  await page.route("http://127.0.0.1:1432/", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": csp } });
+  });
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  const mirror = page.getByRole("button", { name: /^Espejar fondo/ });
+  await expect(mirror).toBeDisabled();
+  await expect(mirror).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
+  const quality = page.getByLabel("Calidad del video");
+  await expect(quality).toHaveValue("original");
+  await expect(quality.locator('option[value="original"]')).toHaveText("Máxima · 1920×1080");
+  await expect(mirror).toBeEnabled();
+  await mirror.click();
+  await expect(mirror).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".background-panel video")).toHaveCount(0);
+  await assertBackgroundPanelFits(page);
+  await quality.selectOption("720");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.standbyVideoResolution)).toBe("720");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.mirrorStandbyBackground)).toBe(true);
+  await page.screenshot({ path: "/tmp/maski-background-subtabs.png" });
+  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await expect(mirror).toHaveAttribute("aria-pressed", "false");
+  await mirror.click();
+  await page.getByTitle("Parque", { exact: true }).click();
+  await expect(quality).toHaveValue("auto");
+  await assertBackgroundPanelFits(page);
+  await quality.selectOption("1080");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.videoResolution)).toBe("1080");
+  await page.getByRole("tab", { name: "Habitual", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "En espera", exact: true })).toBeFocused();
+  await expect(quality).toHaveValue("720");
+  await expect(mirror).toHaveAttribute("aria-pressed", "true");
+  await mirror.click();
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile)).toMatchObject({ mirrorBackground: true, mirrorStandbyBackground: false });
+  await assertBackgroundPanelFits(page);
+  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await expect(quality).toHaveValue("1080");
+  await expect(mirror).toHaveAttribute("aria-pressed", "true");
+  await assertBackgroundPanelFits(page);
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "set_processing_options").at(-1).args.options).toMatchObject({ mirrorBackground: true, mirrorStandbyBackground: false });
+  expect(calls.some((call) => call.command === "start_engine" || call.command === "set_standby")).toBe(false);
+  await assertWindowFits(page);
 });

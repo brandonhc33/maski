@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, virtualCameraCommand } from "../lib/api";
+import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
 import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
 const initialEngine: EngineStatus = {
-  state: "idle", selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
+  state: "idle", standby: false, selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
   latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },
   backend: "NoopSegmenter", message: "Motor detenido",
 };
@@ -98,7 +98,37 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let disposed = false;
+    let previewVisible = true;
+    let previewGeneration = 0;
+    let decodingPreview = false;
+    let pendingPreview: string | null = null;
     const stops: (() => void)[] = [];
+    function clearPreview() {
+      previewGeneration += 1;
+      pendingPreview = null;
+      previewImageRef.current?.removeAttribute("src");
+    }
+    async function displayPreview() {
+      if (decodingPreview) return;
+      decodingPreview = true;
+      try {
+        // Un frame decodificándose y sólo el último pendiente: sin acumular
+        // imágenes ni borrar la anterior durante la carga del siguiente JPEG.
+        while (!disposed && previewVisible && pendingPreview !== null) {
+          const source = pendingPreview;
+          pendingPreview = null;
+          const generation = previewGeneration;
+          const image = new Image();
+          image.src = source;
+          try {
+            await image.decode();
+            if (!disposed && previewVisible && generation === previewGeneration && previewImageRef.current) {
+              previewImageRef.current.src = source;
+            }
+          } catch { /* Un frame incompleto conserva la última vista válida. */ }
+        }
+      } finally { decodingPreview = false; }
+    }
     function track(promise: Promise<() => void>) {
       void promise.then((stop) => { if (disposed) stop(); else stops.push(stop); })
         .catch((error) => { if (!disposed) setPreviewError(String(error)); });
@@ -113,17 +143,22 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       if (!disposed && payload.modelId === downloadingModelId.current) setDownloadProgress(payload);
     }));
     track(listen<{ dataUrl: string; width: number; height: number }>("native-preview-frame", ({ payload }) => {
-      if (!disposed && previewImageRef.current) previewImageRef.current.src = payload.dataUrl;
+      if (!disposed && previewVisible) {
+        pendingPreview = payload.dataUrl;
+        void displayPreview();
+      }
     }));
     track(listen<EngineStatus>("engine-status-changed", ({ payload }) => {
       if (disposed) return;
       setEngine(payload);
-      if (payload.state !== "running" && previewImageRef.current) previewImageRef.current.removeAttribute("src");
+      if (payload.state !== "running") clearPreview();
     }));
     track(listen<boolean>("gui-visibility-changed", ({ payload }) => {
-      if (!disposed && !payload && previewImageRef.current) previewImageRef.current.removeAttribute("src");
+      if (disposed) return;
+      previewVisible = payload;
+      if (!payload) clearPreview();
     }));
-    return () => { disposed = true; stops.forEach((stop) => stop()); };
+    return () => { disposed = true; clearPreview(); stops.forEach((stop) => stop()); };
   }, [reconcileDevices]);
 
   // La consulta depende del dispositivo; al terminar valida la selección actual.
@@ -180,6 +215,15 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       }
     } finally { setOperationBusy(false); }
   }
+  async function toggleStandby() {
+    if (!previewActive || operationBusy) return;
+    setOperationBusy(true);
+    setPreviewError("");
+    try {
+      setEngine(await setStandby(!engine.standby));
+    } catch (error) { setPreviewError(errorMessage(error, "No se pudo cambiar el modo de espera.")); }
+    finally { setOperationBusy(false); }
+  }
   async function changeModel(modelId: string) {
     if (!modelId || modelId === camera.modelId) return;
     // Elegir un modelo sin descargar pide aceptar su licencia y lo descarga.
@@ -229,6 +273,6 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     ? undefined : models.find((model) => !model.available && model.compatible);
   return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
-    refresh, refreshDevices, togglePreview, changeModel, downloadAvailableModel, downloadableModel };
+    refresh, refreshDevices, togglePreview, toggleStandby, changeModel, downloadAvailableModel, downloadableModel };
 }
 export type EngineController = ReturnType<typeof useEngine>;

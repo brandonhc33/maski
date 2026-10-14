@@ -1,4 +1,4 @@
-import { FlipHorizontal2, Play, RefreshCw, Square } from "lucide-react";
+import { FlipHorizontal2, Pause, Play, RefreshCw, Square } from "lucide-react";
 import type { EngineController } from "../hooks/useEngine";
 import type { ProfilesController } from "../hooks/useProfiles";
 
@@ -26,15 +26,23 @@ export function CaptureControls({ profiles, runtime }: { profiles: ProfilesContr
           {frameRateOptions.map((fps) => <option key={fps} value={fps}>{fps}</option>)}
         </select>
       </label>
-      <button className={options.mirrorCamera ? "mirror-button active" : "mirror-button"} onClick={() => updateOptions({ mirrorCamera: !options.mirrorCamera })} aria-pressed={options.mirrorCamera}>
-        <FlipHorizontal2 size={15} /><span><strong>Espejar</strong></span><b>{options.mirrorCamera ? "Sí" : "No"}</b>
+      <button type="button" className={options.mirrorComposition ? "mirror-button active" : "mirror-button"}
+        onClick={() => updateOptions({ mirrorComposition: !options.mirrorComposition })} aria-pressed={options.mirrorComposition}
+        title="Invertir toda la imagen publicada, incluido el fondo de espera">
+        <FlipHorizontal2 size={15} /><span><strong>Espejar composición</strong></span><b>{options.mirrorComposition ? "Sí" : "No"}</b>
       </button>
     </div>
     <div className="capture-summary">
       <span className={formatsError ? "field-error" : "field-help"} title={formatsError}>
         {formatsBusy ? "Consultando formatos V4L2…" : formatsError || (selectedPixelFormats.length ? `Formatos: ${selectedPixelFormats.join(" / ")}` : "Selecciona un modo de captura.")}
       </span>
-      <button className={`primary-button ${previewActive ? "danger" : ""}`} onClick={() => void runtime.togglePreview()} disabled={!camera.cameraPath || operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
+      <button className={`secondary-button pause-button ${runtime.engine.standby ? "resume" : "pause"}`} onClick={() => void runtime.toggleStandby()}
+        disabled={!previewActive || operationBusy || runtime.modelSwitching} aria-pressed={runtime.engine.standby}
+        title="Muestra el fondo de espera y mantiene la cámara virtual activa">
+        {runtime.engine.standby ? <Play size={15} /> : <Pause size={15} />}
+        {runtime.engine.standby ? "Reanudar cámara" : "Pausar cámara"}
+      </button>
+      <button className={`primary-button ${previewActive ? "danger" : ""}`} onClick={() => void runtime.togglePreview()} disabled={(!previewActive && !camera.cameraPath) || operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
         {previewActive ? <Square size={16} /> : <Play size={16} />}
         {operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping" ? "Espera…" : previewActive ? "Detener cámara" : "Iniciar cámara"}
       </button>

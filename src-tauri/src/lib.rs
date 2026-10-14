@@ -22,8 +22,8 @@ use commands::{
     delete_profile, download_model, export_diagnostics, get_engine_status, get_preferences,
     get_recent_errors, get_system_status, get_virtual_camera_command, import_background_video,
     list_background_images, list_models, list_video_devices, list_video_formats,
-    save_background_image, save_profile, select_model, set_processing_options, start_engine,
-    stop_engine,
+    save_background_image, save_profile, select_model, set_processing_options, set_standby,
+    start_engine, stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
@@ -70,6 +70,7 @@ pub fn run() {
             get_engine_status,
             start_engine,
             stop_engine,
+            set_standby,
             get_virtual_camera_command,
             list_models,
             download_model,

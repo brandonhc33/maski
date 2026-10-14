@@ -6,9 +6,20 @@ pub struct BackgroundAsset {
     pub id: String,
     pub name: String,
     pub thumbnail_path: String,
+    pub preview_path: String,
+    pub video_variants: Vec<BackgroundVideoVariant>,
     pub kind: BackgroundKind,
     pub video_heights: Vec<u32>,
     pub duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundVideoVariant {
+    pub resolution: String,
+    pub width: u32,
+    pub height: u32,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +47,7 @@ pub struct SystemStatus {
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
     pub state: EngineState,
+    pub standby: bool,
     pub selected_camera: Option<String>,
     pub virtual_camera: Option<String>,
     pub camera_connected: bool,
@@ -84,6 +96,7 @@ impl Default for EngineStatus {
     fn default() -> Self {
         Self {
             state: EngineState::Idle,
+            standby: false,
             selected_camera: None,
             virtual_camera: maski_linux::maski_virtual_camera(),
             camera_connected: false,

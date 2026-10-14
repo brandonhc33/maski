@@ -62,7 +62,7 @@ function App() {
             aria-selected={activeTab === tab} aria-controls="settings-panel" tabIndex={activeTab === tab ? 0 : -1}
             onClick={() => selectTab(tab)} onKeyDown={(event) => onTabKey(event, index)}>{tab}</button>)}
         </div>
-        <div id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tabs.indexOf(activeTab)}`} ref={panelRef} className="panel-scroll" tabIndex={0}>
+        <div id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tabs.indexOf(activeTab)}`} ref={panelRef} className={`panel-scroll ${activeTab === "Fondo" ? "background-panel" : ""}`} tabIndex={0}>
           {activeTab === "Fondo" && <BackgroundTab profiles={profiles} library={library} />}
           {activeTab === "Recorte" && <SegmentationTab profiles={profiles} runtime={runtime} />}
           {activeTab === "Cámara" && <CameraTab profiles={profiles} />}

@@ -244,7 +244,6 @@ impl VideoPlayer {
                     // Si falla un driver o el formato no es admitido, probar el
                     // siguiente dispositivo y finalmente CPU, conservando el último frame.
                     if decoder == Decoder::Software {
-                        *latest.lock().unwrap() = None;
                         crate::diagnostics::record_error(&format!(
                             "Fondo de video: {}",
                             detail.unwrap_or_else(|| "el decodificador terminó sin frames".into())

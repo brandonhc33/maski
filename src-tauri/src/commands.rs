@@ -400,6 +400,8 @@ fn start_engine_locked(
             .engine
             .lock()
             .map_err(|_| "No se pudo bloquear el estado del motor")?;
+        state.standby.store(false, Ordering::Release);
+        engine.standby = false;
         engine.state = EngineState::Starting;
         engine.selected_camera = Some(camera_path.clone());
         engine.virtual_camera = Some(virtual_camera.clone());
@@ -439,6 +441,7 @@ fn start_engine_locked(
         settings: Arc::clone(&state.settings),
         engine: Arc::clone(&state.engine),
         preview_enabled: Arc::clone(&state.preview_enabled),
+        standby: Arc::clone(&state.standby),
         app: Some(app.clone()),
     }) {
         Ok(pipeline) => pipeline,
@@ -516,6 +519,8 @@ fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus,
         .engine
         .lock()
         .map_err(|_| "No se pudo bloquear el estado del motor")?;
+    state.standby.store(false, Ordering::Release);
+    engine.standby = false;
     engine.state = EngineState::Idle;
     engine.camera_connected = false;
     engine.consumer_connected = false;
@@ -654,11 +659,19 @@ pub struct ProcessingOptionsRequest {
     contrast: u8,
     background_id: Option<String>,
     #[serde(default)]
+    standby_background_id: Option<String>,
+    #[serde(default)]
     video_resolution: VideoResolution,
+    #[serde(default = "preferences::default_standby_video_resolution")]
+    standby_video_resolution: VideoResolution,
+    #[serde(default)]
+    mirror_composition: bool,
     #[serde(default)]
     mirror_camera: bool,
     #[serde(default)]
     mirror_background: bool,
+    #[serde(default)]
+    mirror_standby_background: bool,
     #[serde(default)]
     prioritize_frame_rate: bool,
     #[serde(default)]
@@ -681,9 +694,13 @@ impl From<&CameraProfile> for ProcessingOptionsRequest {
             brightness: profile.brightness,
             contrast: profile.contrast,
             background_id: profile.background_id.clone(),
+            standby_background_id: profile.standby_background_id.clone(),
             video_resolution: profile.video_resolution,
+            standby_video_resolution: profile.standby_video_resolution,
+            mirror_composition: profile.mirror_composition,
             mirror_camera: profile.mirror_camera,
             mirror_background: profile.mirror_background,
+            mirror_standby_background: profile.mirror_standby_background,
             prioritize_frame_rate: profile.prioritize_frame_rate,
             segmentation_quality: profile.segmentation_quality,
             camera_brightness_mode: profile.camera_brightness_mode,
@@ -778,41 +795,34 @@ fn prepare_processing_options(
         "transparent" => BackgroundSource::Transparent,
         "blur" => BackgroundSource::Blur,
         "color" => BackgroundSource::Color(parse_color(&options.color)?),
-        "image" => {
-            let id = options
+        "image" => load_background_source(
+            options
                 .background_id
-                .ok_or("Selecciona una imagen de fondo")?;
-            let directory = background_directory(app)?;
-            // Los videos de la biblioteca son carpetas `<id>.video`.
-            if Path::new(&id)
-                .extension()
-                .is_some_and(|extension| extension == VIDEO_EXTENSION)
-            {
-                let id = safe_background_id(&id)?;
-                let mut source = VideoSource::load(&directory.join(id))?;
-                source.preferred_height = options.video_resolution.preferred_height();
-                BackgroundSource::Video(Arc::new(source))
-            } else {
-                let image = state
-                    .backgrounds
-                    .lock()
-                    .map_err(|_| "No se pudo acceder a la caché de fondos")?
-                    .load(&directory, &id)?;
-                BackgroundSource::Image(image)
-            }
-        }
+                .as_deref()
+                .ok_or("Selecciona una imagen de fondo")?,
+            options.video_resolution,
+            app,
+            state,
+        )?,
         _ => return Err(format!("Modo de fondo desconocido: {}", options.mode)),
+    };
+    let standby_background = match options.standby_background_id.as_deref() {
+        Some(id) => load_background_source(id, options.standby_video_resolution, app, state)?,
+        None => BackgroundSource::Color([23, 25, 35]),
     };
     Ok(NativeEffectSettings {
         background,
+        standby_background,
         blur_strength: options.blur_strength.min(100),
         detection_sensitivity: options.detection_sensitivity.min(100),
         edge_softness: options.edge_softness.min(100),
         temporal_smoothing: options.temporal_smoothing.min(100),
         brightness: options.brightness.clamp(50, 150),
         contrast: options.contrast.clamp(50, 150),
+        mirror_composition: options.mirror_composition,
         mirror_camera: options.mirror_camera,
         mirror_background: options.mirror_background,
+        mirror_standby_background: options.mirror_standby_background,
         prioritize_frame_rate: options.prioritize_frame_rate,
         quality: options.segmentation_quality,
         camera_brightness: camera_brightness_setting(
@@ -820,6 +830,81 @@ fn prepare_processing_options(
             options.camera_brightness,
         ),
     })
+}
+
+fn load_background_source(
+    id: &str,
+    resolution: VideoResolution,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<BackgroundSource, String> {
+    let directory = background_directory(app)?;
+    if Path::new(id)
+        .extension()
+        .is_some_and(|extension| extension == VIDEO_EXTENSION)
+    {
+        let id = safe_background_id(id)?;
+        let mut source = VideoSource::load(&directory.join(id))?;
+        source.preferred_height = resolution.preferred_height();
+        Ok(BackgroundSource::Video(Arc::new(source)))
+    } else {
+        let image = state
+            .backgrounds
+            .lock()
+            .map_err(|_| "No se pudo acceder a la caché de fondos")?
+            .load(&directory, id)?;
+        Ok(BackgroundSource::Image(image))
+    }
+}
+
+#[tauri::command]
+pub async fn set_standby(enabled: bool, app: AppHandle) -> Result<EngineStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .engine_operation
+            .lock()
+            .map_err(|_| "No se pudo pausar el motor")?;
+        set_standby_locked(&app, &state, Some(enabled))
+    })
+    .await
+    .map_err(|error| format!("La pausa se interrumpió: {error}"))?
+}
+
+pub(crate) fn toggle_standby_impl(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<EngineStatus, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo pausar el motor")?;
+    set_standby_locked(app, state, None)
+}
+
+fn set_standby_locked(
+    app: &AppHandle,
+    state: &AppState,
+    enabled: Option<bool>,
+) -> Result<EngineStatus, String> {
+    let mut engine = state
+        .engine
+        .lock()
+        .map_err(|_| "No se pudo leer el estado del motor")?;
+    if engine.state != EngineState::Running {
+        return Err("Inicia la cámara antes de pausarla".into());
+    }
+    engine.standby = enabled.unwrap_or(!engine.standby);
+    state.standby.store(engine.standby, Ordering::Release);
+    engine.message = if engine.standby {
+        "En espera · cámara virtual activa con el fondo de pausa".into()
+    } else {
+        "Cámara reanudada · efectos activos".into()
+    };
+    let status = engine.clone();
+    drop(engine);
+    publish_engine_status(app, state, &status);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -837,7 +922,7 @@ pub fn delete_profile(profile_id: String, app: AppHandle) -> Result<PreferencesS
     preferences::delete(&app, &profile_id)
 }
 
-pub(crate) fn toggle_engine_impl(
+pub(crate) fn start_last_profile_impl(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<EngineStatus, String> {
@@ -853,11 +938,14 @@ pub(crate) fn toggle_engine_impl(
             .state,
         EngineState::Starting | EngineState::Running | EngineState::Stopping
     );
-    let result = if active {
-        stop_engine_locked(app, state)
-    } else {
-        start_last_profile_locked(app, state)
-    };
+    if active {
+        return state
+            .engine
+            .lock()
+            .map(|engine| engine.clone())
+            .map_err(|_| "No se pudo leer el estado del motor".into());
+    }
+    let result = start_last_profile_locked(app, state);
     // Publicar el error antes de liberar la operación; una petición posterior
     // no debe recibir un Error tardío de la bandeja.
     if let Err(error) = &result
@@ -1038,6 +1126,8 @@ mod tests {
         assert_eq!(request.video_resolution, VideoResolution::Auto);
         assert_eq!(request.camera_brightness_mode, CameraBrightnessMode::Camera);
         assert_eq!(request.camera_brightness, 50);
+        assert!(!request.mirror_composition);
+        assert!(!request.mirror_camera);
     }
 
     #[test]

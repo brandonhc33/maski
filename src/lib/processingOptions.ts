@@ -19,9 +19,13 @@ export function createProcessingOptions(source: Partial<ProcessingOptions> = {})
     brightness: percentage(source.brightness ?? 100, 50, 150),
     contrast: percentage(source.contrast ?? 100, 50, 150),
     backgroundId: source.backgroundId ?? null,
-    videoResolution: source.videoResolution === "720" || source.videoResolution === "1080" ? source.videoResolution : "auto",
+    standbyBackgroundId: source.standbyBackgroundId ?? null,
+    videoResolution: source.videoResolution === "720" || source.videoResolution === "1080" || source.videoResolution === "original" ? source.videoResolution : "auto",
+    standbyVideoResolution: source.standbyVideoResolution ?? "original",
+    mirrorComposition: source.mirrorComposition ?? false,
     mirrorCamera: source.mirrorCamera ?? false,
     mirrorBackground: source.mirrorBackground ?? false,
+    mirrorStandbyBackground: source.mirrorStandbyBackground ?? false,
     prioritizeFrameRate: source.prioritizeFrameRate ?? false,
     segmentationQuality: segmentationQualities.includes(source.segmentationQuality as SegmentationQuality)
       ? source.segmentationQuality as SegmentationQuality

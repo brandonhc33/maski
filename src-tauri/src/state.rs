@@ -6,12 +6,13 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, AtomicU64},
 };
-use tauri::menu::MenuItem;
+use tauri::menu::IconMenuItem;
 
 pub struct TrayUi {
-    pub status: MenuItem<tauri::Wry>,
-    pub toggle: MenuItem<tauri::Wry>,
-    pub quit: MenuItem<tauri::Wry>,
+    pub start: IconMenuItem<tauri::Wry>,
+    pub standby: IconMenuItem<tauri::Wry>,
+    pub stop: IconMenuItem<tauri::Wry>,
+    pub quit: IconMenuItem<tauri::Wry>,
 }
 
 pub struct AppState {
@@ -27,6 +28,7 @@ pub struct AppState {
     pub pipeline: Mutex<Option<PipelineHandle>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub preview_enabled: Arc<AtomicBool>,
+    pub standby: Arc<AtomicBool>,
     pub tray_ui: Mutex<Option<TrayUi>>,
 }
 
@@ -43,6 +45,7 @@ impl Default for AppState {
             pipeline: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
             preview_enabled: Arc::new(AtomicBool::new(true)),
+            standby: Arc::new(AtomicBool::new(false)),
             tray_ui: Mutex::new(None),
         }
     }

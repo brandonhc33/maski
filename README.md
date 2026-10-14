@@ -12,11 +12,28 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 ## Lo que contiene este proyecto
 
 - Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Cámara.
+- Espejo independiente de la composición completa, de la cámara y su recorte
+  (**Cámara → Espejar cámara**), del fondo habitual y del fondo de espera.
+  Los cuatro ajustes se guardan por perfil y se aplican en vivo; el espejo de
+  composición también invierte la salida en espera.
+- Modo de espera con un segundo fondo o video en bucle por perfil. Configúralo
+  en **Fondo → En espera**, con espejo independiente del fondo habitual,
+  y usa **Pausar cámara** / **Reanudar cámara**
+  en la ventana, o **Pausar** / **Continuar** en el menú de la bandeja. Los dos
+  fondos se precargan y el cambio usa un fundido de 300 ms; al continuar espera
+  también al recorte antes de mostrar la cámara. Cada subpestaña
+  tiene selección de fondo y calidad de video independiente (Automática, 720p,
+  1080p o Máxima). La cámara virtual
+  permanece abierta y publica sólo el fondo de espera, incluso si la webcam
+  deja de entregar cuadros; la segmentación queda en pausa. La captura física
+  sigue abierta para poder volver de inmediato. **Detener** detiene
+  la salida por completo; **Salir** detiene la cámara y cierra Maski.
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
 - Ventana sin scroll desde 960×640, con perfiles en la cabecera y vista previa
-  adaptable; los ajustes y la biblioteca se desplazan dentro del panel lateral.
+  adaptable; en Fondo los controles quedan visibles y sólo la biblioteca se
+  desplaza. Los demás ajustes se desplazan dentro del panel lateral.
 - Validación de conexión, resolución y FPS.
 - Segmentación local RVM/ONNX nativa y efectos de recorte, desenfoque, color e imagen.
 - Escalado SIMD con `fast_image_resize` para desenfoque, fondos, vista previa JPEG
@@ -31,7 +48,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   persona; se restaura al detener.
 - Biblioteca de imágenes, videos, GIF y WebP animados, con copia persistente
   en los datos de Maski. Videos H.264 sin audio, hasta 60 s/200 MiB, variantes
-  720/1080 por perfil, decodificación NVDEC/VAAPI con respaldo CPU y pausa cuando
+  720/1080 y resolución de origen para videos mayores, con compresión CRF 18
+  y escalado Lanczos; calidad independiente por fondo y por perfil, decodificación NVDEC/VAAPI con respaldo CPU y pausa cuando
   no hay consumidor ni vista previa.
 - Detección de NVIDIA/CUDA mediante `nvidia-smi`.
 - Detección de `v4l2loopback` y cámara virtual Maski.

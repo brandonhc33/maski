@@ -424,8 +424,9 @@ async function cyclesScenario() {
       return last;`);
     const consistent = async (expected) => {
       const ui = await app.exec("return { start: !!__mv.button('Iniciar cámara'), stop: !!__mv.button('Detener cámara') };");
-      const label = trayItems(tray).find((item) => /servicio/.test(item.label) && item.enabled)?.label;
-      return expected === "running" ? ui.stop && label === "Desactivar servicio" : ui.start && label === "Activar servicio";
+      const items = trayItems(tray);
+      return expected === "running" ? ui.stop && items.some((item) => item.label === "Detener" && item.enabled)
+        : ui.start && items.some((item) => item.label === "Iniciar" && item.enabled);
     };
     const rss = [];
     let failures = 0;
@@ -436,12 +437,12 @@ async function cyclesScenario() {
       maxOpeners = 0;
       const startedAt = performance.now();
       if (startBy === "both") {
-        const item = trayItems(tray).find((entry) => entry.label === "Activar servicio");
+        const item = trayItems(tray).find((entry) => entry.label === "Iniciar");
         spawn("gdbus", ["call", "--session", "--dest", tray.service, "--object-path", tray.menu, "--method",
           "com.canonical.dbusmenu.Event", String(item.id), "clicked", "<int32 0>", "0"], { stdio: "ignore" });
         await app.exec("const button = __mv.button('Iniciar cámara'); if (button && !button.disabled) button.click(); return true;");
       } else if (startBy === "window") await app.exec("__mv.button('Iniciar cámara').click(); return true;");
-      else trayClick(tray, "Activar servicio");
+      else trayClick(tray, "Iniciar");
       const afterStart = await stable();
       const startSeconds = (performance.now() - startedAt) / 1000;
       const openers = { camera: descriptorsTo(app.pid, camera), output: descriptorsTo(app.pid, output), others: processesUsing(camera).filter((pid) => pid !== app.pid) };
@@ -449,7 +450,7 @@ async function cyclesScenario() {
       const stoppedAt = performance.now();
       if (afterStart === "running") {
         if (stopBy === "window") await app.exec("__mv.button('Detener cámara').click(); return true;");
-        else trayClick(tray, "Desactivar servicio");
+        else trayClick(tray, "Detener");
       }
       const afterStop = await stable();
       await sleep(200);

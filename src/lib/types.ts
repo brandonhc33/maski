@@ -17,6 +17,8 @@ export type BackgroundAsset = {
   id: string;
   name: string;
   dataUrl: string;
+  previewUrl: string;
+  videoVariants: { resolution: string; width: number; height: number; dataUrl: string }[];
   kind: "image" | "video";
   videoHeights: number[];
   durationSeconds: number | null;
@@ -58,7 +60,7 @@ export type SegmentationQuality = "auto" | "performance" | "detail";
 /** Control `brightness` de la webcam: sin cambios, manual o automático. */
 export type CameraBrightnessMode = "camera" | "manual" | "auto";
 
-export type VideoResolution = "auto" | "720" | "1080";
+export type VideoResolution = "auto" | "720" | "1080" | "original";
 
 export type ProcessingOptions = {
   mode: "transparent" | "blur" | "color" | "image";
@@ -70,9 +72,13 @@ export type ProcessingOptions = {
   brightness: number;
   contrast: number;
   backgroundId: string | null;
+  standbyBackgroundId: string | null;
   videoResolution: VideoResolution;
+  standbyVideoResolution: VideoResolution;
+  mirrorComposition: boolean;
   mirrorCamera: boolean;
   mirrorBackground: boolean;
+  mirrorStandbyBackground: boolean;
   prioritizeFrameRate: boolean;
   segmentationQuality: SegmentationQuality;
   cameraBrightnessMode: CameraBrightnessMode;
@@ -114,6 +120,7 @@ export type StageLatencies = {
 
 export type EngineStatus = {
   state: EngineState;
+  standby: boolean;
   selectedCamera: string | null;
   virtualCamera: string | null;
   cameraConnected: boolean;

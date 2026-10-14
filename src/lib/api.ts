@@ -23,6 +23,7 @@ const mockStatus: SystemStatus = {
 
 const mockEngine: EngineStatus = {
   state: "idle",
+  standby: false,
   selectedCamera: null,
   virtualCamera: null,
   cameraConnected: false,
@@ -59,6 +60,10 @@ export async function stopEngine(): Promise<EngineStatus> {
   return isTauri ? invoke("stop_engine") : mockEngine;
 }
 
+export async function setStandby(enabled: boolean): Promise<EngineStatus> {
+  return isTauri ? invoke("set_standby", { enabled }) : mockEngine;
+}
+
 export async function virtualCameraCommand(): Promise<string> {
   return isTauri
     ? invoke("get_virtual_camera_command")
@@ -84,10 +89,10 @@ export async function setProcessingOptions(options: ProcessingOptions): Promise<
   return invoke("set_processing_options", { options });
 }
 
-type StoredBackgroundAsset = Omit<BackgroundAsset, "dataUrl"> & { thumbnailPath: string };
+type StoredBackgroundAsset = Omit<BackgroundAsset, "dataUrl" | "previewUrl" | "videoVariants"> & { thumbnailPath: string; previewPath: string; videoVariants: { resolution: string; width: number; height: number; path: string }[] };
 
 function backgroundFromStorage(asset: StoredBackgroundAsset): BackgroundAsset {
-  return { id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath), kind: asset.kind, videoHeights: asset.videoHeights, durationSeconds: asset.durationSeconds };
+  return { previewUrl: convertFileSrc(asset.previewPath ?? asset.thumbnailPath), videoVariants: (asset.videoVariants ?? []).map(({ path, ...variant }) => ({ ...variant, dataUrl: convertFileSrc(path) })), id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath), kind: asset.kind, videoHeights: asset.videoHeights, durationSeconds: asset.durationSeconds };
 }
 
 export async function listBackgroundImages(): Promise<BackgroundAsset[]> {
@@ -103,6 +108,7 @@ export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> 
       id: `${Date.now()}-${file.name}`,
       name: file.name,
       dataUrl: URL.createObjectURL(file),
+      previewUrl: URL.createObjectURL(file), videoVariants: [],
       kind: "image", videoHeights: [], durationSeconds: null,
     };
   }
@@ -148,13 +154,13 @@ export async function deleteBackgroundImage(backgroundId: string): Promise<void>
 export async function getPreferences(): Promise<PreferencesStore> {
   return isTauri
     ? invoke("get_preferences")
-    : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 6, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
 export async function saveProfile(profile: CameraProfile): Promise<PreferencesStore> {
   if (!isTauri) {
     const saved = { ...profile, id: profile.id || `profile-${Date.now()}` };
-    return { version: 4, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
+    return { version: 6, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
   }
   return invoke("save_profile", { profile });
 }
@@ -162,7 +168,7 @@ export async function saveProfile(profile: CameraProfile): Promise<PreferencesSt
 export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
   return isTauri
     ? invoke("delete_profile", { profileId })
-    : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 6, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
 export async function exportDiagnostics(): Promise<string> {

@@ -7,7 +7,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-const PREFERENCES_VERSION: u32 = 4;
+const PREFERENCES_VERSION: u32 = 6;
 
 fn default_tone() -> u8 {
     100
@@ -42,6 +42,8 @@ pub enum VideoResolution {
     Hd,
     #[serde(rename = "1080")]
     FullHd,
+    #[serde(rename = "original")]
+    Original,
 }
 
 impl VideoResolution {
@@ -50,8 +52,13 @@ impl VideoResolution {
             Self::Auto => None,
             Self::Hd => Some(720),
             Self::FullHd => Some(1080),
+            Self::Original => Some(u32::MAX),
         }
     }
+}
+
+pub(crate) fn default_standby_video_resolution() -> VideoResolution {
+    VideoResolution::Original
 }
 
 fn default_camera_brightness() -> u8 {
@@ -82,11 +89,19 @@ pub struct CameraProfile {
     pub contrast: u8,
     pub background_id: Option<String>,
     #[serde(default)]
+    pub standby_background_id: Option<String>,
+    #[serde(default)]
     pub video_resolution: VideoResolution,
+    #[serde(default = "default_standby_video_resolution")]
+    pub standby_video_resolution: VideoResolution,
+    #[serde(default)]
+    pub mirror_composition: bool,
     #[serde(default)]
     pub mirror_camera: bool,
     #[serde(default)]
     pub mirror_background: bool,
+    #[serde(default)]
+    pub mirror_standby_background: bool,
     #[serde(default)]
     pub prioritize_frame_rate: bool,
     #[serde(default)]
@@ -289,9 +304,13 @@ mod tests {
             brightness: 100,
             contrast: 100,
             background_id: None,
+            standby_background_id: None,
             video_resolution: VideoResolution::Auto,
+            standby_video_resolution: VideoResolution::Original,
+            mirror_composition: false,
             mirror_camera: false,
             mirror_background: false,
+            mirror_standby_background: false,
             prioritize_frame_rate: false,
             segmentation_quality: SegmentationQuality::Auto,
             camera_brightness_mode: CameraBrightnessMode::Camera,
@@ -302,7 +321,7 @@ mod tests {
 
     #[test]
     fn old_profiles_receive_the_default_temporal_smoothing() {
-        let profile: CameraProfile = serde_json::from_value(serde_json::json!({
+        let mut profile: CameraProfile = serde_json::from_value(serde_json::json!({
             "id": "profile-1",
             "name": "Perfil anterior",
             "cameraPath": "/dev/video0",
@@ -322,10 +341,53 @@ mod tests {
         .unwrap();
 
         assert_eq!(profile.temporal_smoothing, 65);
+        assert_eq!(profile.standby_background_id, None);
         assert_eq!(profile.video_resolution, VideoResolution::Auto);
+        assert_eq!(profile.standby_video_resolution, VideoResolution::Original);
+        assert!(!profile.mirror_composition);
+        assert!(!profile.mirror_camera);
+        assert!(!profile.mirror_standby_background);
         assert_eq!(profile.segmentation_quality, SegmentationQuality::Auto);
         assert_eq!(profile.camera_brightness_mode, CameraBrightnessMode::Camera);
         assert_eq!(profile.camera_brightness, 50);
+
+        profile.mirror_standby_background = true;
+        profile.mirror_composition = true;
+        profile.mirror_camera = true;
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert_eq!(saved["mirrorStandbyBackground"], true);
+        assert_eq!(saved["mirrorComposition"], true);
+        assert_eq!(saved["mirrorCamera"], true);
+        let restored: CameraProfile = serde_json::from_value(saved).unwrap();
+        assert!(restored.mirror_standby_background);
+        assert!(restored.mirror_composition);
+        assert!(restored.mirror_camera);
+        assert!(!restored.mirror_background);
+    }
+
+    #[test]
+    fn old_camera_mirror_keeps_its_behavior_without_enabling_composition_mirror() {
+        let profile: CameraProfile = serde_json::from_value(serde_json::json!({
+            "name": "Perfil con espejo",
+            "cameraPath": "/dev/video0",
+            "width": 1280,
+            "height": 720,
+            "fps": 30,
+            "modelId": "model",
+            "mode": "image",
+            "color": "#000000",
+            "blurStrength": 40,
+            "detectionSensitivity": 60,
+            "edgeSoftness": 40,
+            "backgroundId": "background",
+            "mirrorCamera": true,
+            "mirrorBackground": true
+        }))
+        .unwrap();
+
+        assert!(profile.mirror_camera);
+        assert!(profile.mirror_background);
+        assert!(!profile.mirror_composition);
     }
 
     #[test]
@@ -334,6 +396,7 @@ mod tests {
             (VideoResolution::Auto, "auto", None),
             (VideoResolution::Hd, "720", Some(720)),
             (VideoResolution::FullHd, "1080", Some(1080)),
+            (VideoResolution::Original, "original", Some(u32::MAX)),
         ] {
             let json = serde_json::to_value(value).unwrap();
             assert_eq!(json, name);

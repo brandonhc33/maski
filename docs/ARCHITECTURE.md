@@ -327,21 +327,25 @@ Un video de la biblioteca es una carpeta `<id>.video` con `video.json`
 (FPS, duración y variantes por resolución) y sus archivos normalizados.
 `BackgroundSource::Video` comparte un `VideoSource` por valor: los ajustes se
 reconstruyen con cada slider sin reiniciar el reproductor. `videoResolution`
-por perfil (`auto`, `720`, `1080`, predeterminado `auto` en perfiles anteriores)
-rellena `preferred_height`: en automático el compositor elige la variante más
-pequeña que cubre la altura de salida; la elección explícita selecciona la caja
-máxima correspondiente (`720.mp4` / `1080.mp4`), aunque la altura real sea menor
-por la proporción del original. Si no existe, recurre a la mayor disponible.
-El compositor lanza `VideoPlayer`; su hilo arranca FFmpeg en
-bucle (`-stream_loop -1`), sin audio, con recorte *cover* al tamaño de salida
-y RGBA por stdout. Un hilo lee cada frame en un pool de tres slots, lo publica
+por perfil (`auto`, `720`, `1080`, `original`; predeterminado `auto` en perfiles
+anteriores) rellena `preferred_height`; el fondo de espera tiene su propio
+`standbyVideoResolution`, predeterminado `original`. En automático el
+compositor elige la variante más pequeña que cubre la altura de salida; la
+elección explícita selecciona la caja máxima correspondiente (`720.mp4` /
+`1080.mp4`), aunque la altura real sea menor por la proporción del original.
+`original` (Máxima en la UI) y una caja inexistente recurren a la mayor
+disponible. El compositor lanza `VideoPlayer`; su hilo arranca FFmpeg en
+bucle (`-stream_loop -1`), sin audio, con escalado Lanczos y recorte *cover*
+al tamaño de salida y RGBA por stdout. Un hilo lee cada frame en un pool de tres slots, lo publica
 como último frame y marca el ritmo del video; el pipe acotado frena a FFmpeg.
 Prueba NVDEC (`cuda`) cuando existe `/dev/nvidia0`, después VAAPI con cada
 `/dev/dri/renderD*` y finalmente CPU. Los filtros de hardware descargan NV12
 a RAM antes de escalar y convertir a RGBA; si falla un dispositivo o un driver,
 el mismo hilo recoge el proceso y prueba el siguiente, sin bloquear composición. El compositor sólo consulta el
-último frame, nunca espera: hasta el primero (o si FFmpeg falla, con el error
-en el diagnóstico) publica negro. Cambiar de modo o detener el motor mata
+último frame, nunca espera: hasta el primero, la salida conserva la imagen
+anterior (al arrancar, el color neutro `#171923`). Si fallan todos los
+decodificadores, el error queda en el diagnóstico y se conserva el último
+frame decodificado. Cambiar de modo o detener el motor mata
 FFmpeg y recoge el proceso. Todos los FFmpeg/ffprobe de captura e importación
 se ejecutan sin heredar descriptores nativos: `close_range(CLOEXEC)` en el
 hijo, con respaldo `fcntl` para kernels antiguos. Esto evita que el descriptor
@@ -366,11 +370,12 @@ fragmentos y una segunda importación del mismo id.
 
 `import_background_video` ejecuta `ffprobe`, valida hasta 60 s (medio segundo
 de margen en los metadatos) y codifica con FFmpeg fuera del mutex: una sola
-decodificación y un filtro `fps` / `split` para ambas variantes. Salida H.264
-YUV420P, CRF 23, preset veryfast, sin audio, máximo 30 FPS y 60 s efectivos;
-siempre una caja de hasta 1280×720 y otra de hasta 1920×1080 sólo cuando el
-original supera la primera. Conserva la proporción, sin ampliar ni recortar,
-y redondea a dimensiones pares para H.264. Genera `video.json` y la miniatura
+decodificación y un filtro `fps` / `split` para todas las variantes. Salida
+H.264 YUV420P, CRF 18, preset veryfast, escalado Lanczos, sin audio, máximo
+30 FPS y 60 s efectivos; siempre una caja de hasta 1280×720, otra de hasta
+1920×1080 cuando el original supera la primera y `original.mp4` en la
+resolución de origen cuando supera Full HD. Conserva la proporción, sin
+ampliar ni recortar, y redondea a dimensiones pares para H.264. Genera `video.json` y la miniatura
 320×180 con el primer frame; sólo el renombrado `<id>.video.tmp` → `<id>.video`
 se publica bajo el mutex. Un error retira variantes temporales, miniatura y
 subida. El proceso FFmpeg drena stderr y espera su terminación natural.
@@ -387,3 +392,31 @@ sus retrasos variables con el filtro `fps`. Si WebP no declara duración total,
 se suman los tiempos de los paquetes mediante `ffprobe`, en streaming y sólo
 hasta superar 60,5 s. Una versión de FFmpeg sin soporte de WebP animado pide
 actualizarla, en lugar de importar sólo el primer frame.
+
+## Espera y espejos
+
+**Pausar cámara** (`set_standby`) y **Pausar** / **Continuar** de la bandeja
+cambian `AppState::standby` bajo `engine_operation`; sólo se admite con el motor
+en marcha, y detenerlo o un error lo reinician a `false`. La captura física y la
+cámara virtual siguen abiertas. En espera, el bucle descarta los frames de la
+webcam sin usarlos y publica a los FPS de salida con su propio plazo, incluso si
+la webcam deja de entregar frames. La inferencia omite los frames y no publica
+máscaras: cada cambio incrementa `stream_generation`, reinicia el estado
+recurrente y borra la última máscara, de modo que una máscara anterior a la
+pausa no se reutiliza. La exposición por FPS y el brillo automático tampoco se
+ajustan durante la pausa.
+
+`OutputCompositor` mantiene dos `Compositor`, el habitual y el de espera, con
+sus fondos precargados; cada video sólo avanza cuando su vista es la activa.
+El de espera usa `standby_background` (sin fondo elegido, el color `#171923`),
+brillo y contraste neutros y nunca muestra la persona. El cambio funde 300 ms
+(smoothstep) desde la última salida publicada, también si se invierte a mitad
+de un fundido. La salida anterior permanece visible hasta que el destino tiene
+su fondo listo y, al reanudar, hasta recibir una máscara nueva.
+
+Los espejos se aplican al muestrear durante la composición, sin copiar el
+frame ni alterar lo que recibe el modelo. `mirror_composition` invierte toda
+la salida, también la de espera. Sobre ella, `mirror_camera` invierte la
+cámara y su recorte (y el desenfoque, que procede de la cámara);
+`mirror_background` y `mirror_standby_background` invierten la imagen o el
+video de cada fondo. Los cuatro se guardan por perfil y se aplican en vivo.

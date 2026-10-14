@@ -284,14 +284,17 @@ pub enum BackgroundSource {
 #[derive(Clone)]
 pub struct NativeEffectSettings {
     pub background: BackgroundSource,
+    pub standby_background: BackgroundSource,
     pub blur_strength: u8,
     pub detection_sensitivity: u8,
     pub edge_softness: u8,
     pub temporal_smoothing: u8,
     pub brightness: u8,
     pub contrast: u8,
+    pub mirror_composition: bool,
     pub mirror_camera: bool,
     pub mirror_background: bool,
+    pub mirror_standby_background: bool,
     /// Fija la exposición para que la cámara no baje los FPS con poca luz.
     pub prioritize_frame_rate: bool,
     pub quality: SegmentationQuality,
@@ -352,18 +355,32 @@ impl Default for NativeEffectSettings {
     fn default() -> Self {
         Self {
             background: BackgroundSource::Blur,
+            standby_background: BackgroundSource::Color([23, 25, 35]),
             blur_strength: 48,
             detection_sensitivity: 65,
             edge_softness: 42,
             temporal_smoothing: 65,
             brightness: 100,
             contrast: 100,
+            mirror_composition: false,
             mirror_camera: false,
             mirror_background: false,
+            mirror_standby_background: false,
             prioritize_frame_rate: false,
             quality: SegmentationQuality::Auto,
             camera_brightness: CameraBrightnessSetting::Unchanged,
         }
+    }
+}
+
+impl NativeEffectSettings {
+    fn for_standby(mut self) -> Self {
+        self.background = self.standby_background.clone();
+        self.brightness = 100;
+        self.contrast = 100;
+        self.mirror_camera = false;
+        self.mirror_background = self.mirror_standby_background;
+        self
     }
 }
 
@@ -1145,6 +1162,7 @@ pub struct PipelineConfig {
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub preview_enabled: Arc<AtomicBool>,
+    pub standby: Arc<AtomicBool>,
     pub app: Option<AppHandle>,
 }
 
@@ -2132,6 +2150,82 @@ mod tests {
     }
 
     #[test]
+    fn composition_camera_and_background_mirrors_are_independent() {
+        let red = [240, 10, 20, 255];
+        let green = [20, 240, 10, 255];
+        let a = [10, 20, 100, 255];
+        let b = [30, 40, 110, 255];
+        let c = [50, 60, 120, 255];
+        let d = [70, 80, 130, 255];
+        let frame = [red, green, red, green].concat();
+        let mask = Mask {
+            width: 4,
+            height: 1,
+            alpha: vec![255, 255, 0, 0],
+        };
+        let image = Arc::new(RgbaImage::from_raw(4, 1, [a, b, c, d].concat()).unwrap());
+        for (mirror_camera, mirror_background, pixels) in [
+            (false, false, [red, green, c, d]),
+            (true, false, [a, b, green, red]),
+            (false, true, [red, green, b, a]),
+            (true, true, [d, c, green, red]),
+        ] {
+            for mirror_composition in [false, true] {
+                let settings = NativeEffectSettings {
+                    background: BackgroundSource::Image(image.clone()),
+                    mirror_composition,
+                    mirror_camera,
+                    mirror_background,
+                    ..NativeEffectSettings::default()
+                };
+                let mut expected = pixels;
+                if mirror_composition {
+                    expected.reverse();
+                }
+                let output = Compositor::new(4, 1).compose(&frame, Some(&mask), &settings);
+                assert_eq!(output, expected.concat());
+            }
+        }
+    }
+
+    #[test]
+    fn composition_mirror_combines_with_the_standby_background_mirror() {
+        let left = [10, 80, 190, 255];
+        let right = [20, 190, 80, 255];
+        let image = Arc::new(RgbaImage::from_raw(2, 1, [left, right].concat()).unwrap());
+        let foreground = [220, 10, 10, 255, 220, 10, 10, 255];
+        let mut compositor = Compositor::new(2, 1);
+        let mut output = vec![0; 8];
+        for mirror_composition in [false, true] {
+            for mirror_standby_background in [false, true] {
+                let settings = NativeEffectSettings {
+                    standby_background: BackgroundSource::Image(image.clone()),
+                    mirror_composition,
+                    mirror_standby_background,
+                    mirror_camera: true,
+                    mirror_background: true,
+                    ..NativeEffectSettings::default()
+                };
+                let expected = if mirror_composition ^ mirror_standby_background {
+                    [right, left]
+                } else {
+                    [left, right]
+                };
+                for mask in [Some(Mask::opaque(2, 1)), None] {
+                    compositor.compose_output_into(
+                        &foreground,
+                        mask.as_ref(),
+                        &settings,
+                        true,
+                        &mut output,
+                    );
+                    assert_eq!(output, expected.concat());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn composes_the_latest_video_frame_mirrored_and_stops_it_on_mode_change() {
         if !crate::background_video::tests::ffmpeg_available() {
             return;
@@ -2192,10 +2286,299 @@ mod tests {
         let (left, right) = (&mirrored[..4], &mirrored[(32 - 1) * 4..32 * 4]);
         assert!(left[2] > 200 && right[0] > 200, "{left:?} {right:?}");
         // Otro modo detiene FFmpeg en lugar de dejarlo decodificando.
+        settings.standby_background = settings.background.clone();
         settings.background = BackgroundSource::Color([0, 255, 0]);
         compositor.compose(&frame, Some(&hidden), &settings);
         assert!(compositor.video.is_none());
+        let person = Mask::opaque(32, 16);
+        let mut output = vec![0; frame.len()];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            compositor.compose_output_into(&frame, Some(&person), &settings, true, &mut output);
+            if left_and_right(&output) == (true, true) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no llegó el video de espera");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(compositor.video.is_some());
+        settings.mirror_standby_background = true;
+        compositor.compose_output_into(&frame, Some(&person), &settings, true, &mut output);
+        let (left, right) = (&output[..4], &output[(32 - 1) * 4..32 * 4]);
+        assert!(left[2] > 200 && right[0] > 200, "{left:?} {right:?}");
+        settings.mirror_background = false;
+        compositor.compose_output_into(&frame, Some(&person), &settings, true, &mut output);
+        let (left, right) = (&output[..4], &output[(32 - 1) * 4..32 * 4]);
+        assert!(left[2] > 200 && right[0] > 200, "{left:?} {right:?}");
+        settings.mirror_standby_background = false;
+        compositor.compose_output_into(&frame, Some(&person), &settings, true, &mut output);
+        assert_eq!(left_and_right(&output), (true, true));
+        compositor.compose_output_into(&frame, Some(&hidden), &settings, false, &mut output);
+        assert!(compositor.video.is_none());
+        assert!(
+            output
+                .chunks_exact(4)
+                .all(|pixel| pixel == [0, 255, 0, 255])
+        );
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn standby_hides_even_an_opaque_person_and_restores_effects_on_resume() {
+        let foreground = [220, 10, 10, 255, 220, 10, 10, 255];
+        let person = Mask::opaque(2, 1);
+        let mut image = RgbaImage::new(2, 1);
+        image.put_pixel(0, 0, image::Rgba([0, 80, 190, 255]));
+        image.put_pixel(1, 0, image::Rgba([0, 190, 80, 255]));
+        let mut settings = NativeEffectSettings {
+            background: BackgroundSource::Color([10, 20, 30]),
+            standby_background: BackgroundSource::Image(Arc::new(image)),
+            brightness: 150,
+            contrast: 120,
+            mirror_camera: true,
+            mirror_background: true,
+            ..NativeEffectSettings::default()
+        };
+        let mut compositor = Compositor::new(2, 1);
+        let mut output = vec![0; 8];
+        compositor.compose_output_into(&foreground, Some(&person), &settings, true, &mut output);
+        assert_eq!(output, [0, 80, 190, 255, 0, 190, 80, 255]);
+        // Sigue publicando el fondo aunque no haya frames ni máscara de cámara.
+        compositor.compose_output_into(&[0; 8], None, &settings, true, &mut output);
+        assert_eq!(output, [0, 80, 190, 255, 0, 190, 80, 255]);
+        settings.mirror_standby_background = true;
+        compositor.compose_output_into(&foreground, Some(&person), &settings, true, &mut output);
+        assert_eq!(output, [0, 190, 80, 255, 0, 80, 190, 255]);
+        compositor.compose_output_into(&foreground, Some(&person), &settings, false, &mut output);
+        assert!(output[0] > 200 && output[1] < 20);
+        compositor.compose_output_into(&foreground, None, &settings, false, &mut output);
+        assert_eq!(output, [10, 20, 30, 255, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn standby_fades_from_the_last_frame_and_waits_for_a_mask_on_resume() {
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Color([10, 20, 30]),
+            standby_background: BackgroundSource::Color([20, 80, 200]),
+            ..NativeEffectSettings::default()
+        };
+        let frame = [220, 40, 20, 255];
+        let mask = Mask::opaque(1, 1);
+        let mut compositor = OutputCompositor::new(1, 1);
+        let mut output = [0; 4];
+        let now = Instant::now();
+        compositor.compose_output_into(&frame, Some(&mask), &settings, false, now, &mut output);
+        assert_eq!(output, frame);
+        compositor.compose_output_into(&frame, None, &settings, true, now, &mut output);
+        assert_eq!(output, frame);
+        compositor.compose_output_into(
+            &frame,
+            None,
+            &settings,
+            true,
+            now + STANDBY_FADE_DURATION / 2,
+            &mut output,
+        );
+        assert_eq!(output, [120, 60, 110, 255]);
+        compositor.compose_output_into(
+            &frame,
+            None,
+            &settings,
+            true,
+            now + STANDBY_FADE_DURATION,
+            &mut output,
+        );
+        assert_eq!(output, [20, 80, 200, 255]);
+        // Ni el fondo sin persona ni el tiempo de espera adelantan el fundido.
+        let resume = now + Duration::from_secs(2);
+        compositor.compose_output_into(&frame, None, &settings, false, resume, &mut output);
+        assert_eq!(output, [20, 80, 200, 255]);
+        compositor.compose_output_into(
+            &frame,
+            Some(&mask),
+            &settings,
+            false,
+            resume + Duration::from_secs(1),
+            &mut output,
+        );
+        assert_eq!(output, [20, 80, 200, 255]);
+        compositor.compose_output_into(
+            &frame,
+            Some(&mask),
+            &settings,
+            false,
+            resume + Duration::from_secs(1) + STANDBY_FADE_DURATION,
+            &mut output,
+        );
+        assert_eq!(output, frame);
+    }
+
+    #[test]
+    fn reversing_a_standby_fade_keeps_the_current_visual_frame() {
+        let settings = NativeEffectSettings {
+            standby_background: BackgroundSource::Color([20, 80, 200]),
+            ..NativeEffectSettings::default()
+        };
+        let frame = [220, 40, 20, 255];
+        let mask = Mask::opaque(1, 1);
+        let mut compositor = OutputCompositor::new(1, 1);
+        let mut output = [0; 4];
+        let now = Instant::now();
+        compositor.compose_output_into(&frame, Some(&mask), &settings, false, now, &mut output);
+        compositor.compose_output_into(&frame, None, &settings, true, now, &mut output);
+        let reversed = now + STANDBY_FADE_DURATION / 2;
+        compositor.compose_output_into(&frame, None, &settings, true, reversed, &mut output);
+        let intermediate = output;
+        compositor.compose_output_into(
+            &frame,
+            Some(&mask),
+            &settings,
+            false,
+            reversed,
+            &mut output,
+        );
+        assert_eq!(output, intermediate);
+        compositor.compose_output_into(
+            &frame,
+            Some(&mask),
+            &settings,
+            false,
+            reversed + STANDBY_FADE_DURATION,
+            &mut output,
+        );
+        assert_eq!(output, frame);
+    }
+
+    #[test]
+    fn standby_preloads_both_videos_and_reuses_their_decoded_frames() {
+        if !crate::background_video::tests::ffmpeg_available() {
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("maski-preloaded-video-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("fondo.mp4");
+        crate::background_video::tests::write_test_video(&path, 32, 16, 30, 30);
+        let source =
+            BackgroundSource::Video(Arc::new(crate::background_video::tests::single(path, 30.0)));
+        let settings = NativeEffectSettings {
+            background: source.clone(),
+            standby_background: source,
+            ..NativeEffectSettings::default()
+        };
+        let frame = vec![0; 32 * 16 * 4];
+        let hidden = Mask {
+            width: 1,
+            height: 1,
+            alpha: vec![0],
+        };
+        let mut compositor = OutputCompositor::new(32, 16);
+        compositor.set_video_active(false);
+        let mut output = vec![0; frame.len()];
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(10);
+        loop {
+            compositor.compose_output_into(
+                &frame,
+                Some(&hidden),
+                &settings,
+                false,
+                now,
+                &mut output,
+            );
+            assert!(output.chunks_exact(4).all(|pixel| pixel != [0, 0, 0, 255]));
+            if compositor
+                .live
+                .video
+                .as_ref()
+                .and_then(VideoPlayer::latest)
+                .is_some()
+                && compositor
+                    .standby
+                    .video
+                    .as_ref()
+                    .and_then(VideoPlayer::latest)
+                    .is_some()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no se precargaron ambos videos");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let live = compositor.live.video.as_ref().unwrap().latest().unwrap();
+        let standby = compositor.standby.video.as_ref().unwrap().latest().unwrap();
+        for (paused, time) in [
+            (true, now),
+            (true, now + STANDBY_FADE_DURATION),
+            (false, now + Duration::from_secs(1)),
+            (false, now + Duration::from_secs(1) + STANDBY_FADE_DURATION),
+        ] {
+            compositor.compose_output_into(
+                &frame,
+                Some(&hidden),
+                &settings,
+                paused,
+                time,
+                &mut output,
+            );
+            assert!(
+                output
+                    .chunks_exact(4)
+                    .all(|pixel| pixel[0] > 200 && pixel[2] < 60)
+            );
+            assert!(Arc::ptr_eq(
+                &live,
+                &compositor.live.video.as_ref().unwrap().latest().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                &standby,
+                &compositor.standby.video.as_ref().unwrap().latest().unwrap()
+            ));
+        }
+        drop(compositor);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn an_unavailable_standby_video_keeps_the_previous_frame() {
+        let settings = NativeEffectSettings {
+            standby_background: BackgroundSource::Video(Arc::new(VideoSource {
+                variants: Vec::new(),
+                fps: 0.0,
+                preferred_height: None,
+            })),
+            ..NativeEffectSettings::default()
+        };
+        let frame = [220, 40, 20, 255];
+        let mask = Mask::opaque(1, 1);
+        let mut compositor = OutputCompositor::new(1, 1);
+        let mut output = [0; 4];
+        let now = Instant::now();
+        compositor.compose_output_into(&frame, Some(&mask), &settings, false, now, &mut output);
+        compositor.compose_output_into(&frame, None, &settings, true, now, &mut output);
+        compositor.compose_output_into(
+            &frame,
+            None,
+            &settings,
+            true,
+            now + Duration::from_secs(10),
+            &mut output,
+        );
+        assert_eq!(output, frame);
+        assert!(compositor.fade_started.is_none());
+    }
+
+    #[test]
+    fn default_standby_cannot_reveal_the_blurred_room() {
+        let mut output = vec![0; 4];
+        Compositor::new(1, 1).compose_output_into(
+            &[220, 10, 10, 255],
+            Some(&Mask::opaque(1, 1)),
+            &NativeEffectSettings::default(),
+            true,
+            &mut output,
+        );
+        assert_eq!(output, [23, 25, 35, 255]);
     }
 
     #[test]
@@ -2412,6 +2795,7 @@ mod tests {
         let mut next_fluidity_toggle = Duration::from_secs(10);
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
+            standby: false,
             selected_camera: Some(physical.path.clone()),
             virtual_camera: Some(virtual_camera.clone()),
             camera_connected: true,
@@ -2434,6 +2818,7 @@ mod tests {
             preview_enabled: Arc::new(AtomicBool::new(
                 std::env::var_os("MASKI_SOAK_PREVIEW").is_some(),
             )),
+            standby: Arc::new(AtomicBool::new(false)),
             app: None,
         })
         .unwrap();
@@ -2727,10 +3112,13 @@ fn run_pipeline(
 
     let latest_mask = Arc::new(RwLock::new(None::<Mask>));
     let reset_stream = Arc::new(AtomicBool::new(false));
+    let stream_generation = Arc::new(AtomicU64::new(0));
     let (inference_tx, inference_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(1);
     let inference_stop = Arc::clone(&stop);
     let inference_reset = Arc::clone(&reset_stream);
+    let inference_generation = Arc::clone(&stream_generation);
     let inference_settings = Arc::clone(&config.settings);
+    let inference_standby = Arc::clone(&config.standby);
     let inference_mask = Arc::clone(&latest_mask);
     let inference_metrics = Arc::clone(&metrics);
     let engine_for_inference = Arc::clone(&config.engine);
@@ -2777,6 +3165,10 @@ fn run_pipeline(
             let Ok(frame) = inference_rx.recv_timeout(Duration::from_millis(30)) else {
                 continue;
             };
+            if inference_standby.load(Ordering::Acquire) {
+                continue;
+            }
+            let generation = inference_generation.load(Ordering::Acquire);
             let settings = inference_settings
                 .read()
                 .map(|value| value.clone())
@@ -2835,7 +3227,11 @@ fn run_pipeline(
                         metrics.record(Stage::Inference, inferred - preprocessed);
                         metrics.record(Stage::Postprocess, inferred.elapsed());
                     }
-                    if let Ok(mut latest) = inference_mask.write() {
+                    if !inference_standby.load(Ordering::Acquire)
+                        && !inference_reset.load(Ordering::Acquire)
+                        && generation == inference_generation.load(Ordering::Acquire)
+                        && let Ok(mut latest) = inference_mask.write()
+                    {
                         *latest = Some(mask);
                         report.published_masks.fetch_add(1, Ordering::AcqRel);
                     }
@@ -2879,7 +3275,7 @@ fn run_pipeline(
     // antes de publicar el primer frame: WebKit podría enumerar la cámara en
     // esa ventana y no encontrarla.
     let mut startup_reported = false;
-    let mut compositor = Compositor::new(config.width, config.height);
+    let mut compositor = OutputCompositor::new(config.width, config.height);
     // Vista previa puede conservar dos frames (cola + codificación). El tercero
     // queda para composición; ningún slot se sobrescribe mientras tenga lectores.
     let mut composed_frames = FramePool::new(3, width * height * 4);
@@ -2890,188 +3286,237 @@ fn run_pipeline(
     let mut next_capture_attempt = Instant::now();
     let mut last_capture_frame = Instant::now();
     let mut output_error = None::<String>;
+    let empty_foreground = Arc::new(vec![0; width * height * 4]);
+    let frame_interval = Duration::from_secs_f64(1.0 / config.fps.max(1) as f64);
+    let mut next_standby_frame = Instant::now();
+    let mut was_standby = false;
     while !stop.load(Ordering::Acquire) {
         compositor.set_video_active(
             consumer_connected.load(Ordering::Acquire)
                 || config.preview_enabled.load(Ordering::Acquire),
         );
-        if capture.is_none() {
-            if next_capture_attempt <= Instant::now() {
-                if let Some(path) = capture_target.resolve() {
-                    match CaptureSession::spawn(
-                        config.width,
-                        config.height,
-                        config.fps,
-                        &path,
-                        Arc::clone(&stop),
-                        Arc::clone(&metrics),
-                    ) {
-                        Ok(session) => {
-                            current_camera_path = path;
-                            capture = Some(session);
-                            last_capture_frame = Instant::now();
-                        }
-                        Err(error) => {
-                            update_recovery_message(&config.engine, config.app.as_ref(), &error);
-                        }
-                    }
-                }
-                next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
+        let standby = config.standby.load(Ordering::Acquire);
+        if standby != was_standby {
+            stream_generation.fetch_add(1, Ordering::AcqRel);
+            reset_stream.store(true, Ordering::Release);
+            if let Ok(mut mask) = latest_mask.write() {
+                *mask = None;
             }
-            thread::sleep(Duration::from_millis(50));
-            continue;
+            if let Some(session) = capture.as_ref() {
+                while session.frame_rx.try_recv().is_ok() {}
+            }
+            next_standby_frame = Instant::now();
+            last_capture_frame = Instant::now();
+            was_standby = standby;
         }
-
-        let received = capture
-            .as_ref()
-            .expect("la sesión fue comprobada")
-            .frame_rx
-            .recv_timeout(Duration::from_millis(100));
-        let frame = match received {
-            Ok(frame) => frame,
-            Err(error) => {
-                if error == RecvTimeoutError::Timeout {
-                    let exited = capture.as_mut().is_some_and(CaptureSession::has_exited);
-                    if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
-                        continue;
+        let (frame, mask, settings) = if standby {
+            // La salida sigue a sus FPS aunque la webcam se desconecte o deje
+            // de entregar frames. Nunca se reutiliza una imagen de la persona.
+            if let Some(session) = capture.as_ref() {
+                while session.frame_rx.try_recv().is_ok() {}
+            }
+            let now = Instant::now();
+            if now < next_standby_frame {
+                thread::sleep((next_standby_frame - now).min(Duration::from_millis(10)));
+                continue;
+            }
+            next_standby_frame = now + frame_interval;
+            let settings = config
+                .settings
+                .read()
+                .map(|value| value.clone())
+                .unwrap_or_default();
+            (Arc::clone(&empty_foreground), None, settings)
+        } else {
+            if capture.is_none() {
+                if next_capture_attempt <= Instant::now() {
+                    if let Some(path) = capture_target.resolve() {
+                        match CaptureSession::spawn(
+                            config.width,
+                            config.height,
+                            config.fps,
+                            &path,
+                            Arc::clone(&stop),
+                            Arc::clone(&metrics),
+                        ) {
+                            Ok(session) => {
+                                current_camera_path = path;
+                                capture = Some(session);
+                                last_capture_frame = Instant::now();
+                            }
+                            Err(error) => {
+                                update_recovery_message(
+                                    &config.engine,
+                                    config.app.as_ref(),
+                                    &error,
+                                );
+                            }
+                        }
                     }
+                    next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
                 }
-                let capture_error = disconnect_capture(
-                    &mut capture,
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+
+            let received = capture
+                .as_ref()
+                .expect("la sesión fue comprobada")
+                .frame_rx
+                .recv_timeout(Duration::from_millis(100));
+            let frame = match received {
+                Ok(frame) => frame,
+                Err(error) => {
+                    if error == RecvTimeoutError::Timeout {
+                        let exited = capture.as_mut().is_some_and(CaptureSession::has_exited);
+                        if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
+                            continue;
+                        }
+                    }
+                    let capture_error = disconnect_capture(
+                        &mut capture,
+                        &config.engine,
+                        config.app.as_ref(),
+                        &config.virtual_camera_path,
+                        &reset_stream,
+                        &latest_mask,
+                        &mut camera_connected,
+                    );
+                    if !startup_reported && let Some(error) = capture_error {
+                        let error = format!("FFmpeg no pudo iniciar la captura: {error}");
+                        let _ = startup_tx.try_send(Err(error.clone()));
+                        output_error = Some(error);
+                        break;
+                    }
+                    exposure = None;
+                    exposure_unavailable = false;
+                    auto_exposure = None;
+                    auto_exposure_unavailable = false;
+                    brightness = None;
+                    brightness_unavailable = false;
+                    next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
+                    continue;
+                }
+            };
+            last_capture_frame = Instant::now();
+            if !camera_connected {
+                camera_connected = true;
+                update_runtime_connections(
                     &config.engine,
                     config.app.as_ref(),
                     &config.virtual_camera_path,
-                    &reset_stream,
-                    &latest_mask,
-                    &mut camera_connected,
+                    Some(true),
+                    None,
+                    Some(&current_camera_path),
                 );
-                if !startup_reported && let Some(error) = capture_error {
-                    let error = format!("FFmpeg no pudo iniciar la captura: {error}");
-                    let _ = startup_tx.try_send(Err(error.clone()));
-                    output_error = Some(error);
-                    break;
-                }
-                exposure = None;
-                exposure_unavailable = false;
-                auto_exposure = None;
-                auto_exposure_unavailable = false;
-                brightness = None;
-                brightness_unavailable = false;
-                next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
-                continue;
             }
-        };
-        last_capture_frame = Instant::now();
-        if !camera_connected {
-            camera_connected = true;
-            update_runtime_connections(
-                &config.engine,
-                config.app.as_ref(),
-                &config.virtual_camera_path,
-                Some(true),
-                None,
-                Some(&current_camera_path),
-            );
-        }
-        let _ = inference_tx.try_send(Arc::clone(&frame));
-        let mask = latest_mask.read().ok().and_then(|value| value.clone());
-        let settings = config
-            .settings
-            .read()
-            .map(|value| value.clone())
-            .unwrap_or_default();
-        // Se suelta un control antes de aplicar el otro: cada uno restaura el
-        // modo que encontró y ambos parten del estado original de la cámara.
-        let mut restart_capture = false;
-        if !settings.prioritize_frame_rate {
-            // Soltar Fluidez también cambia el modo. Aunque apply encuentre
-            // ya el automático restaurado, la LifeCam necesita otro stream.
-            restart_capture = exposure.take().is_some();
-            exposure_unavailable = false;
-            if auto_exposure.is_none() && !auto_exposure_unavailable {
-                match AutomaticExposure::apply(&current_camera_path) {
+            let _ = inference_tx.try_send(Arc::clone(&frame));
+            let mask = latest_mask.read().ok().and_then(|value| value.clone());
+            let settings = config
+                .settings
+                .read()
+                .map(|value| value.clone())
+                .unwrap_or_default();
+            // Se suelta un control antes de aplicar el otro: cada uno restaura el
+            // modo que encontró y ambos parten del estado original de la cámara.
+            let mut restart_capture = false;
+            if !settings.prioritize_frame_rate {
+                // Soltar Fluidez también cambia el modo. Aunque apply encuentre
+                // ya el automático restaurado, la LifeCam necesita otro stream.
+                restart_capture = exposure.take().is_some();
+                exposure_unavailable = false;
+                if auto_exposure.is_none() && !auto_exposure_unavailable {
+                    match AutomaticExposure::apply(&current_camera_path) {
+                        Ok(applied) => {
+                            restart_capture |= applied.changed();
+                            auto_exposure = Some(applied);
+                        }
+                        Err(error) => {
+                            auto_exposure_unavailable = true;
+                            publish_auto_exposure_message(
+                                &config.engine,
+                                config.app.as_ref(),
+                                &error,
+                            );
+                        }
+                    }
+                }
+            } else if exposure.is_none() && !exposure_unavailable {
+                restart_capture = auto_exposure
+                    .take()
+                    .is_some_and(|control| control.changed());
+                auto_exposure_unavailable = false;
+                match FrameRateExposure::apply(&current_camera_path, config.fps) {
                     Ok(applied) => {
-                        restart_capture |= applied.changed();
-                        auto_exposure = Some(applied);
+                        exposure = Some(applied);
+                        restart_capture = true;
                     }
                     Err(error) => {
-                        auto_exposure_unavailable = true;
-                        publish_auto_exposure_message(&config.engine, config.app.as_ref(), &error);
+                        exposure_unavailable = true;
+                        publish_exposure_message(&config.engine, config.app.as_ref(), &error);
                     }
                 }
             }
-        } else if exposure.is_none() && !exposure_unavailable {
-            restart_capture = auto_exposure
-                .take()
-                .is_some_and(|control| control.changed());
-            auto_exposure_unavailable = false;
-            match FrameRateExposure::apply(&current_camera_path, config.fps) {
-                Ok(applied) => {
-                    exposure = Some(applied);
-                    restart_capture = true;
-                }
-                Err(error) => {
-                    exposure_unavailable = true;
-                    publish_exposure_message(&config.engine, config.app.as_ref(), &error);
-                }
+            if restart_capture {
+                respawn_capture(
+                    &mut capture,
+                    (config.width, config.height, config.fps),
+                    &current_camera_path,
+                    &stop,
+                    &metrics,
+                );
+                last_capture_frame = Instant::now();
             }
-        }
-        if restart_capture {
-            respawn_capture(
-                &mut capture,
-                (config.width, config.height, config.fps),
-                &current_camera_path,
-                &stop,
-                &metrics,
-            );
-            last_capture_frame = Instant::now();
-        }
-        // Al volver a «Sin cambios», desconectar o detener, soltar el control
-        // restaura el brillo que tenía la cámara.
-        if settings.camera_brightness == CameraBrightnessSetting::Unchanged {
-            brightness = None;
-            brightness_unavailable = false;
-        } else if brightness.is_none() && !brightness_unavailable {
-            match CameraBrightness::open(&current_camera_path) {
-                Ok(control) => {
-                    brightness = Some(control);
-                    brightness_settling = false;
-                    if let Ok(mut meter) = luma_meter.lock() {
-                        meter.take_average();
+            // Al volver a «Sin cambios», desconectar o detener, soltar el control
+            // restaura el brillo que tenía la cámara.
+            if settings.camera_brightness == CameraBrightnessSetting::Unchanged {
+                brightness = None;
+                brightness_unavailable = false;
+            } else if brightness.is_none() && !brightness_unavailable {
+                match CameraBrightness::open(&current_camera_path) {
+                    Ok(control) => {
+                        brightness = Some(control);
+                        brightness_settling = false;
+                        if let Ok(mut meter) = luma_meter.lock() {
+                            meter.take_average();
+                        }
+                    }
+                    Err(error) => {
+                        brightness_unavailable = true;
+                        publish_brightness_message(&config.engine, config.app.as_ref(), &error);
                     }
                 }
-                Err(error) => {
-                    brightness_unavailable = true;
-                    publish_brightness_message(&config.engine, config.app.as_ref(), &error);
-                }
             }
-        }
-        if let (Some(control), CameraBrightnessSetting::Manual(percent)) =
-            (brightness.as_mut(), settings.camera_brightness)
-            && let Err(error) = control.set_percent(percent)
-        {
-            brightness = None;
-            brightness_unavailable = true;
-            publish_brightness_message(
-                &config.engine,
-                config.app.as_ref(),
-                &format!("no se pudo ajustar ({error})"),
+            if let (Some(control), CameraBrightnessSetting::Manual(percent)) =
+                (brightness.as_mut(), settings.camera_brightness)
+                && let Err(error) = control.set_percent(percent)
+            {
+                brightness = None;
+                brightness_unavailable = true;
+                publish_brightness_message(
+                    &config.engine,
+                    config.app.as_ref(),
+                    &format!("no se pudo ajustar ({error})"),
+                );
+            }
+            report.camera_brightness.store(
+                brightness
+                    .as_ref()
+                    .map_or(i64::MIN, CameraBrightness::value),
+                Ordering::Release,
             );
-        }
-        report.camera_brightness.store(
-            brightness
-                .as_ref()
-                .map_or(i64::MIN, CameraBrightness::value),
-            Ordering::Release,
-        );
+            (frame, mask, settings)
+        };
         let compose_started = Instant::now();
         let Some(composed) = composed_frames.acquire() else {
             continue;
         };
-        compositor.compose_into(
+        compositor.compose_output_into(
             &frame,
             mask.as_ref(),
             &settings,
+            config.standby.load(Ordering::Acquire),
+            Instant::now(),
             Arc::get_mut(composed).expect("slot exclusivo de composición"),
         );
         let convert_started = Instant::now();
@@ -3101,7 +3546,7 @@ fn run_pipeline(
         }
         frames += 1;
         if fps_started.elapsed() >= Duration::from_secs(1) {
-            if let Some(control) = exposure.as_mut() {
+            if !standby && let Some(control) = exposure.as_mut() {
                 let (cadence, samples) = metrics
                     .lock()
                     .map(|metrics| metrics.capture_cadence())
@@ -3135,7 +3580,8 @@ fn run_pipeline(
             if let Some(luma) = measured {
                 report.person_luma.store(luma.to_bits(), Ordering::Release);
             }
-            if settings.camera_brightness == CameraBrightnessSetting::Automatic
+            if !standby
+                && settings.camera_brightness == CameraBrightnessSetting::Automatic
                 && let Some(control) = brightness.as_mut()
             {
                 if brightness_settling {
@@ -3192,6 +3638,7 @@ fn run_pipeline(
         && engine.state == EngineState::Running
     {
         engine.state = EngineState::Error;
+        engine.standby = false;
         engine.camera_connected = false;
         engine.consumer_connected = false;
         engine.fps = 0;
@@ -3335,7 +3782,9 @@ fn update_runtime_connections(
         if let Some(path) = selected_camera {
             engine.selected_camera = Some(path.to_string());
         }
-        if engine.state == EngineState::Running {
+        if engine.state == EngineState::Running && engine.standby {
+            engine.message = "En espera · cámara virtual activa con el fondo de pausa".into();
+        } else if engine.state == EngineState::Running {
             engine.message = connection_message(
                 engine.camera_connected,
                 engine.consumer_connected,
@@ -3414,6 +3863,113 @@ impl PreviewEncoder {
     }
 }
 
+const STANDBY_FADE_DURATION: Duration = Duration::from_millis(300);
+
+/// Cada vista conserva su fondo preparado, incluido el primer frame del video.
+/// La salida anterior permanece visible hasta tener fondo y recorte del destino.
+struct OutputCompositor {
+    live: Compositor,
+    standby: Compositor,
+    video_active: bool,
+    requested_standby: bool,
+    transition_pending: bool,
+    fade_started: Option<Instant>,
+    fade_from: Vec<u8>,
+    last_output: Vec<u8>,
+}
+
+impl OutputCompositor {
+    fn new(width: u32, height: u32) -> Self {
+        let mut last_output = vec![0; width as usize * height as usize * 4];
+        for pixel in last_output.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[23, 25, 35, 255]);
+        }
+        Self {
+            live: Compositor::new(width, height),
+            standby: Compositor::new(width, height),
+            video_active: true,
+            requested_standby: false,
+            transition_pending: false,
+            fade_started: None,
+            fade_from: last_output.clone(),
+            last_output,
+        }
+    }
+
+    fn set_video_active(&mut self, active: bool) {
+        self.video_active = active;
+        self.live
+            .set_video_active(active && !self.requested_standby);
+        self.standby
+            .set_video_active(active && self.requested_standby);
+    }
+
+    fn compose_output_into(
+        &mut self,
+        foreground: &[u8],
+        mask: Option<&Mask>,
+        settings: &NativeEffectSettings,
+        standby: bool,
+        now: Instant,
+        output: &mut [u8],
+    ) {
+        if standby != self.requested_standby {
+            self.requested_standby = standby;
+            self.transition_pending = true;
+            self.fade_started = None;
+            // También permite invertir un fundido desde su imagen actual.
+            self.fade_from.copy_from_slice(&self.last_output);
+        }
+        self.set_video_active(self.video_active);
+        let standby_settings = settings.clone().for_standby();
+        let live_ready = self.live.prepare_background(foreground, settings);
+        let standby_ready = self
+            .standby
+            .prepare_background(foreground, &standby_settings);
+        let ready = if standby {
+            standby_ready
+        } else {
+            live_ready && (!self.transition_pending || mask.is_some())
+        };
+        if !ready {
+            output.copy_from_slice(&self.last_output);
+            // El tiempo de carga no cuenta como parte del fundido.
+            self.fade_started = None;
+            return;
+        }
+        if standby {
+            self.standby
+                .compose_into(foreground, None, &standby_settings, output);
+        } else {
+            self.live.compose_into(foreground, mask, settings, output);
+        }
+        if self.transition_pending {
+            let started = *self.fade_started.get_or_insert(now);
+            let progress = (now.saturating_duration_since(started).as_secs_f32()
+                / STANDBY_FADE_DURATION.as_secs_f32())
+            .clamp(0.0, 1.0);
+            if progress < 1.0 {
+                let mix = (progress * progress * (3.0 - 2.0 * progress) * 256.0).round() as u16;
+                output
+                    .par_chunks_mut(4)
+                    .zip(self.fade_from.par_chunks(4))
+                    .for_each(|(target, source)| {
+                        for channel in 0..3 {
+                            target[channel] = ((source[channel] as u16 * (256 - mix)
+                                + target[channel] as u16 * mix)
+                                >> 8) as u8;
+                        }
+                        target[3] = 255;
+                    });
+            } else {
+                self.transition_pending = false;
+                self.fade_started = None;
+            }
+        }
+        self.last_output.copy_from_slice(output);
+    }
+}
+
 struct Compositor {
     width: u32,
     height: u32,
@@ -3483,6 +4039,39 @@ impl Compositor {
         }
     }
 
+    fn prepare_background(&mut self, foreground: &[u8], settings: &NativeEffectSettings) -> bool {
+        match settings.background {
+            BackgroundSource::Image(_) | BackgroundSource::Video(_) => {
+                self.background(foreground, settings);
+                !matches!(settings.background, BackgroundSource::Video(_))
+                    || self.video.as_ref().and_then(VideoPlayer::latest).is_some()
+            }
+            _ => {
+                self.video = None;
+                true
+            }
+        }
+    }
+
+    /// Comprobar la pausa justo antes de componer evita publicar la webcam si
+    /// el usuario la pausó mientras esperábamos la captura o los controles.
+    #[cfg(test)]
+    fn compose_output_into(
+        &mut self,
+        foreground: &[u8],
+        mask: Option<&Mask>,
+        settings: &NativeEffectSettings,
+        standby: bool,
+        output: &mut [u8],
+    ) {
+        if standby {
+            let settings = settings.clone().for_standby();
+            self.compose_into(foreground, None, &settings, output);
+        } else {
+            self.compose_into(foreground, mask, settings, output);
+        }
+    }
+
     fn compose_into(
         &mut self,
         foreground: &[u8],
@@ -3527,19 +4116,26 @@ impl Compositor {
             .for_each(|(y, row)| {
                 let (y0, y1, fy) = self.mask_y[y];
                 for x in 0..width {
-                    let foreground_x = if settings.mirror_camera {
+                    // El espejo global se combina con cada fuente sin copiar
+                    // el frame ni alterar la máscara que recibe el modelo.
+                    let composition_x = if settings.mirror_composition {
                         width - 1 - x
                     } else {
                         x
                     };
+                    let foreground_x = if settings.mirror_camera {
+                        width - 1 - composition_x
+                    } else {
+                        composition_x
+                    };
                     let background_x = match &settings.background {
-                        BackgroundSource::Blur if settings.mirror_camera => width - 1 - x,
+                        BackgroundSource::Blur if settings.mirror_camera => foreground_x,
                         BackgroundSource::Image(_) | BackgroundSource::Video(_)
                             if settings.mirror_background =>
                         {
-                            width - 1 - x
+                            width - 1 - composition_x
                         }
-                        _ => x,
+                        _ => composition_x,
                     };
                     let (x0, x1, fx) = self.mask_x[foreground_x];
                     let mask_width = mask.width as usize;
