@@ -17,6 +17,7 @@ export function useProfiles() {
   const [optionsError, setOptionsError] = useState("");
   // Sin perfil se elige el primer fondo cuando termina de cargar la biblioteca.
   const backgroundDefaultPending = useRef(false);
+  const autosaveTimer = useRef<number | undefined>(undefined);
 
   const updateOptions = useCallback((patch: Partial<ProcessingOptions>) => {
     setOptions((current) => createProcessingOptions({ ...current, ...patch }));
@@ -85,6 +86,7 @@ export function useProfiles() {
   useEffect(() => {
     if (!ready || !camera.cameraPath || !camera.modelId) return;
     const timer = window.setTimeout(() => void onAutosave(), 450);
+    autosaveTimer.current = timer;
     return () => window.clearTimeout(timer);
   }, [ready, camera, options, activeProfileId]);
 
@@ -137,6 +139,28 @@ export function useProfiles() {
     }
     finally { setProfileSaving(false); }
   }
+  async function editProfile(profileId: string, name: string): Promise<boolean> {
+    if (!name.trim() || profileSaving) return false;
+    const profile = profiles.find((item) => item.id === profileId && item.cameraPath === camera.cameraPath);
+    if (!profile || profileId !== activeProfileId) {
+      setProfileError("El perfil seleccionado ya no está disponible para esta cámara.");
+      return false;
+    }
+    // El guardado incluye los ajustes actuales y reemplaza el autoguardado pendiente.
+    window.clearTimeout(autosaveTimer.current);
+    setProfileSaving(true);
+    setProfileError("");
+    try {
+      const updated = currentProfile(profile.id, name.trim());
+      const store = await saveProfile({ ...updated, modelId: updated.modelId || profile.modelId });
+      setProfiles(store.profiles);
+      return true;
+    } catch (error) {
+      setProfileError(errorMessage(error, "No se pudo editar el perfil."));
+      return false;
+    }
+    finally { setProfileSaving(false); }
+  }
   async function removeProfile(models: ModelDescriptor[]) {
     const profile = profiles.find((item) => item.id === activeProfileId);
     if (!profile || !window.confirm(`¿Eliminar el perfil “${profile.name}”?`)) return;
@@ -153,7 +177,7 @@ export function useProfiles() {
     finally { setProfileSaving(false); }
   }
 
-  return { camera, options, updateOptions, updateCamera, initialize, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, removeProfile,
+  return { camera, options, updateOptions, updateCamera, initialize, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile,
     profiles, activeProfileId, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
 }
 export type ProfilesController = ReturnType<typeof useProfiles>;

@@ -2,16 +2,17 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
-type Props = { onCreate: (name: string) => Promise<boolean>; onClose: () => void; error: string };
+type Props = { mode: "create" | "edit"; initialName: string; onSave: (name: string) => Promise<boolean>; onClose: () => void; error: string; saving: boolean };
 
-export function CreateProfileDialog({ onCreate, onClose, error }: Props) {
+export function ProfileDialog({ mode, initialName, onSave, onClose, error, saving }: Props) {
   const id = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState("Reunión");
+  const [name, setName] = useState(initialName);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const visibleError = submitted ? error : "";
+  const editing = mode === "edit";
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -29,10 +30,10 @@ export function CreateProfileDialog({ onCreate, onClose, error }: Props) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || !name.trim()) return;
+    if (submitting || saving || !name.trim()) return;
     setSubmitted(true);
     setSubmitting(true);
-    const saved = await onCreate(name.trim());
+    const saved = await onSave(name.trim());
     setSubmitting(false);
     if (saved) onClose();
   }
@@ -42,18 +43,18 @@ export function CreateProfileDialog({ onCreate, onClose, error }: Props) {
     onCancel={(event) => { event.preventDefault(); if (!submitting) onClose(); }}>
     <form onSubmit={(event) => void submit(event)} aria-busy={submitting}>
       <div className="profile-dialog-header">
-        <h2 id={`${id}-title`}>Nuevo perfil</h2>
-        <button type="button" className="field-refresh" aria-label="Cerrar nuevo perfil" onClick={onClose} disabled={submitting}><X size={16} /></button>
+        <h2 id={`${id}-title`}>{editing ? "Editar perfil" : "Nuevo perfil"}</h2>
+        <button type="button" className="field-refresh" aria-label={editing ? "Cerrar edición de perfil" : "Cerrar nuevo perfil"} onClick={onClose} disabled={submitting}><X size={16} /></button>
       </div>
-      <p id={`${id}-help`}>Guarda la configuración actual de esta cámara con un nombre.</p>
+      <p id={`${id}-help`}>{editing ? "Cambia el nombre del perfil. Los ajustes de cámara y efectos se guardan automáticamente." : "Guarda la configuración actual de esta cámara con un nombre."}</p>
       <label htmlFor={`${id}-name`}>Nombre del perfil
         <input ref={inputRef} id={`${id}-name`} type="text" value={name} onChange={(event) => setName(event.target.value)}
-          required disabled={submitting} aria-invalid={Boolean(visibleError)} aria-describedby={visibleError ? `${id}-error` : undefined} />
+          required maxLength={80} disabled={submitting} aria-invalid={Boolean(visibleError)} aria-describedby={visibleError ? `${id}-error` : undefined} />
       </label>
       {visibleError && <p id={`${id}-error`} className="field-error" role="alert">{visibleError}</p>}
       <div className="profile-dialog-actions">
         <button type="button" className="secondary-button" onClick={onClose} disabled={submitting}>Cancelar</button>
-        <button type="submit" className="primary-button" disabled={submitting || !name.trim()}>{submitting ? "Guardando…" : "Crear perfil"}</button>
+        <button type="submit" className="primary-button" disabled={submitting || saving || !name.trim()}>{submitting || saving ? "Guardando…" : editing ? "Guardar cambios" : "Crear perfil"}</button>
       </div>
     </form>
   </dialog>, document.body);

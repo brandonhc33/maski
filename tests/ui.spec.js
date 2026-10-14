@@ -87,6 +87,10 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
           case "get_preferences": return store;
           case "set_processing_options": return;
           case "save_profile": {
+            if (window.__MASKI_TEST__.holdNextSave) {
+              window.__MASKI_TEST__.holdNextSave = false;
+              await new Promise((resolve) => { window.__MASKI_TEST__.releaseSave = resolve; });
+            }
             if (window.__MASKI_TEST__.failNextSave) {
               window.__MASKI_TEST__.failNextSave = false;
               throw new Error("No se pudo escribir el perfil de prueba.");
@@ -210,6 +214,76 @@ test("el diálogo conserva el error de guardado y permite crear con Enter", asyn
   await name.press("Enter");
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole("combobox", { name: "Perfil" }).locator("option:checked")).toHaveText("Trabajo");
+});
+
+test("editar conserva el perfil y sus ajustes, incluso con un autoguardado pendiente", async ({ page }) => {
+  await page.clock.install();
+  await mockTauri(page);
+  await page.goto("/");
+  const edit = page.getByRole("button", { name: "Editar perfil", exact: true });
+  await expect(edit).toBeEnabled();
+  await page.clock.runFor(500);
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
+  await brightness.press("End");
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "Editar perfil" });
+  const name = dialog.getByRole("textbox", { name: "Nombre del perfil" });
+  await expect(name).toBeFocused();
+  expect(await name.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe("Reunión");
+  await name.fill("  Trabajo  ");
+  await page.evaluate(() => window.__MASKI_TEST__.holdNextSave = true);
+  await name.press("Enter");
+  await expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseSave)).toBe("function");
+  await page.clock.runFor(1000);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(2);
+  await page.evaluate(() => window.__MASKI_TEST__.releaseSave());
+  await expect(dialog).not.toBeVisible();
+  await expect(edit).toBeFocused();
+  const select = page.getByRole("combobox", { name: "Perfil" });
+  await expect(select).toHaveValue("profile-1");
+  await expect(select.locator("option")).toHaveCount(1);
+  await expect(select.locator("option:checked")).toHaveText("Trabajo");
+  const saved = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1).args.profile);
+  expect(saved).toMatchObject({ id: "profile-1", name: "Trabajo", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32", backgroundId: "bg-0", brightness: 150 });
+  await brightness.press("ArrowLeft");
+  await page.clock.runFor(500);
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile)).toMatchObject({ id: "profile-1", name: "Trabajo", brightness: 145 });
+});
+
+test("editar permite cancelar, valida el nombre y conserva los errores para reintentar", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
+  const edit = page.getByRole("button", { name: "Editar perfil", exact: true });
+  const select = page.getByRole("combobox", { name: "Perfil" });
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "Editar perfil" });
+  const name = dialog.getByRole("textbox", { name: "Nombre del perfil" });
+  await name.fill("Sin guardar");
+  await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await expect(edit).toBeFocused();
+  await expect(select.locator("option:checked")).toHaveText("Reunión");
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
+  await edit.click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await expect(edit).toBeFocused();
+  await edit.click();
+  await name.fill("   ");
+  await expect(dialog.getByRole("button", { name: "Guardar cambios", exact: true })).toBeDisabled();
+  await name.fill("Trabajo");
+  await page.evaluate(() => window.__MASKI_TEST__.failNextSave = true);
+  await name.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText("No se pudo escribir el perfil de prueba.");
+  await expect(name).toHaveValue("Trabajo");
+  await expect(select.locator("option:checked")).toHaveText("Reunión");
+  await expect(dialog.getByRole("button", { name: "Guardar cambios", exact: true })).toBeEnabled();
+  await name.press("Enter");
+  await expect(dialog).not.toBeVisible();
+  await expect(select).toHaveValue("profile-1");
+  await expect(select.locator("option:checked")).toHaveText("Trabajo");
 });
 
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {
