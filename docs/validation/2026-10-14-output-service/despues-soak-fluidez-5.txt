@@ -1,0 +1,32 @@
+# 2026-10-15T10:28:56-03:00
+# env: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1
+# comando: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames_for_ten_minutes -- --ignored --nocapture
+# commit: 0a9044f + cambios sin confirmar
+# directorio: /home/brandonhc/proyectos/maski
+# /dev/video10 en uso por: nadie
+# /dev/video0 en uso por: nadie
+# GPU antes: P8, 225 MHz, 49 %, 1955 MiB
+    Finished `release` profile [optimized] target(s) in 0.59s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-456b6620124d70a9)
+
+running 1 test
+soak: 32 s, 30 FPS, RSS 1188812 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 40 s, 30 FPS, RSS 1188816 KiB, brillo None, luminancia None, modo de exposición 1
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 30/30.0/30; máscaras/s 29.9; variación RSS +68 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 3.0, p95_ms: 3.4 }), preprocess: Some(LatencySummary { p50_ms: 1.2, p95_ms: 1.6 }), inference: Some(LatencySummary { p50_ms: 5.9, p95_ms: 14.3 }), postprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 1.7 }), compose: Some(LatencySummary { p50_ms: 3.4, p95_ms: 4.1 }), convert: Some(LatencySummary { p50_ms: 0.4, p95_ms: 0.5 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.3 }) }
+test service::tests::sustains_processed_frames_for_ten_minutes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 40.81s
+
+     Running unittests src/main.rs (target/release/deps/maski_app-af02b2f8a2da3971)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# código de salida: 0
+# duración: 41.8 s
+# CPU del sistema durante la ejecución (incluye la prueba): 17.0 % de 12 hilos = 2.04 núcleos
+# GPU cada 2 s (P-state,MHz,uso %): P8,225,49 P5,810,20 P3,1275,23 P5,825,42 P3,1230,26 P5,720,46 P3,1110,26 P3,1095,18 P5,930,46 P5,630,45 P3,1080,25 P5,720,44 P3,1110,21 P3,705,25 P5,900,50 P5,600,46 P5,915,48 P5,615,43 P3,1080,24 P3,720,23 P5,960,42 
+# CPU del proceso 75096 entre 10 s y 39 s: 135 % de un núcleo
+# hilos (tid nombre %): 75150 maski-inference 30.7, 75149 maski-output 8.9, 75145 maski-rayon-10 7.8, 75144 maski-rayon-9 7.7, 75135 maski-rayon-0 7.5, 75146 maski-rayon-11 7.4, 75143 maski-rayon-8 7.4, 75136 maski-rayon-1 7.3, 75142 maski-rayon-7 7.2, 75141 maski-rayon-6 7.2, 75137 maski-rayon-2 7.2, 75139 maski-rayon-4 6.8, 75138 maski-rayon-3 6.8, 75140 maski-rayon-5 6.7, 75151 maski-consumer 4.9, 75147 maski-output 3.5, 75118 cuda-EvtHandlr 0.2, 75164 maski-inference 0.0, 75134 service::tests: 0.0, 75133 service::tests: 0.0, 75132 service::tests: 0.0, 75124 service::tests: 0.0, 75117 cuda00001400006 0.0, 75109 service::tests: 0.0, 75096 maski_lib-456b6 0.0

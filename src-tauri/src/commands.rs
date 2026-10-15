@@ -1,15 +1,14 @@
 use crate::{
     background_cache::safe_background_id,
     background_video::{VIDEO_EXTENSION, VideoSource},
+    camera_source::CameraConfig,
     models::{self, ModelDescriptor},
-    pipeline::{
-        self, BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings,
-        PipelineConfig,
-    },
+    pipeline::{BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings},
     preferences::{
         self, CameraBrightnessMode, CameraProfile, PreferencesStore, SegmentationQuality,
         VideoResolution,
     },
+    service::{self, OutputConfig, ServiceConfig, SourceConfig},
     state::AppState,
     types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
 };
@@ -383,7 +382,7 @@ fn start_engine_locked(
     let descriptor = models::descriptor(&model_id)?;
     let model_path = models::model_path(&model_id)?;
     let previous = state
-        .pipeline
+        .service
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .take();
@@ -431,20 +430,24 @@ fn start_engine_locked(
         }
     };
     let backend = format!("{} · {}", descriptor.name, loaded.backend);
-    let pipeline = match pipeline::start(PipelineConfig {
-        camera_path: camera_path.clone(),
-        virtual_camera_path: virtual_camera.clone(),
-        width,
-        height,
-        fps,
-        model: loaded,
-        settings: Arc::clone(&state.settings),
-        engine: Arc::clone(&state.engine),
-        preview_enabled: Arc::clone(&state.preview_enabled),
-        standby: Arc::clone(&state.standby),
-        app: Some(app.clone()),
+    let service = match service::start(ServiceConfig {
+        output: OutputConfig {
+            virtual_camera_path: virtual_camera.clone(),
+            width,
+            height,
+            fps,
+            settings: Arc::clone(&state.settings),
+            engine: Arc::clone(&state.engine),
+            preview_enabled: Arc::clone(&state.preview_enabled),
+            standby: Arc::clone(&state.standby),
+            app: Some(app.clone()),
+        },
+        source: SourceConfig::Camera(CameraConfig {
+            camera_path: camera_path.clone(),
+            model: loaded,
+        }),
     }) {
-        Ok(pipeline) => pipeline,
+        Ok(service) => service,
         Err(error) => {
             if let Ok(mut engine) = state.engine.lock() {
                 engine.state = EngineState::Error;
@@ -457,9 +460,9 @@ fn start_engine_locked(
         }
     };
     *state
-        .pipeline
+        .service
         .lock()
-        .map_err(|_| "No se pudo guardar el pipeline")? = Some(pipeline);
+        .map_err(|_| "No se pudo guardar el pipeline")? = Some(service);
     let _ = models::activate(&model_id);
     let mut engine = state
         .engine
@@ -507,13 +510,13 @@ fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus,
         engine.clone()
     };
     publish_engine_status(app, state, &stopping_status);
-    let pipeline = state
-        .pipeline
+    let service = state
+        .service
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .take();
-    if let Some(pipeline) = pipeline {
-        pipeline.stop();
+    if let Some(service) = service {
+        service.stop();
     }
     let mut engine = state
         .engine
@@ -632,13 +635,13 @@ fn select_model_impl(state: &AppState, model_id: &str) -> Result<ModelDescriptor
     let descriptor = models::descriptor(model_id)?;
     let path = models::model_path(model_id)?;
     let loaded = LoadedModel::load(descriptor, &path, maski_linux::cuda_available())?;
-    if let Some(pipeline) = state
-        .pipeline
+    if let Some(service) = state
+        .service
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .as_ref()
     {
-        pipeline.swap_model(loaded)?;
+        service.swap_model(loaded)?;
     }
     models::activate(model_id)
 }
@@ -1100,13 +1103,13 @@ mod tests {
         assert!(finished_rx.recv_timeout(Duration::from_millis(30)).is_err());
         // Una carga ONNX o un join retiene sólo la operación.
         assert!(state.engine.try_lock().is_ok());
-        assert!(state.pipeline.try_lock().is_ok());
+        assert!(state.service.try_lock().is_ok());
         assert!(state.settings.try_write().is_ok());
         drop(first_operation);
         let result = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(result.unwrap_err().contains("Modelo desconocido"));
         assert_eq!(state.engine.lock().unwrap().state, EngineState::Idle);
-        assert!(state.pipeline.lock().unwrap().is_none());
+        assert!(state.service.lock().unwrap().is_none());
         worker.join().unwrap();
     }
 

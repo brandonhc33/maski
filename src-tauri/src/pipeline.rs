@@ -1,14 +1,8 @@
 use crate::{
     background_video::{VideoPlayer, VideoSource},
-    capture::{
-        AutomaticExposure, CameraBrightness, CaptureSession, CaptureTarget, ExposureUpdate,
-        FrameRateExposure,
-    },
-    frame_pool::FramePool,
     models::{self, ModelDescriptor},
-    output::VirtualCameraOutput,
     resize::RgbaResizer,
-    types::{EngineState, EngineStatus, LatencySummary, StageLatencies},
+    types::{LatencySummary, StageLatencies},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use fast_image_resize::FilterType;
@@ -29,15 +23,9 @@ use serde::Serialize;
 use std::{
     collections::VecDeque,
     path::Path,
-    sync::{
-        Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
-    },
-    thread::{self, JoinHandle},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
 
 /// Tamaño de `src` y `downsample_ratio` que recibe RVM. La red base trabaja a
 /// `src × ratio` y el refinador devuelve `pha` al tamaño de `src`; los estados
@@ -111,9 +99,6 @@ impl RvmInputPolicy {
 /// Ancho con el que se calibraron los radios de sensibilidad y bordes.
 const MASK_REFERENCE_WIDTH: usize = 256;
 const LATENCY_WINDOW_SAMPLES: usize = 300;
-const CAPTURE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
-const CAPTURE_STALL_TIMEOUT: Duration = Duration::from_secs(3);
-const CONSUMER_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CONSUMER_STABLE_OBSERVATIONS: u8 = 2;
 
 struct LatencyWindow {
@@ -175,7 +160,8 @@ pub(crate) enum Stage {
     Write,
 }
 
-const MODEL_STAGES: [Stage; 3] = [Stage::Preprocess, Stage::Inference, Stage::Postprocess];
+pub(crate) const MODEL_STAGES: [Stage; 3] =
+    [Stage::Preprocess, Stage::Inference, Stage::Postprocess];
 
 /// Ventanas móviles compartidas por los hilos de captura, inferencia y salida.
 /// Cada hilo registra su propia etapa; el bucle principal las publica.
@@ -190,27 +176,27 @@ impl StageMetrics {
         }
     }
 
-    fn record(&mut self, stage: Stage, elapsed: Duration) {
+    pub(crate) fn record(&mut self, stage: Stage, elapsed: Duration) {
         self.windows[stage as usize].record(elapsed);
     }
 
-    fn clear(&mut self, stages: &[Stage]) {
+    pub(crate) fn clear(&mut self, stages: &[Stage]) {
         for stage in stages {
             self.windows[*stage as usize].clear();
         }
     }
 
-    fn clear_all(&mut self) {
+    pub(crate) fn clear_all(&mut self) {
         self.windows.iter_mut().for_each(LatencyWindow::clear);
     }
 
     /// Cadencia reciente de la cámara: p50 del intervalo de captura y muestras.
-    fn capture_cadence(&self) -> (Option<f64>, usize) {
+    pub(crate) fn capture_cadence(&self) -> (Option<f64>, usize) {
         let window = &self.windows[Stage::Capture as usize];
         (window.percentiles_ms().map(|(p50, _)| p50), window.len())
     }
 
-    fn summary(&self) -> StageLatencies {
+    pub(crate) fn summary(&self) -> StageLatencies {
         let stage = |stage: Stage| self.windows[stage as usize].summary();
         StageLatencies {
             capture: stage(Stage::Capture),
@@ -243,14 +229,14 @@ fn round_tenth(value: f64) -> f64 {
 }
 
 #[derive(Default)]
-struct ConsumerTracker {
+pub(crate) struct ConsumerTracker {
     connected: bool,
     candidate: bool,
     observations: u8,
 }
 
 impl ConsumerTracker {
-    fn observe(&mut self, candidate: bool) -> Option<bool> {
+    pub(crate) fn observe(&mut self, candidate: bool) -> Option<bool> {
         if candidate == self.connected {
             self.candidate = candidate;
             self.observations = 0;
@@ -315,13 +301,13 @@ pub enum CameraBrightnessSetting {
 /// Luminancia de la persona acumulada por el hilo de inferencia; el bucle
 /// principal la promedia y la vacía una vez por segundo.
 #[derive(Default)]
-struct LumaMeter {
-    sum: f64,
-    count: u32,
+pub(crate) struct LumaMeter {
+    pub(crate) sum: f64,
+    pub(crate) count: u32,
 }
 
 impl LumaMeter {
-    fn take_average(&mut self) -> Option<f64> {
+    pub(crate) fn take_average(&mut self) -> Option<f64> {
         let average = (self.count > 0).then(|| self.sum / self.count as f64);
         *self = Self::default();
         average
@@ -330,7 +316,7 @@ impl LumaMeter {
 
 /// Luminancia BT.601 media de la persona en el frame que vio el modelo,
 /// ponderada por su alfa. Con menos del 2 % de persona se mide el frame entero.
-fn person_luma(rgba: &[u8], mask: &Mask) -> Option<f64> {
+pub(crate) fn person_luma(rgba: &[u8], mask: &Mask) -> Option<f64> {
     let pixels = rgba.len() / 4;
     if pixels == 0 || mask.alpha.len() != pixels {
         return None;
@@ -506,7 +492,8 @@ fn rvm_session_builder() -> Result<SessionBuilder, String> {
     // Limita la competencia con rayon a cuatro hilos y, en máquinas pequeñas,
     // a la mitad de los procesadores. Incluye las sesiones que se solapan
     // mientras se carga un modelo para sustituirlo en vivo.
-    let threads = thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2).min(4));
+    let threads =
+        std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2).min(4));
     Session::builder()
         .map_err(ort_error)?
         .with_intra_threads(threads)
@@ -517,7 +504,7 @@ fn rvm_session_builder() -> Result<SessionBuilder, String> {
 }
 
 pub struct LoadedModel {
-    segmenter: Box<dyn SegmentationEngine>,
+    pub(crate) segmenter: Box<dyn SegmentationEngine>,
     pub descriptor: ModelDescriptor,
     pub backend: String,
 }
@@ -767,14 +754,14 @@ fn take_rvm_outputs<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + 
     Ok((alpha, next))
 }
 
-struct InferencePreprocessor {
+pub(crate) struct InferencePreprocessor {
     input: InputSize,
     resizer: RgbaResizer,
-    reduced_rgba: Vec<u8>,
+    pub(crate) reduced_rgba: Vec<u8>,
 }
 
 impl InferencePreprocessor {
-    fn new(input: InputSize) -> Self {
+    pub(crate) fn new(input: InputSize) -> Self {
         Self {
             input,
             resizer: RgbaResizer::default(),
@@ -784,7 +771,12 @@ impl InferencePreprocessor {
 
     /// Filtra al reducir al tamaño de `src` para evitar tomar píxeles
     /// aislados. El escalador y el destino RGBA pertenecen al hilo de inferencia.
-    fn preprocess(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<f32>, String> {
+    pub(crate) fn preprocess(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<f32>, String> {
         self.resizer.resize_into(
             rgba,
             (width, height),
@@ -809,7 +801,7 @@ fn ort_error(error: ort::Error) -> String {
     error.to_string()
 }
 
-fn process_alpha(alpha: AlphaMap, sensitivity: u8, softness: u8) -> Mask {
+pub(crate) fn process_alpha(alpha: AlphaMap, sensitivity: u8, softness: u8) -> Mask {
     let AlphaMap {
         values: alpha,
         width,
@@ -856,13 +848,13 @@ fn process_alpha(alpha: AlphaMap, sensitivity: u8, softness: u8) -> Mask {
 }
 
 #[derive(Default)]
-struct TemporalMaskSmoother {
+pub(crate) struct TemporalMaskSmoother {
     previous_alpha: Vec<u8>,
     previous_size: Option<(u32, u32)>,
 }
 
 impl TemporalMaskSmoother {
-    fn smooth(&mut self, mut mask: Mask, strength: u8) -> Mask {
+    pub(crate) fn smooth(&mut self, mut mask: Mask, strength: u8) -> Mask {
         let size = (mask.width, mask.height);
         if self.previous_size != Some(size) || self.previous_alpha.len() != mask.alpha.len() {
             self.previous_alpha = mask.alpha.clone();
@@ -883,7 +875,7 @@ impl TemporalMaskSmoother {
         mask
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.previous_alpha.clear();
         self.previous_size = None;
     }
@@ -1068,159 +1060,14 @@ fn box_blur_lines(source: &[f32], lines: MaskLines, radius: usize, output: &mut 
     }
 }
 
-enum InferenceCommand {
-    Swap(LoadedModel),
-}
-
-pub struct PipelineHandle {
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
-    command_tx: mpsc::Sender<InferenceCommand>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    report: Arc<PipelineReport>,
-}
-
-/// Estado interno del pipeline para las pruebas de hardware. Los FPS
-/// publicados no esperan a la inferencia: el contador mide cuántas máscaras
-/// nuevas llegan realmente al compositor.
-#[cfg_attr(not(test), allow(dead_code))]
-struct PipelineReport {
-    published_masks: AtomicU64,
-    rvm_width: AtomicUsize,
-    /// Valor actual del control `brightness`; `i64::MIN` si Maski no lo controla.
-    camera_brightness: AtomicI64,
-    /// Última luminancia media de la persona (bits de `f64`; NaN sin medida).
-    person_luma: AtomicU64,
-}
-
-impl Default for PipelineReport {
-    fn default() -> Self {
-        Self {
-            published_masks: AtomicU64::new(0),
-            rvm_width: AtomicUsize::new(0),
-            camera_brightness: AtomicI64::new(i64::MIN),
-            person_luma: AtomicU64::new(f64::NAN.to_bits()),
-        }
-    }
-}
-
-impl PipelineHandle {
-    pub fn swap_model(&self, model: LoadedModel) -> Result<(), String> {
-        self.command_tx
-            .send(InferenceCommand::Swap(model))
-            .map_err(|_| "El pipeline dejó de aceptar modelos".to_string())
-    }
-
-    #[cfg(test)]
-    fn published_masks(&self) -> u64 {
-        self.report.published_masks.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    fn rvm_width(&self) -> usize {
-        self.report.rvm_width.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    fn camera_brightness(&self) -> Option<i64> {
-        Some(self.report.camera_brightness.load(Ordering::Acquire))
-            .filter(|value| *value != i64::MIN)
-    }
-
-    #[cfg(test)]
-    fn person_luma(&self) -> Option<f64> {
-        Some(f64::from_bits(
-            self.report.person_luma.load(Ordering::Acquire),
-        ))
-        .filter(|value| value.is_finite())
-    }
-
-    pub fn stop(mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
-impl Drop for PipelineHandle {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
-pub struct PipelineConfig {
-    pub camera_path: String,
-    pub virtual_camera_path: String,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub model: LoadedModel,
-    pub settings: Arc<RwLock<NativeEffectSettings>>,
-    pub engine: Arc<Mutex<EngineStatus>>,
-    pub preview_enabled: Arc<AtomicBool>,
-    pub standby: Arc<AtomicBool>,
-    pub app: Option<AppHandle>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewFramePayload {
-    data_url: String,
-    width: u32,
-    height: u32,
-}
-
-pub fn start(config: PipelineConfig) -> Result<PipelineHandle, String> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
-    let (startup_tx, startup_rx) = mpsc::sync_channel(1);
-    let (command_tx, command_rx) = mpsc::channel();
-    let report = Arc::new(PipelineReport::default());
-    let thread_report = Arc::clone(&report);
-    let join = thread::Builder::new()
-        .name("maski-pipeline".into())
-        .spawn(move || {
-            let result = run_pipeline(
-                config,
-                thread_stop,
-                command_rx,
-                startup_tx.clone(),
-                thread_report,
-            );
-            if let Err(error) = result {
-                let _ = startup_tx.try_send(Err(error.clone()));
-            }
-        })
-        .map_err(|error| format!("No se pudo iniciar el pipeline: {error}"))?;
-
-    match startup_rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(Ok(())) => Ok(PipelineHandle {
-            stop,
-            join: Some(join),
-            command_tx,
-            report,
-        }),
-        Ok(Err(error)) => {
-            stop.store(true, Ordering::Release);
-            let _ = join.join();
-            Err(error)
-        }
-        Err(_) => {
-            stop.store(true, Ordering::Release);
-            let _ = join.join();
-            Err("El pipeline no respondió durante el inicio".into())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models;
+    use crate::{capture::CaptureSession, models};
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+    };
 
     const INFERENCE_WIDTH: usize = RvmInput::BASE.width;
     const INFERENCE_HEIGHT: usize = RvmInput::BASE.height;
@@ -2695,237 +2542,6 @@ mod tests {
         assert_eq!(resized.pixels.as_slice(), color.repeat(3));
     }
 
-    fn current_rss_kib() -> Option<u64> {
-        std::fs::read_to_string("/proc/self/status")
-            .ok()?
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("VmRSS:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse()
-                    .ok()
-            })
-    }
-
-    #[test]
-    #[ignore = "requiere una webcam, v4l2loopback y 10 minutos"]
-    fn sustains_processed_frames_for_ten_minutes() {
-        let duration_seconds = std::env::var("MASKI_SOAK_SECONDS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(600);
-        let physical = maski_linux::list_video_devices()
-            .into_iter()
-            .find(|device| !device.is_virtual)
-            .unwrap();
-        let virtual_camera = maski_linux::maski_virtual_camera().unwrap();
-        // Selectores sólo para comparar el mismo pipeline en CPU y CUDA.
-        let model_id =
-            std::env::var("MASKI_SOAK_MODEL").unwrap_or_else(|_| "rvm-mobilenetv3-fp32".into());
-        let path = models::model_path(&model_id).unwrap();
-        let descriptor = models::descriptor(&model_id).unwrap();
-        let prefer_cuda =
-            std::env::var_os("MASKI_SOAK_CPU").is_none() && maski_linux::cuda_available();
-        let loaded = LoadedModel::load(descriptor.clone(), &path, prefer_cuda).unwrap();
-        let swap_id = std::env::var("MASKI_SOAK_SWAP_MODEL").unwrap_or(model_id);
-        let swap_path = models::model_path(&swap_id).unwrap();
-        let swap_descriptor = models::descriptor(&swap_id).unwrap();
-        // Permite cambiar en vivo entre CUDA y CPU para reevaluar la entrada.
-        let swap_cuda = match std::env::var("MASKI_SOAK_SWAP_BACKEND").as_deref() {
-            Ok("cpu") => false,
-            Ok("cuda") => maski_linux::cuda_available(),
-            _ => prefer_cuda,
-        };
-        let swap_loaded = LoadedModel::load(swap_descriptor, &swap_path, swap_cuda).unwrap();
-        // Sin selector se usa la política del producto; 1/0 fijan la entrada.
-        let quality = match std::env::var("MASKI_SOAK_REFINER").as_deref() {
-            Ok("1") => SegmentationQuality::Detail,
-            Ok("0") => SegmentationQuality::Performance,
-            _ => SegmentationQuality::Auto,
-        };
-        // Cambio de calidad en vivo, simultáneo al cambio de modelo.
-        let swapped_quality = match std::env::var("MASKI_SOAK_SWAP_REFINER").as_deref() {
-            Ok("1") => SegmentationQuality::Detail,
-            Ok("0") => SegmentationQuality::Performance,
-            _ => quality,
-        };
-        // Brillo de la webcam: "auto" o un porcentaje del rango.
-        let camera_brightness = match std::env::var("MASKI_SOAK_BRIGHTNESS").as_deref() {
-            Ok("auto") => CameraBrightnessSetting::Automatic,
-            Ok(percent) => CameraBrightnessSetting::Manual(percent.parse().unwrap()),
-            Err(_) => CameraBrightnessSetting::Unchanged,
-        };
-        // brightness y auto_exposure de la webcam, para comprobar que se restauran.
-        let camera_path = physical.path.clone();
-        let camera_control = move |id: u32| match v4l::Device::with_path(&camera_path)
-            .unwrap()
-            .control(id)
-            .unwrap()
-            .value
-        {
-            v4l::control::Value::Integer(value) => value,
-            other => panic!("control inesperado: {other:?}"),
-        };
-        let original_controls = (camera_control(0x0098_0900), camera_control(0x009a_0901));
-        // Fondo de la biblioteca: una imagen o una carpeta `.video`.
-        let background =
-            match std::env::var_os("MASKI_SOAK_BACKGROUND").map(std::path::PathBuf::from) {
-                Some(path)
-                    if path
-                        .extension()
-                        .is_some_and(|extension| extension == "video") =>
-                {
-                    BackgroundSource::Video(Arc::new(VideoSource::load(&path).unwrap()))
-                }
-                Some(path) => BackgroundSource::Image(Arc::new(
-                    crate::background_cache::decode_background(&path).unwrap(),
-                )),
-                None => BackgroundSource::Blur,
-            };
-        let settings = Arc::new(RwLock::new(NativeEffectSettings {
-            background,
-            prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
-            quality,
-            camera_brightness,
-            ..NativeEffectSettings::default()
-        }));
-        // Revisión de exposición en vivo: cambia Fluidez cada diez segundos.
-        let toggle_fluidity = std::env::var_os("MASKI_SOAK_TOGGLE_FLUIDITY").is_some();
-        let mut next_fluidity_toggle = Duration::from_secs(10);
-        let engine = Arc::new(Mutex::new(EngineStatus {
-            state: EngineState::Running,
-            standby: false,
-            selected_camera: Some(physical.path.clone()),
-            virtual_camera: Some(virtual_camera.clone()),
-            camera_connected: true,
-            consumer_connected: false,
-            fps: 0,
-            latency: StageLatencies::default(),
-            backend: descriptor.name,
-            message: "Prueba de pipeline".into(),
-        }));
-        let started = Instant::now();
-        let handle = start(PipelineConfig {
-            camera_path: physical.path.clone(),
-            virtual_camera_path: virtual_camera,
-            width: 1280,
-            height: 720,
-            fps: 30,
-            model: loaded,
-            settings: Arc::clone(&settings),
-            engine: Arc::clone(&engine),
-            preview_enabled: Arc::new(AtomicBool::new(
-                std::env::var_os("MASKI_SOAK_PREVIEW").is_some(),
-            )),
-            standby: Arc::new(AtomicBool::new(false)),
-            app: None,
-        })
-        .unwrap();
-        thread::sleep(Duration::from_secs(2));
-        handle.swap_model(swap_loaded).unwrap();
-        settings.write().unwrap().quality = swapped_quality;
-        let mut fps_samples = Vec::new();
-        let mut rss_samples = Vec::new();
-        let mut mask_samples = Vec::new();
-        while started.elapsed() < Duration::from_secs(duration_seconds) {
-            let remaining = Duration::from_secs(duration_seconds).saturating_sub(started.elapsed());
-            // Con brillo de webcam se muestrea más a menudo para ver su trayectoria.
-            let interval =
-                if camera_brightness == CameraBrightnessSetting::Unchanged && !toggle_fluidity {
-                    30
-                } else {
-                    5
-                };
-            thread::sleep(remaining.min(Duration::from_secs(interval)));
-            let measured_fps = engine.lock().unwrap().fps;
-            if started.elapsed() >= Duration::from_secs(10) {
-                fps_samples.push(measured_fps);
-                mask_samples.push((Instant::now(), handle.published_masks()));
-            }
-            if let Some(rss_kib) = current_rss_kib() {
-                rss_samples.push(rss_kib);
-            }
-            eprintln!(
-                "soak: {} s, {measured_fps} FPS, RSS {} KiB, brillo {:?}, luminancia {:?}, modo de exposición {}",
-                started.elapsed().as_secs(),
-                current_rss_kib().unwrap_or_default(),
-                handle.camera_brightness(),
-                handle.person_luma().map(|luma| luma.round()),
-                camera_control(0x009a_0901)
-            );
-            if toggle_fluidity {
-                let prioritize_fps = settings.read().unwrap().prioritize_frame_rate;
-                let mode = camera_control(0x009a_0901);
-                assert!(
-                    if prioritize_fps {
-                        mode == 1
-                    } else {
-                        [0, 3].contains(&mode)
-                    },
-                    "Fluidez {prioritize_fps} no se aplicó: modo {mode}"
-                );
-                if started.elapsed() >= next_fluidity_toggle
-                    && started.elapsed() < Duration::from_secs(duration_seconds)
-                {
-                    settings.write().unwrap().prioritize_frame_rate = !prioritize_fps;
-                    eprintln!("cambio en vivo: Fluidez {}", !prioritize_fps);
-                    next_fluidity_toggle += Duration::from_secs(10);
-                }
-            }
-        }
-        assert!(engine.lock().unwrap().message.contains("Modelo cambiado"));
-        let backend = engine.lock().unwrap().backend.clone();
-        let latency = engine.lock().unwrap().latency.clone();
-        let rvm_width = handle.rvm_width();
-        engine.lock().unwrap().state = EngineState::Stopping;
-        handle.stop();
-        // Detener restaura el brillo y el modo de exposición de la cámara.
-        assert_eq!(
-            (camera_control(0x0098_0900), camera_control(0x009a_0901)),
-            original_controls
-        );
-        let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
-        let max_fps = fps_samples.iter().copied().max().unwrap_or_default();
-        let average_fps = fps_samples.iter().map(|value| *value as u64).sum::<u64>() as f64
-            / fps_samples.len().max(1) as f64;
-        let rss_delta_kib = rss_samples
-            .last()
-            .zip(rss_samples.first())
-            .map(|(last, first)| *last as i64 - *first as i64)
-            .unwrap_or_default();
-        // Máscaras nuevas por segundo entre la primera y la última muestra.
-        let mask_rate = mask_samples
-            .first()
-            .zip(mask_samples.last())
-            .filter(|(first, last)| last.0 > first.0)
-            .map(|(first, last)| (last.1 - first.1) as f64 / (last.0 - first.0).as_secs_f64());
-        eprintln!(
-            "resultado soak: {backend}; calidad {quality:?} → {swapped_quality:?}, ancho final {rvm_width}; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; máscaras/s {}; variación RSS {rss_delta_kib:+} KiB",
-            mask_rate.map_or_else(|| "sin muestras".into(), |rate| format!("{rate:.1}"))
-        );
-        eprintln!("latencias por etapa (ms): {latency:?}");
-        let expected = match RvmInputPolicy::from(swapped_quality) {
-            RvmInputPolicy::Fixed(input) => input,
-            RvmInputPolicy::Automatic if backend.ends_with("CUDA") => RvmInput::REFINED,
-            RvmInputPolicy::Automatic => RvmInput::BASE,
-        };
-        assert_eq!(rvm_width, expected.width);
-        // Sin Fluidez la cámara puede bajar los FPS con poca luz; sólo en ese
-        // caso tiene sentido relajar el mínimo.
-        let required_fps = std::env::var("MASKI_SOAK_MIN_FPS")
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or(27);
-        assert!(
-            min_fps >= required_fps,
-            "el pipeline no sostuvo {required_fps} FPS"
-        );
-        assert!(
-            rss_delta_kib <= 64 * 1024,
-            "el RSS creció más de 64 MiB durante la prueba"
-        );
-    }
     #[test]
     #[ignore = "requiere una webcam; guarda imágenes de la cámara en MASKI_REFINER_COMPARISON_DIR"]
     fn exports_refiner_comparison() {
@@ -3021,799 +2637,16 @@ mod tests {
     }
 }
 
-fn run_pipeline(
-    config: PipelineConfig,
-    stop: Arc<AtomicBool>,
-    command_rx: Receiver<InferenceCommand>,
-    startup_tx: SyncSender<Result<(), String>>,
-    report: Arc<PipelineReport>,
-) -> Result<(), String> {
-    let capture_target = CaptureTarget::new(&config.camera_path);
-    let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
-    // Exposición fija mientras el perfil prioriza la fluidez; al soltarla se
-    // restaura la configuración original de la cámara. Se aplica antes de abrir
-    // la captura porque algunas cámaras sólo la adoptan al iniciar el stream.
-    let mut exposure = None::<FrameRateExposure>;
-    let mut exposure_unavailable = false;
-    // Brillo de la webcam; se abre al elegir Manual o Automático.
-    let mut brightness = None::<CameraBrightness>;
-    let mut brightness_unavailable = false;
-    let mut brightness_settling = false;
-    // Sin Fluidez la cámara elige la exposición: mejor imagen con poca luz a
-    // costa de FPS. También se restaura al soltarla.
-    let mut auto_exposure = None::<AutomaticExposure>;
-    let mut auto_exposure_unavailable = false;
-    if config
-        .settings
-        .read()
-        .is_ok_and(|settings| settings.prioritize_frame_rate)
-    {
-        match FrameRateExposure::apply(&config.camera_path, config.fps) {
-            Ok(applied) => exposure = Some(applied),
-            Err(error) => {
-                exposure_unavailable = true;
-                publish_exposure_message(&config.engine, config.app.as_ref(), &error);
-            }
-        }
-    } else {
-        match AutomaticExposure::apply(&config.camera_path) {
-            Ok(applied) => auto_exposure = Some(applied),
-            Err(error) => {
-                auto_exposure_unavailable = true;
-                publish_auto_exposure_message(&config.engine, config.app.as_ref(), &error);
-            }
-        }
-    }
-    let mut capture = Some(CaptureSession::spawn(
-        config.width,
-        config.height,
-        config.fps,
-        &config.camera_path,
-        Arc::clone(&stop),
-        Arc::clone(&metrics),
-    )?);
-    let mut output = VirtualCameraOutput::open(
-        &config.virtual_camera_path,
-        config.width,
-        config.height,
-        config.fps,
-    )?;
-    let consumer_connected = Arc::new(AtomicBool::new(false));
-    let consumer_state = Arc::clone(&consumer_connected);
-    let consumer_stop = Arc::clone(&stop);
-    let consumer_engine = Arc::clone(&config.engine);
-    let consumer_app = config.app.clone();
-    let consumer_path = config.virtual_camera_path.clone();
-    let producer = (std::process::id(), Some(output.descriptor()));
-    let consumer_thread = thread::spawn(move || {
-        let mut tracker = ConsumerTracker::default();
-        while !consumer_stop.load(Ordering::Acquire) {
-            let detected =
-                maski_linux::video_device_has_readers(&consumer_path, &[producer]).unwrap_or(false);
-            if let Some(connected) = tracker.observe(detected) {
-                consumer_state.store(connected, Ordering::Release);
-                update_runtime_connections(
-                    &consumer_engine,
-                    consumer_app.as_ref(),
-                    &consumer_path,
-                    None,
-                    Some(connected),
-                    None,
-                );
-            }
-            let sleep_started = Instant::now();
-            while sleep_started.elapsed() < CONSUMER_POLL_INTERVAL
-                && !consumer_stop.load(Ordering::Acquire)
-            {
-                thread::sleep(Duration::from_millis(50));
-            }
-        }
-    });
-
-    let latest_mask = Arc::new(RwLock::new(None::<Mask>));
-    let reset_stream = Arc::new(AtomicBool::new(false));
-    let stream_generation = Arc::new(AtomicU64::new(0));
-    let (inference_tx, inference_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(1);
-    let inference_stop = Arc::clone(&stop);
-    let inference_reset = Arc::clone(&reset_stream);
-    let inference_generation = Arc::clone(&stream_generation);
-    let inference_settings = Arc::clone(&config.settings);
-    let inference_standby = Arc::clone(&config.standby);
-    let inference_mask = Arc::clone(&latest_mask);
-    let inference_metrics = Arc::clone(&metrics);
-    let engine_for_inference = Arc::clone(&config.engine);
-    let preview_app = config.app.clone();
-    let status_app = config.app.clone();
-    let width = config.width as usize;
-    let height = config.height as usize;
-    let luma_meter = Arc::new(Mutex::new(LumaMeter::default()));
-    let inference_meter = Arc::clone(&luma_meter);
-    let inference_report = Arc::clone(&report);
-    let inference_thread = thread::spawn(move || {
-        let report = inference_report;
-        let mut model = config.model;
-        // Se resuelve con los ajustes de cada frame, empezando por el primero.
-        let mut active_input = None::<(InputSize, InferencePreprocessor)>;
-        let mut temporal_smoother = TemporalMaskSmoother::default();
-        while !inference_stop.load(Ordering::Acquire) {
-            if inference_reset.swap(false, Ordering::AcqRel) {
-                model.segmenter.reset();
-                temporal_smoother.clear();
-                if let Ok(mut metrics) = inference_metrics.lock() {
-                    metrics.clear_all();
-                }
-                if let Ok(mut latest) = inference_mask.write() {
-                    *latest = None;
-                }
-            }
-            while let Ok(command) = command_rx.try_recv() {
-                match command {
-                    InferenceCommand::Swap(next) => {
-                        model = next;
-                        temporal_smoother.clear();
-                        if let Ok(mut metrics) = inference_metrics.lock() {
-                            metrics.clear(&MODEL_STAGES);
-                        }
-                        if let Ok(mut engine) = engine_for_inference.lock() {
-                            engine.backend =
-                                format!("{} · {}", model.descriptor.name, model.backend);
-                            engine.message = "Modelo cambiado en vivo".into();
-                        }
-                    }
-                }
-            }
-            let Ok(frame) = inference_rx.recv_timeout(Duration::from_millis(30)) else {
-                continue;
-            };
-            if inference_standby.load(Ordering::Acquire) {
-                continue;
-            }
-            let generation = inference_generation.load(Ordering::Acquire);
-            let settings = inference_settings
-                .read()
-                .map(|value| value.clone())
-                .unwrap_or_default();
-            // La calidad puede cambiar en vivo y otro modelo puede usar otro
-            // backend. Al cambiar la entrada, el motor descarta su estado y se
-            // reinicia el historial; el compositor se adapta a la nueva máscara.
-            let (next_input, changed) =
-                model
-                    .segmenter
-                    .configure(settings.quality, width as u32, height as u32);
-            if changed
-                || active_input
-                    .as_ref()
-                    .is_none_or(|(input, _)| *input != next_input)
-            {
-                if active_input.is_some() {
-                    temporal_smoother.clear();
-                    if let Ok(mut metrics) = inference_metrics.lock() {
-                        metrics.clear(&MODEL_STAGES);
-                    }
-                }
-                active_input = Some((next_input, InferencePreprocessor::new(next_input)));
-                report.rvm_width.store(next_input.width, Ordering::Release);
-            }
-            let (_, preprocessor) = active_input.as_mut().expect("entrada resuelta");
-            let started = Instant::now();
-            let source = preprocessor.preprocess(&frame, width as u32, height as u32);
-            let preprocessed = Instant::now();
-            let result = source.and_then(|source| {
-                model
-                    .segmenter
-                    .segment(source)
-                    .map_err(|error| error.to_string())
-            });
-            let inferred = Instant::now();
-            match result {
-                Ok(alpha) => {
-                    let mask = process_alpha(
-                        alpha,
-                        settings.detection_sensitivity,
-                        settings.edge_softness,
-                    );
-                    let mask = temporal_smoother.smooth(mask, settings.temporal_smoothing);
-                    // El brillo automático mide el frame reducido que vio el
-                    // modelo, sin el tono de Maski; tiene el tamaño de la máscara.
-                    if settings.camera_brightness == CameraBrightnessSetting::Automatic
-                        && let Some(luma) = person_luma(&preprocessor.reduced_rgba, &mask)
-                        && let Ok(mut meter) = inference_meter.lock()
-                    {
-                        meter.sum += luma;
-                        meter.count += 1;
-                    }
-                    if let Ok(mut metrics) = inference_metrics.lock() {
-                        metrics.record(Stage::Preprocess, preprocessed - started);
-                        metrics.record(Stage::Inference, inferred - preprocessed);
-                        metrics.record(Stage::Postprocess, inferred.elapsed());
-                    }
-                    if !inference_standby.load(Ordering::Acquire)
-                        && !inference_reset.load(Ordering::Acquire)
-                        && generation == inference_generation.load(Ordering::Acquire)
-                        && let Ok(mut latest) = inference_mask.write()
-                    {
-                        *latest = Some(mask);
-                        report.published_masks.fetch_add(1, Ordering::AcqRel);
-                    }
-                }
-                Err(error) => {
-                    if let Ok(mut engine) = engine_for_inference.lock() {
-                        engine.message = format!("Error de inferencia: {error}");
-                        crate::diagnostics::record_error(&engine.message);
-                    }
-                }
-            }
-        }
-    });
-
-    // PipeWire no siempre publica dispositivos v4l2loopback al WebView. La
-    // vista previa viaja por un evento Tauri independiente, reducido a 640 px
-    // y con un canal de capacidad 1 para nunca frenar la salida /dev/video10.
-    let preview_stop = Arc::clone(&stop);
-    let preview_enabled = Arc::clone(&config.preview_enabled);
-    let (preview_tx, preview_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(1);
-    let preview_width = config.width;
-    let preview_height = config.height;
-    let preview_thread = preview_app.map(|app| {
-        thread::spawn(move || {
-            let mut encoder = PreviewEncoder::default();
-            while !preview_stop.load(Ordering::Acquire) {
-                let Ok(frame) = preview_rx.recv_timeout(Duration::from_millis(100)) else {
-                    continue;
-                };
-                if preview_enabled.load(Ordering::Acquire)
-                    && let Ok(payload) = encoder.encode(&frame, preview_width, preview_height)
-                {
-                    let _ = app.emit("native-preview-frame", payload);
-                }
-            }
-        })
-    });
-
-    // Con exclusive_caps=1, v4l2loopback no se anuncia como dispositivo de
-    // captura hasta que el productor abre la salida. No confirmamos el inicio
-    // antes de publicar el primer frame: WebKit podría enumerar la cámara en
-    // esa ventana y no encontrarla.
-    let mut startup_reported = false;
-    let mut compositor = OutputCompositor::new(config.width, config.height);
-    // Vista previa puede conservar dos frames (cola + codificación). El tercero
-    // queda para composición; ningún slot se sobrescribe mientras tenga lectores.
-    let mut composed_frames = FramePool::new(3, width * height * 4);
-    let mut frames = 0_u32;
-    let mut fps_started = Instant::now();
-    let mut camera_connected = false;
-    let mut current_camera_path = config.camera_path.clone();
-    let mut next_capture_attempt = Instant::now();
-    let mut last_capture_frame = Instant::now();
-    let mut output_error = None::<String>;
-    let empty_foreground = Arc::new(vec![0; width * height * 4]);
-    let frame_interval = Duration::from_secs_f64(1.0 / config.fps.max(1) as f64);
-    let mut next_standby_frame = Instant::now();
-    let mut was_standby = false;
-    while !stop.load(Ordering::Acquire) {
-        compositor.set_video_active(
-            consumer_connected.load(Ordering::Acquire)
-                || config.preview_enabled.load(Ordering::Acquire),
-        );
-        let standby = config.standby.load(Ordering::Acquire);
-        if standby != was_standby {
-            stream_generation.fetch_add(1, Ordering::AcqRel);
-            reset_stream.store(true, Ordering::Release);
-            if let Ok(mut mask) = latest_mask.write() {
-                *mask = None;
-            }
-            if let Some(session) = capture.as_ref() {
-                while session.frame_rx.try_recv().is_ok() {}
-            }
-            next_standby_frame = Instant::now();
-            last_capture_frame = Instant::now();
-            was_standby = standby;
-        }
-        let (frame, mask, settings) = if standby {
-            // La salida sigue a sus FPS aunque la webcam se desconecte o deje
-            // de entregar frames. Nunca se reutiliza una imagen de la persona.
-            if let Some(session) = capture.as_ref() {
-                while session.frame_rx.try_recv().is_ok() {}
-            }
-            let now = Instant::now();
-            if now < next_standby_frame {
-                thread::sleep((next_standby_frame - now).min(Duration::from_millis(10)));
-                continue;
-            }
-            next_standby_frame = now + frame_interval;
-            let settings = config
-                .settings
-                .read()
-                .map(|value| value.clone())
-                .unwrap_or_default();
-            (Arc::clone(&empty_foreground), None, settings)
-        } else {
-            if capture.is_none() {
-                if next_capture_attempt <= Instant::now() {
-                    if let Some(path) = capture_target.resolve() {
-                        match CaptureSession::spawn(
-                            config.width,
-                            config.height,
-                            config.fps,
-                            &path,
-                            Arc::clone(&stop),
-                            Arc::clone(&metrics),
-                        ) {
-                            Ok(session) => {
-                                current_camera_path = path;
-                                capture = Some(session);
-                                last_capture_frame = Instant::now();
-                            }
-                            Err(error) => {
-                                update_recovery_message(
-                                    &config.engine,
-                                    config.app.as_ref(),
-                                    &error,
-                                );
-                            }
-                        }
-                    }
-                    next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
-                }
-                thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-
-            let received = capture
-                .as_ref()
-                .expect("la sesión fue comprobada")
-                .frame_rx
-                .recv_timeout(Duration::from_millis(100));
-            let frame = match received {
-                Ok(frame) => frame,
-                Err(error) => {
-                    if error == RecvTimeoutError::Timeout {
-                        let exited = capture.as_mut().is_some_and(CaptureSession::has_exited);
-                        if !exited && last_capture_frame.elapsed() < CAPTURE_STALL_TIMEOUT {
-                            continue;
-                        }
-                    }
-                    let capture_error = disconnect_capture(
-                        &mut capture,
-                        &config.engine,
-                        config.app.as_ref(),
-                        &config.virtual_camera_path,
-                        &reset_stream,
-                        &latest_mask,
-                        &mut camera_connected,
-                    );
-                    if !startup_reported && let Some(error) = capture_error {
-                        let error = format!("FFmpeg no pudo iniciar la captura: {error}");
-                        let _ = startup_tx.try_send(Err(error.clone()));
-                        output_error = Some(error);
-                        break;
-                    }
-                    exposure = None;
-                    exposure_unavailable = false;
-                    auto_exposure = None;
-                    auto_exposure_unavailable = false;
-                    brightness = None;
-                    brightness_unavailable = false;
-                    next_capture_attempt = Instant::now() + CAPTURE_RETRY_INTERVAL;
-                    continue;
-                }
-            };
-            last_capture_frame = Instant::now();
-            if !camera_connected {
-                camera_connected = true;
-                update_runtime_connections(
-                    &config.engine,
-                    config.app.as_ref(),
-                    &config.virtual_camera_path,
-                    Some(true),
-                    None,
-                    Some(&current_camera_path),
-                );
-            }
-            let _ = inference_tx.try_send(Arc::clone(&frame));
-            let mask = latest_mask.read().ok().and_then(|value| value.clone());
-            let settings = config
-                .settings
-                .read()
-                .map(|value| value.clone())
-                .unwrap_or_default();
-            // Se suelta un control antes de aplicar el otro: cada uno restaura el
-            // modo que encontró y ambos parten del estado original de la cámara.
-            let mut restart_capture = false;
-            if !settings.prioritize_frame_rate {
-                // Soltar Fluidez también cambia el modo. Aunque apply encuentre
-                // ya el automático restaurado, la LifeCam necesita otro stream.
-                restart_capture = exposure.take().is_some();
-                exposure_unavailable = false;
-                if auto_exposure.is_none() && !auto_exposure_unavailable {
-                    match AutomaticExposure::apply(&current_camera_path) {
-                        Ok(applied) => {
-                            restart_capture |= applied.changed();
-                            auto_exposure = Some(applied);
-                        }
-                        Err(error) => {
-                            auto_exposure_unavailable = true;
-                            publish_auto_exposure_message(
-                                &config.engine,
-                                config.app.as_ref(),
-                                &error,
-                            );
-                        }
-                    }
-                }
-            } else if exposure.is_none() && !exposure_unavailable {
-                restart_capture = auto_exposure
-                    .take()
-                    .is_some_and(|control| control.changed());
-                auto_exposure_unavailable = false;
-                match FrameRateExposure::apply(&current_camera_path, config.fps) {
-                    Ok(applied) => {
-                        exposure = Some(applied);
-                        restart_capture = true;
-                    }
-                    Err(error) => {
-                        exposure_unavailable = true;
-                        publish_exposure_message(&config.engine, config.app.as_ref(), &error);
-                    }
-                }
-            }
-            if restart_capture {
-                respawn_capture(
-                    &mut capture,
-                    (config.width, config.height, config.fps),
-                    &current_camera_path,
-                    &stop,
-                    &metrics,
-                );
-                last_capture_frame = Instant::now();
-            }
-            // Al volver a «Sin cambios», desconectar o detener, soltar el control
-            // restaura el brillo que tenía la cámara.
-            if settings.camera_brightness == CameraBrightnessSetting::Unchanged {
-                brightness = None;
-                brightness_unavailable = false;
-            } else if brightness.is_none() && !brightness_unavailable {
-                match CameraBrightness::open(&current_camera_path) {
-                    Ok(control) => {
-                        brightness = Some(control);
-                        brightness_settling = false;
-                        if let Ok(mut meter) = luma_meter.lock() {
-                            meter.take_average();
-                        }
-                    }
-                    Err(error) => {
-                        brightness_unavailable = true;
-                        publish_brightness_message(&config.engine, config.app.as_ref(), &error);
-                    }
-                }
-            }
-            if let (Some(control), CameraBrightnessSetting::Manual(percent)) =
-                (brightness.as_mut(), settings.camera_brightness)
-                && let Err(error) = control.set_percent(percent)
-            {
-                brightness = None;
-                brightness_unavailable = true;
-                publish_brightness_message(
-                    &config.engine,
-                    config.app.as_ref(),
-                    &format!("no se pudo ajustar ({error})"),
-                );
-            }
-            report.camera_brightness.store(
-                brightness
-                    .as_ref()
-                    .map_or(i64::MIN, CameraBrightness::value),
-                Ordering::Release,
-            );
-            (frame, mask, settings)
-        };
-        let compose_started = Instant::now();
-        let Some(composed) = composed_frames.acquire() else {
-            continue;
-        };
-        compositor.compose_output_into(
-            &frame,
-            mask.as_ref(),
-            &settings,
-            config.standby.load(Ordering::Acquire),
-            Instant::now(),
-            Arc::get_mut(composed).expect("slot exclusivo de composición"),
-        );
-        let convert_started = Instant::now();
-        let published = output.convert(composed).and_then(|()| {
-            let write_started = Instant::now();
-            output.write()?;
-            Ok(write_started)
-        });
-        let write_started = match published {
-            Ok(write_started) => write_started,
-            Err(error) => {
-                output_error = Some(error);
-                break;
-            }
-        };
-        if let Ok(mut metrics) = metrics.lock() {
-            metrics.record(Stage::Compose, convert_started - compose_started);
-            metrics.record(Stage::Convert, write_started - convert_started);
-            metrics.record(Stage::Write, write_started.elapsed());
-        }
-        if !startup_reported {
-            let _ = startup_tx.send(Ok(()));
-            startup_reported = true;
-        }
-        if config.preview_enabled.load(Ordering::Acquire) && frames.is_multiple_of(2) {
-            let _ = preview_tx.try_send(Arc::clone(composed));
-        }
-        frames += 1;
-        if fps_started.elapsed() >= Duration::from_secs(1) {
-            if !standby && let Some(control) = exposure.as_mut() {
-                let (cadence, samples) = metrics
-                    .lock()
-                    .map(|metrics| metrics.capture_cadence())
-                    .unwrap_or((None, 0));
-                match control.observe(cadence, samples) {
-                    ExposureUpdate::Unchanged => {}
-                    ExposureUpdate::Adjusted => {
-                        respawn_capture(
-                            &mut capture,
-                            (config.width, config.height, config.fps),
-                            &current_camera_path,
-                            &stop,
-                            &metrics,
-                        );
-                        last_capture_frame = Instant::now();
-                    }
-                    ExposureUpdate::Failed(error) => {
-                        exposure = None;
-                        exposure_unavailable = true;
-                        publish_exposure_message(&config.engine, config.app.as_ref(), &error);
-                    }
-                }
-            }
-            // Una corrección por segundo con la luminancia media de la persona.
-            // Tras cada cambio se descarta un segundo: la cámara tarda algunos
-            // frames en aplicarlo y la máscara llega con un frame de retraso.
-            let measured = luma_meter
-                .lock()
-                .ok()
-                .and_then(|mut meter| meter.take_average());
-            if let Some(luma) = measured {
-                report.person_luma.store(luma.to_bits(), Ordering::Release);
-            }
-            if !standby
-                && settings.camera_brightness == CameraBrightnessSetting::Automatic
-                && let Some(control) = brightness.as_mut()
-            {
-                if brightness_settling {
-                    brightness_settling = false;
-                } else if let Some(luma) = measured {
-                    match control.observe(luma) {
-                        Ok(changed) => brightness_settling = changed,
-                        Err(error) => {
-                            brightness = None;
-                            brightness_unavailable = true;
-                            publish_brightness_message(
-                                &config.engine,
-                                config.app.as_ref(),
-                                &format!("no se pudo ajustar ({error})"),
-                            );
-                        }
-                    }
-                }
-            }
-            let latency = metrics
-                .lock()
-                .map(|metrics| metrics.summary())
-                .unwrap_or_default();
-            let status = config.engine.lock().ok().map(|mut engine| {
-                engine.fps = (frames as f64 / fps_started.elapsed().as_secs_f64()).round() as u32;
-                engine.latency = latency;
-                engine.clone()
-            });
-            emit_engine_status(config.app.as_ref(), status);
-            frames = 0;
-            fps_started = Instant::now();
-        }
-    }
-
-    stop.store(true, Ordering::Release);
-    drop(exposure);
-    drop(auto_exposure);
-    drop(brightness);
-    if let Some(capture) = capture.take() {
-        capture.stop();
-    }
-    drop(inference_tx);
-    drop(preview_tx);
-    // El hilo de consumidores ignora el número de descriptor de la salida: se
-    // cierra después para que nunca ignore un descriptor reutilizado.
-    let _ = consumer_thread.join();
-    drop(output);
-    let _ = inference_thread.join();
-    if let Some(preview_thread) = preview_thread {
-        let _ = preview_thread.join();
-    }
-    let mut unexpected_status = None;
-    if let Ok(mut engine) = config.engine.lock()
-        && engine.state == EngineState::Running
-    {
-        engine.state = EngineState::Error;
-        engine.standby = false;
-        engine.camera_connected = false;
-        engine.consumer_connected = false;
-        engine.fps = 0;
-        engine.message = output_error.map_or_else(
-            || "El pipeline de cámara se detuvo inesperadamente".into(),
-            |error| format!("El pipeline de cámara se detuvo: {error}"),
-        );
-        unexpected_status = Some(engine.clone());
-    }
-    if let Some(status) = &unexpected_status {
-        crate::diagnostics::record_error(&status.message);
-    }
-    if let (Some(app), Some(status)) = (status_app, unexpected_status) {
-        let state = app.state::<crate::state::AppState>();
-        crate::tray::sync_tray(&app, &state, &status);
-        let _ = app.emit("engine-status-changed", status);
-    }
-    Ok(())
-}
-
-fn disconnect_capture(
-    capture: &mut Option<CaptureSession>,
-    engine: &Arc<Mutex<EngineStatus>>,
-    app: Option<&AppHandle>,
-    virtual_camera_path: &str,
-    reset_stream: &AtomicBool,
-    latest_mask: &RwLock<Option<Mask>>,
-    camera_connected: &mut bool,
-) -> Option<String> {
-    let error = capture.take().and_then(CaptureSession::stop_with_error);
-    reset_stream.store(true, Ordering::Release);
-    if let Ok(mut mask) = latest_mask.write() {
-        *mask = None;
-    }
-    *camera_connected = false;
-    update_runtime_connections(engine, app, virtual_camera_path, Some(false), None, None);
-    if let Some(error) = &error {
-        update_recovery_message(engine, app, &format!("FFmpeg: {error}"));
-    }
-    error
-}
-
-fn update_recovery_message(
-    engine: &Arc<Mutex<EngineStatus>>,
-    app: Option<&AppHandle>,
-    error: &str,
-) {
-    let status = engine.lock().ok().map(|mut engine| {
-        engine.camera_connected = false;
-        engine.fps = 0;
-        engine.message = format!("Esperando reconexión de la webcam: {error}");
-        crate::diagnostics::record_error(&engine.message);
-        engine.clone()
-    });
-    emit_engine_status(app, status);
-}
-
-/// Reinicia sólo la captura, conservando máscara, salida e inferencia. Si la
-/// cámara no vuelve, el bucle principal la reintenta como en una desconexión.
-fn respawn_capture(
-    capture: &mut Option<CaptureSession>,
-    (width, height, fps): (u32, u32, u32),
-    camera_path: &str,
-    stop: &Arc<AtomicBool>,
-    metrics: &SharedStageMetrics,
-) {
-    let frames = capture.take().and_then(CaptureSession::stop_and_recycle);
-    *capture = CaptureSession::spawn_with_frames(
-        width,
-        height,
-        fps,
-        camera_path,
-        Arc::clone(stop),
-        Arc::clone(metrics),
-        frames,
-    )
-    .ok();
-    if let Ok(mut metrics) = metrics.lock() {
-        metrics.clear(&[Stage::Capture]);
-    }
-}
-
-fn publish_auto_exposure_message(
-    engine: &Arc<Mutex<EngineStatus>>,
-    app: Option<&AppHandle>,
-    detail: &str,
-) {
-    let status = engine.lock().ok().map(|mut engine| {
-        engine.message = format!("Exposición automática: {detail}");
-        crate::diagnostics::record_error(&engine.message);
-        engine.clone()
-    });
-    emit_engine_status(app, status);
-}
-
-fn publish_brightness_message(
-    engine: &Arc<Mutex<EngineStatus>>,
-    app: Option<&AppHandle>,
-    detail: &str,
-) {
-    let status = engine.lock().ok().map(|mut engine| {
-        engine.message = format!("Brillo de la webcam: {detail}");
-        crate::diagnostics::record_error(&engine.message);
-        engine.clone()
-    });
-    emit_engine_status(app, status);
-}
-
-fn publish_exposure_message(
-    engine: &Arc<Mutex<EngineStatus>>,
-    app: Option<&AppHandle>,
-    detail: &str,
-) {
-    let status = engine.lock().ok().map(|mut engine| {
-        engine.message = format!("Priorizar fluidez: {detail}");
-        crate::diagnostics::record_error(&engine.message);
-        engine.clone()
-    });
-    emit_engine_status(app, status);
-}
-
-fn update_runtime_connections(
-    engine: &Arc<Mutex<EngineStatus>>,
-    app: Option<&AppHandle>,
-    virtual_camera_path: &str,
-    camera_connected: Option<bool>,
-    consumer_connected: Option<bool>,
-    selected_camera: Option<&str>,
-) {
-    let status = engine.lock().ok().map(|mut engine| {
-        if let Some(connected) = camera_connected {
-            engine.camera_connected = connected;
-            if !connected {
-                engine.fps = 0;
-                engine.latency = StageLatencies::default();
-            }
-        }
-        if let Some(connected) = consumer_connected {
-            engine.consumer_connected = connected;
-        }
-        if let Some(path) = selected_camera {
-            engine.selected_camera = Some(path.to_string());
-        }
-        if engine.state == EngineState::Running && engine.standby {
-            engine.message = "En espera · cámara virtual activa con el fondo de pausa".into();
-        } else if engine.state == EngineState::Running {
-            engine.message = connection_message(
-                engine.camera_connected,
-                engine.consumer_connected,
-                virtual_camera_path,
-            );
-        }
-        engine.clone()
-    });
-    emit_engine_status(app, status);
-}
-
-fn connection_message(camera_connected: bool, consumer_connected: bool, output: &str) -> String {
-    if !camera_connected {
-        "Webcam desconectada · esperando reconexión…".to_string()
-    } else if consumer_connected {
-        format!("Cámara virtual en uso · {output}")
-    } else {
-        format!("Efectos publicados en {output} · esperando consumidor")
-    }
-}
-
-fn emit_engine_status(app: Option<&AppHandle>, status: Option<EngineStatus>) {
-    if let (Some(app), Some(status)) = (app, status) {
-        let _ = app.emit("engine-status-changed", status);
-    }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewFramePayload {
+    data_url: String,
+    width: u32,
+    height: u32,
 }
 
 #[derive(Default)]
-struct PreviewEncoder {
+pub(crate) struct PreviewEncoder {
     resizer: RgbaResizer,
     rgba: Vec<u8>,
     rgb: Vec<u8>,
@@ -3821,7 +2654,7 @@ struct PreviewEncoder {
 }
 
 impl PreviewEncoder {
-    fn encode(
+    pub(crate) fn encode(
         &mut self,
         rgba: &[u8],
         source_width: u32,
@@ -3867,7 +2700,7 @@ const STANDBY_FADE_DURATION: Duration = Duration::from_millis(300);
 
 /// Cada vista conserva su fondo preparado, incluido el primer frame del video.
 /// La salida anterior permanece visible hasta tener fondo y recorte del destino.
-struct OutputCompositor {
+pub(crate) struct OutputCompositor {
     live: Compositor,
     standby: Compositor,
     video_active: bool,
@@ -3879,7 +2712,7 @@ struct OutputCompositor {
 }
 
 impl OutputCompositor {
-    fn new(width: u32, height: u32) -> Self {
+    pub(crate) fn new(width: u32, height: u32) -> Self {
         let mut last_output = vec![0; width as usize * height as usize * 4];
         for pixel in last_output.chunks_exact_mut(4) {
             pixel.copy_from_slice(&[23, 25, 35, 255]);
@@ -3896,7 +2729,7 @@ impl OutputCompositor {
         }
     }
 
-    fn set_video_active(&mut self, active: bool) {
+    pub(crate) fn set_video_active(&mut self, active: bool) {
         self.video_active = active;
         self.live
             .set_video_active(active && !self.requested_standby);
@@ -3904,7 +2737,7 @@ impl OutputCompositor {
             .set_video_active(active && self.requested_standby);
     }
 
-    fn compose_output_into(
+    pub(crate) fn compose_output_into(
         &mut self,
         foreground: &[u8],
         mask: Option<&Mask>,

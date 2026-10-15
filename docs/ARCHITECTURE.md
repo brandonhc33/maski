@@ -50,8 +50,8 @@ del sistema son asíncronos y ejecutan el trabajo bloqueante con
 `tauri::async_runtime::spawn_blocking`. Cada worker posee un `AppHandle` y
 obtiene el estado allí; no cruza un préstamo de `State` ni un guard de mutex
 por un `await`. `AppState::engine_operation` serializa el ciclo de vida,
-incluida la bandeja. Los mutex de estado y pipeline se usan brevemente;
-ONNX y `PipelineHandle::stop` nunca retienen esos bloqueos. Consultas y
+incluida la bandeja. Los mutex de estado y servicio se usan brevemente;
+ONNX y `ServiceHandle::stop` nunca retienen esos bloqueos. Consultas y
 ajustes pueden continuar durante una transición. La bandeja decide su acción
 y publica los errores dentro de la misma operación para evitar estado tardío.
 
@@ -86,12 +86,20 @@ El frontend se limita a:
 ## Pipeline recomendado
 
 ```text
-CaptureThread
-  └─ canal bounded(2)
-      └─ InferenceThread
-          └─ canal bounded(1)
-              └─ CompositeAndOutputThread
+maski-output (servicio: reloj, compositor, /dev/video10, vista previa)
+  └─ fuente: CameraSource
+      ├─ captura V4L2 ── canal bounded(2) ──▶ maski-output
+      └─ maski-inference ◀── canal bounded(1) ── maski-output
+           └─ última máscara compartida ──▶ maski-output
 ```
+
+El servicio de salida (`service.rs`) es dueño de la cámara virtual, la
+detección de consumidores, el compositor, la vista previa, el reloj de la
+espera y las métricas publicadas. La fuente sólo entrega el primer plano y su
+máscara: `CameraSource` (`camera_source.rs`) posee la captura, la inferencia
+RVM y los controles de exposición y brillo de la webcam. Soltar la fuente
+restaura esos controles, detiene la captura y espera a la inferencia antes
+de que el servicio cierre la salida.
 
 Las colas deben ser acotadas. Cuando el motor no alcance el FPS de entrada,
 Maski debe descartar frames viejos y procesar siempre el más reciente. Para una

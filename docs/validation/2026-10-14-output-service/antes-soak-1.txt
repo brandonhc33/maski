@@ -1,0 +1,63 @@
+# 2026-10-14T22:42:33-03:00
+# env: MASKI_SOAK_SECONDS=40
+# comando: MASKI_SOAK_SECONDS=40 cargo test --release -p maski-app sustains_processed_frames_for_ten_minutes -- --ignored --nocapture
+# commit: dbd20b4
+# directorio: /tmp/maski-v1-antes
+# /dev/video10 en uso por: nadie
+# /dev/video0 en uso por: nadie
+# carga antes (top, 2 muestras de 3 s, segunda):
+#   top - 22:42:37 up 13:35,  1 user,  load average: 5,08, 9,73, 6,00
+#   Tasks: 699 total, 4 running, 692 sleep, 0 d-sleep, 0 stopped, 3 zombie
+#   %Cpu(s): 10,6 us,  1,9 sy,  0,6 ni, 70,6 id, 15,7 wa,  0,6 hi,  0,1 si,  0,0 st 
+#   MiB Mem :  23947,7 total,   3567,8 free,  15062,9 used,   6843,7 buff/cache     
+#   MiB Swap:  23947,0 total,   1011,0 free,  22936,0 used.   8884,9 avail Mem 
+#   
+#       PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+#    475837 brandon+  20   0 1449,3g 304096  88300 R  35,1   1,2   2:34.66 spotify
+#    752423 brandon+  16  -4   27,6g 648064 121032 S  27,5   2,6   0:26.94 Isolate+
+#    414203 brandon+  16  -4   78,2g 371952  93984 S  25,9   1,5  55:39.22 zed-edi+
+#    424598 brandon+  16  -4   20,8g 621568 327884 S  11,3   2,5  26:20.74 zen-bin
+#      1318 brandon+  -2 -12 2254616 179492 151424 S   9,3   0,7  52:37.29 kwin_wa+
+#    475767 brandon+  12  -8   50,0g  99296  88920 R   7,3   0,4   0:51.39 spotify
+#    475718 brandon+  16  -4 2073368 197436  66460 S   6,3   0,8   1:26.38 spotify
+#    697976 brandon+  36  16 5642048 275480  69908 S   5,6   1,1   0:53.31 claude
+#    425056 brandon+  16  -4   27,4g 274196  58888 S   3,0   1,1   6:03.47 WebExte+
+#      1441 brandon+  14  -6 8361144 668228 393036 R   1,7   2,7  19:25.69 plasmas+
+#     16334 brandon+  29   9 7384344  95264  94820 S   1,7   0,4  19:31.15 qemu-sy+
+#       283 root      20   0       0      0      0 S   1,3   0,0   1:01.34 btrfs-t+
+#     56248 brandon+  36  16 1061512  35844  28624 S   1,3   0,1  13:33.53 steam
+#    448923 brandon+  16  -4   70,6g  35988  20652 S   1,3   0,1   5:23.64 yaak-ap+
+#      1382 brandon+   8 -12  685032 176428 163952 S   1,0   0,7   3:35.66 Xwayland
+#     38560 brandon+  20   0 1448,3g  21620  11276 S   1,0   0,1  12:39.68 beepert+
+#    449013 brandon+  16  -4   70,9g 141736  14628 S   1,0   0,6   3:34.14 WebKitW+
+#     10237 brandon+  12  -8 1404,2g 198824  35504 S   0,7   0,8  12:40.38 gitkrak+
+# GPU antes: P8, 405 MHz, 29 %, 3339 MiB
+    Finished `release` profile [optimized] target(s) in 0.20s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-456b6620124d70a9)
+
+running 1 test
+soak: 32 s, 8 FPS, RSS 1190556 KiB, brillo None, luminancia None, modo de exposición 3
+soak: 40 s, 7 FPS, RSS 1190572 KiB, brillo None, luminancia None, modo de exposición 3
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 7/7.5/8; máscaras/s 7.6; variación RSS +80 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 132.0, p95_ms: 136.0 }), decode: Some(LatencySummary { p50_ms: 2.7, p95_ms: 3.0 }), preprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 1.8 }), inference: Some(LatencySummary { p50_ms: 19.1, p95_ms: 39.2 }), postprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 1.5 }), compose: Some(LatencySummary { p50_ms: 3.5, p95_ms: 4.1 }), convert: Some(LatencySummary { p50_ms: 0.4, p95_ms: 0.6 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.3 }) }
+
+thread 'pipeline::tests::sustains_processed_frames_for_ten_minutes' (773834) panicked at src-tauri/src/pipeline.rs:2920:9:
+el pipeline no sostuvo 27 FPS
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test pipeline::tests::sustains_processed_frames_for_ten_minutes ... FAILED
+
+failures:
+
+failures:
+    pipeline::tests::sustains_processed_frames_for_ten_minutes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 105 filtered out; finished in 41.01s
+
+error: test failed, to rerun pass `-p maski-app --lib`
+# código de salida: 101
+# duración: 41.9 s
+# CPU del sistema durante la ejecución (incluye la prueba): 11.1 % de 12 hilos = 1.34 núcleos
+# GPU cada 2 s (P-state,MHz,uso %): P8,405,29 P5,780,22 P5,450,16 P5,480,12 P5,690,9 P5,495,17 P8,300,16 P5,585,27 P8,375,11 P8,420,7 P8,405,8 P5,510,20 P5,630,23 P5,450,24 P5,630,17 P5,480,31 P5,435,27 P8,375,43 P8,405,32 P8,420,32 P5,465,22 
+# CPU del proceso 773833 entre 10 s y 41 s: 21 % de un núcleo
+# hilos (tid nombre %): 773884 maski-pipeline 1.9, 773885 maski-pipeline 1.9, 773883 maski-pipeline 1.8, 773875 maski-pipeline 1.8, 773886 maski-pipeline 1.8, 773881 maski-pipeline 1.7, 773882 maski-pipeline 1.7, 773877 maski-pipeline 1.7, 773876 maski-pipeline 1.7, 773878 maski-pipeline 1.7, 773880 maski-pipeline 1.6, 773879 maski-pipeline 1.6, 773843 cuda-EvtHandlr 0.1, 773833 maski_lib-456b6 0.1
+# CPU por hilo: maski-pipeline ×13 21 %, cuda-EvtHandlr ×1 0 %, maski_lib-456b ×1 0 %

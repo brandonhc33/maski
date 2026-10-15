@@ -16,19 +16,17 @@ copies código de ella.
 
 Estado: V0 hecha (docs/validation/2026-10-14-veadotube-pipewire.md). Sólo
 hay DMA-BUF NVIDIA block-linear con sincronización explícita; decisión del
-usuario: importarlo por EGL/GLES y leerlo a RAM. El servicio de salida
-independiente de la fuente (V1) está escrito y sin commit:
-src-tauri/src/service.rs, camera_source.rs y cambios en pipeline.rs,
-commands.rs, lib.rs y state.rs. Compila y pasan fmt, clippy -D warnings y
-cargo test. Aún no está medido.
+usuario: importarlo por EGL/GLES y leerlo a RAM. V1 hecha
+(docs/validation/2026-10-14-output-service.md): el servicio de salida
+(src-tauri/src/service.rs) es independiente de la fuente y la cámara vive en
+camera_source.rs, sin regresiones medibles.
 
-Trabaja por etapas V1 → V4:
-1. V1: mide «antes» en un worktree de dbd20b4 y «después» con
-   MASKI_SOAK_SECONDS=40, en las mismas condiciones; sin regresiones.
-2. V2–V4 según el plan. El programa de prueba de V0 (fuera del repo, en
-   ~/proyectos/maski-probes/veadotube-pw) sirve de referencia para la
-   negociación, la sincronización y la importación EGL. veadotube mini 2.2
-   está en ~/Downloads/veadotube-mini-linux-x64/.
+Trabaja por etapas V2 → V4 según el plan. El programa de prueba de V0 (fuera
+del repo, en ~/proyectos/maski-probes/veadotube-pw) sirve de referencia para
+la negociación, la sincronización y la importación EGL. veadotube mini 2.2
+está en ~/Downloads/veadotube-mini-linux-x64/. Para comparar la fuente cámara
+con un commit anterior, mide en un worktree con MASKI_SOAK_SECONDS=40 y orden
+ABBA, en las mismas condiciones.
 
 Reglas: responde y documenta en español; comentarios del código en español
 con el estilo existente; mensajes de commit en inglés. Un commit por punto,

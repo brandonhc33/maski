@@ -1,9 +1,9 @@
 # Plan: avatar desde veadotube como fuente externa
 
 Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
-`mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES); el
-servicio de salida de V1 está escrito y sin confirmar (`service.rs`,
-`camera_source.rs`).
+`mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES) y V1
+hecha (servicio de salida en `service.rs` y fuente de cámara en
+`camera_source.rs`, sin regresiones medibles); sigue V2.
 
 ## 1. Decisión
 
@@ -143,16 +143,23 @@ y la sincronización explícita).
 | Etapa | Contenido | Jornadas | Salida |
 | --- | --- | --- | --- |
 | V0 ✔ | Prueba: instalar veadotube mini 2.2 fuera del repo, activar PipeWire y responder la sección 3 con un programa de prueba (ignorado) sobre `pipewire` 0.10.1. | 1 | Hecha: [validation/2026-10-14-veadotube-pipewire.md](validation/2026-10-14-veadotube-pipewire.md); importación EGL/GLES. |
-| V1 | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Cámara sin regresiones, commit propio. |
+| V1 ✔ | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Hecha: [validation/2026-10-14-output-service.md](validation/2026-10-14-output-service.md); cámara sin regresiones medibles. |
 | V2 | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Avatar en la cámara virtual sin webcam. |
 | V3 | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Expresiones desde Maski. |
 | V4 | Abrir veadotube desde Maski (opcional), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
 
-V1 conserva una referencia orientativa en
-[validation/2026-10-14-output-service-antes](validation/2026-10-14-output-service-antes/),
-medida sobre `55c60e8` (rama `avatar-2d`). Para comparar en igualdad de
-condiciones, repetir el «antes» en un worktree de `dbd20b4` con
-`MASKI_SOAK_SECONDS=40`.
+**Resultado de V1** (14 y 15-10-2026): `dbd20b4` en un worktree frente al
+código de V1, soaks de 40 s alternados en orden ABBA en las variantes sin
+Fluidez, con Fluidez y con Fluidez, fondo de video y vista previa. Con Fluidez,
+30/30,0/30 FPS y 29,9–30,1 máscaras/s en todas las ejecuciones de los dos
+árboles; sin Fluidez, 7–8 FPS en ambos por la exposición automática con poca
+luz. RSS sin tendencia (variación durante la prueba de −444 a +84 KiB), CPU
+del proceso 135–147 % con desenfoque y 108–112 % con video en ambos, y las
+demás latencias por etapa iguales. La inferencia p50 con desenfoque es bimodal
+(~6 o ~10–12 ms) en los dos árboles y en una variante con el pool de rayon
+creado como antes: depende de los relojes de la GPU, no de V1. Los hilos tienen
+nombre (`maski-output`, `maski-inference`, `maski-consumer`, `maski-preview`,
+`maski-rayon-N`) para medir la CPU por función.
 
 ## 6. Criterios de aceptación
 

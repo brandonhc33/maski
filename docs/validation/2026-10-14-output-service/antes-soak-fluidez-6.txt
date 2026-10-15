@@ -1,0 +1,32 @@
+# 2026-10-15T10:32:09-03:00
+# env: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1
+# comando: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 cargo test --release -p maski-app sustains_processed_frames_for_ten_minutes -- --ignored --nocapture
+# commit: dbd20b4
+# directorio: /tmp/maski-v1-antes
+# /dev/video10 en uso por: nadie
+# /dev/video0 en uso por: nadie
+# GPU antes: P8, 210 MHz, 27 %, 2056 MiB
+    Finished `release` profile [optimized] target(s) in 0.25s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-456b6620124d70a9)
+
+running 1 test
+soak: 32 s, 30 FPS, RSS 1183608 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 40 s, 30 FPS, RSS 1183612 KiB, brillo None, luminancia None, modo de exposición 1
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 30/30.0/30; máscaras/s 30.0; variación RSS +8 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 3.0, p95_ms: 3.5 }), preprocess: Some(LatencySummary { p50_ms: 1.2, p95_ms: 1.5 }), inference: Some(LatencySummary { p50_ms: 6.2, p95_ms: 14.0 }), postprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 1.7 }), compose: Some(LatencySummary { p50_ms: 3.8, p95_ms: 4.9 }), convert: Some(LatencySummary { p50_ms: 0.4, p95_ms: 0.7 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.3 }) }
+test pipeline::tests::sustains_processed_frames_for_ten_minutes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 40.71s
+
+     Running unittests src/main.rs (target/release/deps/maski_app-af02b2f8a2da3971)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# código de salida: 0
+# duración: 41.2 s
+# CPU del sistema durante la ejecución (incluye la prueba): 27.4 % de 12 hilos = 3.29 núcleos
+# GPU cada 2 s (P-state,MHz,uso %): P8,210,27 P3,1080,24 P3,1140,23 P2,1665,18 P2,1665,13 P3,1005,23 P5,990,40 P3,1110,44 P3,690,47 P5,1050,44 P5,660,17 P5,1050,49 P5,615,16 P5,1005,47 P5,630,16 P5,960,44 P5,675,19 P3,1095,24 P3,795,23 P5,1035,47 P5,615,17 
+# CPU del proceso 86927 entre 10 s y 39 s: 138 % de un núcleo
+# hilos (tid nombre %): 86960 maski-pipeline 33.6, 86958 maski-pipeline 9.3, 86972 maski-pipeline 7.8, 86971 maski-pipeline 7.7, 86962 maski-pipeline 7.6, 86973 maski-pipeline 7.4, 86970 maski-pipeline 7.2, 86963 maski-pipeline 7.2, 86968 maski-pipeline 7.1, 86964 maski-pipeline 7.1, 86969 maski-pipeline 7.0, 86967 maski-pipeline 6.9, 86966 maski-pipeline 6.9, 86965 maski-pipeline 6.8, 86959 maski-pipeline 5.2, 86956 maski-pipeline 3.8, 86945 cuda-EvtHandlr 0.3, 86978 maski-pipeline 0.0, 86955 pipeline::tests 0.0, 86954 pipeline::tests 0.0, 86953 pipeline::tests 0.0, 86949 pipeline::tests 0.0, 86938 cuda00001400006 0.0, 86929 pipeline::tests 0.0, 86927 maski_lib-456b6 0.0

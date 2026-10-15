@@ -1,0 +1,59 @@
+# 2026-10-14T22:48:29-03:00
+# env: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 MASKI_SOAK_PREVIEW=1 MASKI_SOAK_BACKGROUND=/home/brandonhc/.local/share/cl.brandonhc.maski/backgrounds/1791507001742672898000000-12596084_1920_1080_30fps.video
+# comando: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 MASKI_SOAK_PREVIEW=1 MASKI_SOAK_BACKGROUND=/home/brandonhc/.local/share/cl.brandonhc.maski/backgrounds/1791507001742672898000000-12596084_1920_1080_30fps.video cargo test --release -p maski-app sustains_processed_frames_for_ten_minutes -- --ignored --nocapture
+# commit: dbd20b4
+# directorio: /tmp/maski-v1-antes
+# /dev/video10 en uso por: nadie
+# /dev/video0 en uso por: nadie
+# carga antes (top, 2 muestras de 3 s, segunda):
+#   top - 22:48:33 up 13:41,  1 user,  load average: 1,93, 4,28, 4,67
+#   Tasks: 677 total, 3 running, 671 sleep, 0 d-sleep, 0 stopped, 3 zombie
+#   %Cpu(s): 11,3 us,  1,2 sy,  0,4 ni, 72,2 id, 14,3 wa,  0,6 hi,  0,1 si,  0,0 st 
+#   MiB Mem :  23947,7 total,   1512,2 free,  15558,8 used,   8364,7 buff/cache     
+#   MiB Swap:  23947,0 total,   1621,2 free,  22325,8 used.   8388,9 avail Mem 
+#   
+#       PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+#    414203 brandon+  16  -4   78,2g 300260 105588 R  67,3   1,2  57:44.76 zed-edi+
+#    752423 brandon+  16  -4   19,8g 800512 152704 S  28,8   3,3   1:18.14 Isolate+
+#    424598 brandon+  16  -4   20,8g 696284 332652 S  14,6   2,8  26:47.04 zen-bin
+#      1318 brandon+  -2 -12 2250264 202408 161148 R  13,3   0,8  53:11.47 kwin_wa+
+#    424750 brandon+  16  -4  917572  69400  38140 S   9,9   0,3  13:23.90 RDD Pro+
+#     16334 brandon+  29   9 7384344  97092  96648 S   1,7   0,4  19:36.61 qemu-sy+
+#    425056 brandon+  16  -4   27,4g 269792  61476 S   1,7   1,1   6:11.16 WebExte+
+#    448923 brandon+  16  -4   70,6g  94376  66152 S   1,7   0,4   5:30.46 yaak-ap+
+#     56248 brandon+  36  16 1061512  80476  47140 S   1,3   0,3  13:37.84 steam
+#    633229 brandon+  36  16 5642048 103204  23252 S   1,3   0,4   0:52.76 claude
+#      1441 brandon+  14  -6 8361816 791372 441036 S   1,0   3,2  19:30.73 plasmas+
+#       258 root      20   0       0      0      0 S   0,7   0,0   2:38.78 nvidia-+
+#       784 root      30  10  801952  22316   6124 S   0,7   0,1   5:51.04 coolerc+
+#      1609 brandon+  20   0 1378188  90020  57948 S   0,7   0,4   1:07.06 fdm
+#      2399 brandon+  20   0 6565288 157172 148672 S   0,7   0,6   2:14.56 sunshine
+#     10888 brandon+  20   0 1456,5g 416348  91872 S   0,7   1,7  13:49.33 Discord
+#     38551 brandon+  12  -8   53,2g  88324  82376 S   0,7   0,4   3:24.64 beepert+
+#     38560 brandon+  20   0 1448,3g  29124  17484 S   0,7   0,1  12:42.08 beepert+
+# GPU antes: P5, 585 MHz, 37 %, 3325 MiB
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-456b6620124d70a9)
+
+running 1 test
+soak: 32 s, 30 FPS, RSS 1205548 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 40 s, 30 FPS, RSS 1205548 KiB, brillo None, luminancia None, modo de exposición 1
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 30/30.0/30; máscaras/s 30.0; variación RSS +64 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 3.4, p95_ms: 3.8 }), preprocess: Some(LatencySummary { p50_ms: 1.6, p95_ms: 3.1 }), inference: Some(LatencySummary { p50_ms: 5.9, p95_ms: 14.2 }), postprocess: Some(LatencySummary { p50_ms: 1.2, p95_ms: 1.4 }), compose: Some(LatencySummary { p50_ms: 2.6, p95_ms: 4.3 }), convert: Some(LatencySummary { p50_ms: 0.4, p95_ms: 1.1 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.5 }) }
+test pipeline::tests::sustains_processed_frames_for_ten_minutes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 40.79s
+
+     Running unittests src/main.rs (target/release/deps/maski_app-af02b2f8a2da3971)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# código de salida: 0
+# duración: 41.2 s
+# CPU del sistema durante la ejecución (incluye la prueba): 24.3 % de 12 hilos = 2.91 núcleos
+# GPU cada 2 s (P-state,MHz,uso %): P5,585,37 P2,1320,23 P3,1305,22 P3,870,30 P3,1155,26 P3,1170,24 P3,1125,22 P2,1365,22 P3,870,30 P3,1305,21 P3,1185,26 P3,1140,24 P3,1170,26 P5,810,30 P3,810,23 P3,1110,27 P3,1170,25 P3,1200,24 P3,1110,26 P3,1170,25 P3,1170,21 
+# CPU del proceso 781284 entre 10 s y 40 s: 108 % de un núcleo
+# hilos (tid nombre %): 781319 maski-pipeline 28.6, 781308 maski-pipeline 9.6, 781318 maski-pipeline 8.2, 781359 maski-pipeline 4.7, 781358 maski-pipeline 4.7, 781357 maski-pipeline 4.6, 781349 maski-pipeline 4.6, 781350 maski-pipeline 4.5, 781351 maski-pipeline 4.4, 781360 maski-pipeline 4.3, 781356 maski-pipeline 4.3, 781355 maski-pipeline 4.2, 781352 maski-pipeline 4.2, 781306 maski-pipeline 4.2, 781354 maski-pipeline 4.2, 781353 maski-pipeline 4.2, 781320 maski-video-bac 3.8, 781296 cuda-EvtHandlr 0.4, 781333 maski-pipeline 0.0
+# CPU por hilo: maski-pipeline ×17 103 %, maski-video-bac ×1 4 %, cuda-EvtHandlr ×1 0 %

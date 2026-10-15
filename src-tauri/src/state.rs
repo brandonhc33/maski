@@ -1,7 +1,4 @@
-use crate::{
-    pipeline::{NativeEffectSettings, PipelineHandle},
-    types::EngineStatus,
-};
+use crate::{pipeline::NativeEffectSettings, service::ServiceHandle, types::EngineStatus};
 use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, AtomicU64},
@@ -17,7 +14,7 @@ pub struct TrayUi {
 
 pub struct AppState {
     /// Serializa inicio, detención y cambio de modelo, incluida la bandeja.
-    /// Nunca lo necesitan las consultas ni los hilos del pipeline.
+    /// Nunca lo necesitan las consultas ni los hilos del servicio de salida.
     pub engine_operation: Mutex<()>,
     pub model_download: Mutex<()>,
     pub background_library_operation: Mutex<()>,
@@ -25,7 +22,7 @@ pub struct AppState {
     pub options_revision: AtomicU64,
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
-    pub pipeline: Mutex<Option<PipelineHandle>>,
+    pub service: Mutex<Option<ServiceHandle>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub preview_enabled: Arc<AtomicBool>,
     pub standby: Arc<AtomicBool>,
@@ -42,7 +39,7 @@ impl Default for AppState {
             options_revision: AtomicU64::new(0),
             device_monitor: Mutex::new(None),
             engine: Arc::new(Mutex::new(EngineStatus::default())),
-            pipeline: Mutex::new(None),
+            service: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
             preview_enabled: Arc::new(AtomicBool::new(true)),
             standby: Arc::new(AtomicBool::new(false)),

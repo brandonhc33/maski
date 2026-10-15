@@ -1,6 +1,7 @@
 mod background_cache;
 mod background_library;
 mod background_video;
+mod camera_source;
 mod capture;
 mod commands;
 mod device_watch;
@@ -12,6 +13,7 @@ mod output;
 mod pipeline;
 mod preferences;
 mod resize;
+mod service;
 mod state;
 mod tray;
 mod types;
