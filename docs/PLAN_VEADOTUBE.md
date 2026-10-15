@@ -3,7 +3,8 @@
 Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 `mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES) y V1
 hecha (servicio de salida en `service.rs` y fuente de cámara en
-`camera_source.rs`, sin regresiones medibles); sigue V2.
+`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1 hecha
+(composición del avatar).
 
 ## 1. Decisión
 
@@ -102,20 +103,28 @@ esperar un modo `LINEAR`/compartido de veadotube.
   GPU al tamaño que necesita el compositor si es menor, `glReadPixels` a un
   slot de `FramePool` y señalar el punto de liberación siempre, incluso al
   descartar. Sólo se lee el más reciente; los demás se devuelven al momento.
-  Sin frames durante un plazo: conserva el último y luego muestra el fondo de
-  espera con el estado «veadotube sin señal».
-- **Composición premultiplicada**: confirmado en V0. Hoy el compositor mezcla
-  `fg·a + bg·(1−a)`; con veadotube, `fg + bg·(1−a)`, o despremultiplicar al
-  copiar. Decidir con una prueba golden de bordes (sin halo).
-- **Encuadre**: el video es el lienzo de la ventana de veadotube (p. ej.
-  1920×1057) con el avatar dentro, y cambia de tamaño con la ventana. Recorte
-  al contenido o escala del lienzo, posición y anclaje por perfil, y el espejo
-  de cámara aplicado al avatar.
+  Sin frames durante **1 s** (decisión del 15-10-2026): conserva el último y
+  luego muestra el fondo de espera con el estado «veadotube sin señal».
+- **Composición premultiplicada** (hecha en V2.1): el compositor mezcla la
+  webcam como `fg·a + bg·(1−a)` y el avatar como `fg + bg·(1−a)`, con el alfa
+  del cuarto canal; una prueba golden comprueba bordes sin halo.
+- **Encuadre** (decisión del 15-10-2026): el video es el lienzo de la ventana
+  de veadotube (p. ej. 1920×1057) con el avatar dentro, y cambia de tamaño con
+  la ventana. Maski encaja el **lienzo completo, centrado**, en la GPU; los
+  márgenes transparentes muestran el fondo. El encuadre fino se hace en
+  veadotube (sus ajustes de visualización mueven y escalan el avatar). El
+  espejo de cámara y el de composición se aplican al avatar.
+- **Ajustes de la webcam con veadotube** (decisiones del 15-10-2026): el fondo
+  «Desenfoque» usa el fondo de espera (no hay habitación que desenfocar) y
+  brillo y contraste de imagen no se aplican al avatar.
 - **Configuración de veadotube**: fondo «transparente» y frecuencia «limitado
   a 30» (no se pueden fijar por la API). Maski detecta video opaco o menos de
   25 FPS y lo explica.
 - **Webcam**: con la fuente veadotube no se abre `/dev/video0` ni se crea
   ninguna sesión ONNX. Comprobarlo en las pruebas.
+- **Instancia**: con varias abiertas, la fuente usa la de arranque más
+  reciente (segundo campo del id del archivo de instancia); con una, ésa.
+  El selector de instancia llega con el cliente de V3.
 - **Control** (`VeadotubeClient`): descubre instancias en
   `~/.veadotube/instances` con la regla de los 10 s (el puerto cambia en cada
   arranque). WebSocket con `?n=Maski`: `thumb` no existe por GET, `listen`
@@ -133,7 +142,9 @@ esperar un modo `LINEAR`/compartido de veadotube.
 - **Interfaz**: Fuente (Cámara · veadotube), estado de conexión (no
   encontrado, sin servidor PipeWire, conectado con FPS), expresiones con
   miniaturas, posición y tamaño. Los perfiles guardan fuente, encuadre y
-  expresión preferida; la bandeja permite cambiar de fuente.
+  expresión preferida; la bandeja permite cambiar de fuente. En V2 sólo un
+  selector mínimo de fuente con su estado en la pestaña Cámara (decisión del
+  15-10-2026); el resto, en V3.
 
 ## 5. Etapas
 
@@ -144,7 +155,7 @@ y la sincronización explícita).
 | --- | --- | --- | --- |
 | V0 ✔ | Prueba: instalar veadotube mini 2.2 fuera del repo, activar PipeWire y responder la sección 3 con un programa de prueba (ignorado) sobre `pipewire` 0.10.1. | 1 | Hecha: [validation/2026-10-14-veadotube-pipewire.md](validation/2026-10-14-veadotube-pipewire.md); importación EGL/GLES. |
 | V1 ✔ | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Hecha: [validation/2026-10-14-output-service.md](validation/2026-10-14-output-service.md); cámara sin regresiones medibles. |
-| V2 | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Avatar en la cámara virtual sin webcam. |
+| V2 (en curso) | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Avatar en la cámara virtual sin webcam. |
 | V3 | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Expresiones desde Maski. |
 | V4 | Abrir veadotube desde Maski (opcional), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
 
@@ -160,6 +171,36 @@ demás latencias por etapa iguales. La inferencia p50 con desenfoque es bimodal
 creado como antes: depende de los relojes de la GPU, no de V1. Los hilos tienen
 nombre (`maski-output`, `maski-inference`, `maski-consumer`, `maski-preview`,
 `maski-rayon-N`) para medir la CPU por función.
+
+### V2 por puntos
+
+Un commit por punto, cada uno medido frente al anterior cuando toca la
+fuente cámara.
+
+| Punto | Contenido | Estado |
+| --- | --- | --- |
+| V2.1 | Composición del avatar: alfa premultiplicado, «Desenfoque» → fondo de espera, sin brillo ni contraste, espejos. | ✔ |
+| V2.2 | Importación DMA-BUF por EGL/GLES (cargados en ejecución) y syncobj timeline en `maski-linux`; encaje del lienzo completo en la GPU. | |
+| V2.3 | `VeadotubeSource`: instancia y nodo por PID, consumidor PipeWire (DMA-BUF y memoria compartida), 1 s sin señal, nodo en error y productor sintético para pruebas. | |
+| V2.4 | Cambio de fuente en caliente en el servicio y selector mínimo en la pestaña Cámara; con veadotube, ni webcam ni sesiones ONNX. | |
+| V2.5 | Validación con veadotube real (instancia aislada): 720p30, descriptores, bordes y cambio en caliente con un consumidor. | |
+
+**Resultado de V2.1** (15-10-2026): `OutputCompositor` compone el avatar
+(`compose_avatar_output_into`) con la mezcla `fg + bg·(1−a)`, genérica por
+un parámetro `const` para no ramificar por píxel en el camino de la cámara.
+La prueba golden compone un borde blanco con alfa 0–255 sobre blanco (sale
+blanco en todo el borde) y sobre negro (sale el alfa); mezclado como la
+webcam daría 191 en el píxel de alfa 128 (halo). Soaks ABBA de 40 s de la
+cámara frente a `97db968` en
+[validation/2026-10-15-avatar-compositor](validation/2026-10-15-avatar-compositor/):
+composición p50 con desenfoque 4,1 y 4,0 ms antes frente a 3,9 y 3,5 ms
+después; con fondo de video, 2,3 y 2,1 ms frente a 2,2 y 2,0 ms. 30 FPS,
+29,9–30,1 máscaras/s y CPU del proceso 131–136 % (desenfoque) y 96–115 %
+(video) en ambos árboles. Las dos primeras ejecuciones «después» con video
+están en `descartadas/`: una coincidió con un `cargo check` del editor y otra
+recompiló dentro de la medición; se repitió el par (rondas 3 y 4). La
+inferencia p50 bimodal de V1 apareció también con fondo de video (11,7 y
+11,8 ms en la ronda 4, con la GPU en P5 en ambos árboles).
 
 ## 6. Criterios de aceptación
 

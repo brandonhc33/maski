@@ -368,6 +368,35 @@ impl NativeEffectSettings {
         self.mirror_background = self.mirror_standby_background;
         self
     }
+
+    /// El avatar de veadotube no viene de la webcam: no hay habitación que
+    /// desenfocar, así que «Desenfoque» usa el fondo de espera, y brillo y
+    /// contraste de imagen, que corrigen la webcam, no se aplican.
+    fn for_avatar(mut self) -> Self {
+        if matches!(self.background, BackgroundSource::Blur) {
+            self.background = self.standby_background.clone();
+            self.mirror_background = self.mirror_standby_background;
+        }
+        self.brightness = 100;
+        self.contrast = 100;
+        self
+    }
+}
+
+/// Origen del alfa del primer plano.
+#[derive(Clone, Copy)]
+enum ForegroundAlpha<'a> {
+    /// Imagen opaca de la webcam y la máscara del modelo, si ya hay una.
+    Mask(Option<&'a Mask>),
+    /// Alfa en el cuarto canal y color premultiplicado, como lo entrega
+    /// veadotube; la imagen ya está encajada al tamaño de salida.
+    Premultiplied,
+}
+
+impl ForegroundAlpha<'_> {
+    fn has_foreground(self) -> bool {
+        !matches!(self, Self::Mask(None))
+    }
 }
 
 // Los tensores de salida conservan su OrtValue y la sesión que los creó.
@@ -2260,6 +2289,133 @@ mod tests {
         assert_eq!(output, frame);
     }
 
+    /// Borde de un avatar blanco con alfa premultiplicado, como lo entrega
+    /// veadotube: el color de cada píxel vale su alfa.
+    fn premultiplied_white_edge() -> (Vec<u8>, Vec<u8>) {
+        let alphas = vec![0, 32, 64, 128, 192, 224, 255];
+        let pixels = alphas
+            .iter()
+            .flat_map(|alpha| [*alpha, *alpha, *alpha, *alpha])
+            .collect();
+        (pixels, alphas)
+    }
+
+    #[test]
+    fn premultiplied_avatar_edges_have_no_halo() {
+        let (avatar, alphas) = premultiplied_white_edge();
+        let width = alphas.len() as u32;
+        let mut output = vec![0; avatar.len()];
+        let mut compositor = OutputCompositor::new(width, 1);
+        let white = NativeEffectSettings {
+            background: BackgroundSource::Color([255, 255, 255]),
+            ..NativeEffectSettings::default()
+        };
+        compositor.compose_avatar_output_into(&avatar, &white, false, Instant::now(), &mut output);
+        // Blanco sobre blanco sigue blanco en todo el borde: sin halo oscuro.
+        assert!(output.iter().all(|value| *value == 255), "{output:?}");
+        let black = NativeEffectSettings {
+            background: BackgroundSource::Color([0, 0, 0]),
+            ..NativeEffectSettings::default()
+        };
+        compositor.compose_avatar_output_into(&avatar, &black, false, Instant::now(), &mut output);
+        for (pixel, alpha) in output.chunks_exact(4).zip(&alphas) {
+            assert_eq!(pixel, [*alpha, *alpha, *alpha, 255]);
+        }
+        // La mezcla de la webcam multiplicaría otra vez por el alfa: con el
+        // mismo borde y su alfa como máscara aparece el halo que se evita.
+        let mask = Mask {
+            width,
+            height: 1,
+            alpha: alphas.clone(),
+        };
+        let straight = Compositor::new(width, 1).compose(&avatar, Some(&mask), &white);
+        assert!(straight[3 * 4] < 200, "{straight:?}");
+    }
+
+    #[test]
+    fn avatar_blur_uses_the_standby_background_without_image_tone() {
+        let (avatar, _) = premultiplied_white_edge();
+        let width = avatar.len() as u32 / 4;
+        let mut image = RgbaImage::new(width, 1);
+        for x in 0..width {
+            image.put_pixel(x, 0, image::Rgba([x as u8 * 20, 40, 90, 255]));
+        }
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Blur,
+            standby_background: BackgroundSource::Image(Arc::new(image)),
+            mirror_standby_background: true,
+            brightness: 150,
+            contrast: 130,
+            ..NativeEffectSettings::default()
+        };
+        let mut output = vec![0; avatar.len()];
+        OutputCompositor::new(width, 1).compose_avatar_output_into(
+            &avatar,
+            &settings,
+            false,
+            Instant::now(),
+            &mut output,
+        );
+        // Ni desenfoca el avatar ni cambia su tono: fondo de espera espejado.
+        assert_eq!(&output[..4], [120, 40, 90, 255]);
+        assert_eq!(&output[24..], [255, 255, 255, 255]);
+        // Alfa 32 sobre el fondo espejado [100, 40, 90]: 32 + fondo·223/255.
+        assert_eq!(&output[4..8], [119, 66, 110, 255]);
+    }
+
+    #[test]
+    fn camera_mirrors_also_flip_the_avatar() {
+        let avatar = [200, 0, 0, 200, 0, 0, 0, 0];
+        let mut output = [0; 8];
+        let mut settings = NativeEffectSettings {
+            background: BackgroundSource::Color([0, 0, 90]),
+            mirror_camera: true,
+            ..NativeEffectSettings::default()
+        };
+        let mut compositor = OutputCompositor::new(2, 1);
+        compositor.compose_avatar_output_into(
+            &avatar,
+            &settings,
+            false,
+            Instant::now(),
+            &mut output,
+        );
+        assert_eq!(output, [0, 0, 90, 255, 200, 0, 19, 255]);
+        settings.mirror_composition = true;
+        compositor.compose_avatar_output_into(
+            &avatar,
+            &settings,
+            false,
+            Instant::now(),
+            &mut output,
+        );
+        assert_eq!(output, [200, 0, 19, 255, 0, 0, 90, 255]);
+    }
+
+    #[test]
+    fn avatar_resumes_from_standby_without_waiting_for_a_mask() {
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Color([10, 20, 30]),
+            standby_background: BackgroundSource::Color([20, 80, 200]),
+            ..NativeEffectSettings::default()
+        };
+        let avatar = [220, 40, 20, 255];
+        let mut compositor = OutputCompositor::new(1, 1);
+        let mut output = [0; 4];
+        let now = Instant::now();
+        compositor.compose_avatar_output_into(&avatar, &settings, true, now, &mut output);
+        let resumed = now + STANDBY_FADE_DURATION;
+        compositor.compose_avatar_output_into(&avatar, &settings, false, resumed, &mut output);
+        compositor.compose_avatar_output_into(
+            &avatar,
+            &settings,
+            false,
+            resumed + STANDBY_FADE_DURATION,
+            &mut output,
+        );
+        assert_eq!(output, avatar);
+    }
+
     #[test]
     fn reversing_a_standby_fade_keeps_the_current_visual_frame() {
         let settings = NativeEffectSettings {
@@ -2746,6 +2902,47 @@ impl OutputCompositor {
         now: Instant,
         output: &mut [u8],
     ) {
+        self.compose_view_into(
+            foreground,
+            ForegroundAlpha::Mask(mask),
+            settings,
+            standby,
+            now,
+            output,
+        );
+    }
+
+    /// Avatar de veadotube: RGBA premultiplicado al tamaño de salida. Se
+    /// mezcla como `avatar + fondo·(1−α)`; mezclarlo como la webcam
+    /// multiplicaría dos veces por el alfa y oscurecería los bordes.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn compose_avatar_output_into(
+        &mut self,
+        avatar: &[u8],
+        settings: &NativeEffectSettings,
+        standby: bool,
+        now: Instant,
+        output: &mut [u8],
+    ) {
+        self.compose_view_into(
+            avatar,
+            ForegroundAlpha::Premultiplied,
+            &settings.clone().for_avatar(),
+            standby,
+            now,
+            output,
+        );
+    }
+
+    fn compose_view_into(
+        &mut self,
+        foreground: &[u8],
+        alpha: ForegroundAlpha,
+        settings: &NativeEffectSettings,
+        standby: bool,
+        now: Instant,
+        output: &mut [u8],
+    ) {
         if standby != self.requested_standby {
             self.requested_standby = standby;
             self.transition_pending = true;
@@ -2762,7 +2959,7 @@ impl OutputCompositor {
         let ready = if standby {
             standby_ready
         } else {
-            live_ready && (!self.transition_pending || mask.is_some())
+            live_ready && (!self.transition_pending || alpha.has_foreground())
         };
         if !ready {
             output.copy_from_slice(&self.last_output);
@@ -2774,7 +2971,7 @@ impl OutputCompositor {
             self.standby
                 .compose_into(foreground, None, &standby_settings, output);
         } else {
-            self.live.compose_into(foreground, mask, settings, output);
+            self.live.compose_view(foreground, alpha, settings, output);
         }
         if self.transition_pending {
             let started = *self.fade_started.get_or_insert(now);
@@ -2912,6 +3109,16 @@ impl Compositor {
         settings: &NativeEffectSettings,
         output: &mut [u8],
     ) {
+        self.compose_view(foreground, ForegroundAlpha::Mask(mask), settings, output);
+    }
+
+    fn compose_view(
+        &mut self,
+        foreground: &[u8],
+        alpha: ForegroundAlpha,
+        settings: &NativeEffectSettings,
+        output: &mut [u8],
+    ) {
         assert_eq!(output.len(), self.width as usize * self.height as usize * 4);
         assert_eq!(foreground.len(), output.len());
         let tone_key = (settings.brightness, settings.contrast);
@@ -2930,24 +3137,52 @@ impl Compositor {
             foreground
         };
         let background = self.background(foreground, settings);
-        // El tamaño de la máscara depende de la entrada RVM (refinador o no):
-        // los mapas se derivan de la máscara recibida, no de una constante.
-        let mask_size = mask.map_or((1, 1), |mask| (mask.width, mask.height));
-        if self.mask_size != mask_size {
-            self.mask_x = interpolation_map(self.width as usize, mask_size.0 as usize);
-            self.mask_y = interpolation_map(self.height as usize, mask_size.1 as usize);
-            self.mask_size = mask_size;
+        match alpha {
+            ForegroundAlpha::Mask(mask) => {
+                // El tamaño de la máscara depende de la entrada RVM (refinador
+                // o no): los mapas se derivan de la máscara recibida, no de una
+                // constante.
+                let mask_size = mask.map_or((1, 1), |mask| (mask.width, mask.height));
+                if self.mask_size != mask_size {
+                    self.mask_x = interpolation_map(self.width as usize, mask_size.0 as usize);
+                    self.mask_y = interpolation_map(self.height as usize, mask_size.1 as usize);
+                    self.mask_size = mask_size;
+                }
+                // Sin máscara (al iniciar o tras reconectar la webcam) se
+                // publica sólo el fondo elegido: nunca la habitación real sin
+                // efecto.
+                let mask = mask.unwrap_or(&self.hidden_mask);
+                assert_eq!(mask.alpha.len(), mask.width as usize * mask.height as usize);
+                self.blend::<false>(foreground, mask, &background, settings, output);
+            }
+            ForegroundAlpha::Premultiplied => {
+                self.blend::<true>(foreground, &self.hidden_mask, &background, settings, output);
+            }
         }
-        // Sin máscara (al iniciar o tras reconectar la webcam) se publica sólo
-        // el fondo elegido: nunca la habitación real sin efecto.
-        let mask = mask.unwrap_or(&self.hidden_mask);
-        assert_eq!(mask.alpha.len(), mask.width as usize * mask.height as usize);
+        self.adjusted_foreground = adjusted;
+    }
+
+    /// Mezcla primer plano y fondo por filas. Con `PREMULTIPLIED` el alfa sale
+    /// del cuarto canal del primer plano y se ignora la máscara; si no, de la
+    /// máscara interpolada. Es genérico para no ramificar por píxel.
+    fn blend<const PREMULTIPLIED: bool>(
+        &self,
+        foreground: &[u8],
+        mask: &Mask,
+        background: &BackgroundFrame,
+        settings: &NativeEffectSettings,
+        output: &mut [u8],
+    ) {
         let width = self.width as usize;
         output
             .par_chunks_mut(width * 4)
             .enumerate()
             .for_each(|(y, row)| {
-                let (y0, y1, fy) = self.mask_y[y];
+                let (y0, y1, fy) = if PREMULTIPLIED {
+                    (0, 0, 0)
+                } else {
+                    self.mask_y[y]
+                };
                 for x in 0..width {
                     // El espejo global se combina con cada fuente sin copiar
                     // el frame ni alterar la máscara que recibe el modelo.
@@ -2970,15 +3205,19 @@ impl Compositor {
                         }
                         _ => composition_x,
                     };
-                    let (x0, x1, fx) = self.mask_x[foreground_x];
-                    let mask_width = mask.width as usize;
-                    let top = mask.alpha[y0 * mask_width + x0] as u32 * (256 - fx)
-                        + mask.alpha[y0 * mask_width + x1] as u32 * fx;
-                    let bottom = mask.alpha[y1 * mask_width + x0] as u32 * (256 - fx)
-                        + mask.alpha[y1 * mask_width + x1] as u32 * fx;
-                    let alpha = ((top * (256 - fy) + bottom * fy) >> 16) as u16;
                     let index = x * 4;
                     let source_index = (y * width + foreground_x) * 4;
+                    let alpha = if PREMULTIPLIED {
+                        foreground[source_index + 3] as u16
+                    } else {
+                        let (x0, x1, fx) = self.mask_x[foreground_x];
+                        let mask_width = mask.width as usize;
+                        let top = mask.alpha[y0 * mask_width + x0] as u32 * (256 - fx)
+                            + mask.alpha[y0 * mask_width + x1] as u32 * fx;
+                        let bottom = mask.alpha[y1 * mask_width + x0] as u32 * (256 - fx)
+                            + mask.alpha[y1 * mask_width + x1] as u32 * fx;
+                        ((top * (256 - fy) + bottom * fy) >> 16) as u16
+                    };
                     let full_background_index = (y * width + background_x) * 4;
                     for channel in 0..3 {
                         let background_value = if background.width == width
@@ -3010,14 +3249,22 @@ impl Compositor {
                                     * background_fx;
                             ((top * (256 - background_fy) + bottom * background_fy) >> 16) as u8
                         };
-                        row[index + channel] = ((foreground[source_index + channel] as u16 * alpha
-                            + background_value as u16 * (255 - alpha))
-                            / 255) as u8;
+                        row[index + channel] = if PREMULTIPLIED {
+                            // El color ya trae el alfa: `avatar + fondo·(1−α)`. Se
+                            // acota por si el emisor no respeta color ≤ alfa.
+                            ((foreground[source_index + channel] as u32 * 255
+                                + background_value as u32 * (255 - alpha as u32))
+                                / 255)
+                                .min(255) as u8
+                        } else {
+                            ((foreground[source_index + channel] as u16 * alpha
+                                + background_value as u16 * (255 - alpha))
+                                / 255) as u8
+                        };
                     }
                     row[index + 3] = 255;
                 }
             });
-        self.adjusted_foreground = adjusted;
     }
 
     #[cfg(test)]

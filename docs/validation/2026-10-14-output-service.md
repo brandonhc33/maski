@@ -165,7 +165,9 @@ los 10 y los 39 s:
   `cudaDeviceSynchronize` y depende de los relojes que elige el controlador
   con sólo ~25–35 % de uso de la GPU. Con fondo de video (NVDEC mantiene la
   GPU más ocupada) no aparece el modo lento en ninguna de sus cuatro
-  ejecuciones.
+  ejecuciones. *Nota del 15-10 por la tarde*: en las mediciones de V2.1 sí
+  apareció con video (11,7 y 11,8 ms, GPU en P5 en ambos árboles), lo que
+  confirma que el modo depende de la GPU y no del fondo ni del código.
 - Los p95 de preproceso, composición y conversión del 14-10 tampoco se
   repiten: el 15-10 son iguales en los dos árboles (preproceso 1,4–1,6 frente
   a 1,5–1,9 ms; composición 3,8–4,1 frente a 4,0–4,9 ms).

@@ -1,0 +1,32 @@
+# 2026-10-15T10:56:15-03:00
+# env: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 MASKI_SOAK_PREVIEW=1 MASKI_SOAK_BACKGROUND=/home/brandonhc/.local/share/cl.brandonhc.maski/backgrounds/1791507001742672898000000-12596084_1920_1080_30fps.video
+# comando: MASKI_SOAK_SECONDS=40 MASKI_SOAK_PRIORITIZE_FPS=1 MASKI_SOAK_PREVIEW=1 MASKI_SOAK_BACKGROUND=/home/brandonhc/.local/share/cl.brandonhc.maski/backgrounds/1791507001742672898000000-12596084_1920_1080_30fps.video cargo test --release -p maski-app sustains_processed_frames_for_ten_minutes -- --ignored --nocapture
+# commit: 97db968
+# directorio: /tmp/maski-v21-antes
+# /dev/video10 en uso por: nadie
+# /dev/video0 en uso por: nadie
+# GPU antes: P5, 450 MHz, 14 %, 2665 MiB
+    Finished `release` profile [optimized] target(s) in 2.13s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-456b6620124d70a9)
+
+running 1 test
+soak: 32 s, 30 FPS, RSS 1197988 KiB, brillo None, luminancia None, modo de exposición 1
+soak: 40 s, 30 FPS, RSS 1197992 KiB, brillo None, luminancia None, modo de exposición 1
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 30/30.0/30; máscaras/s 29.9; variación RSS +8 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 32.0, p95_ms: 36.0 }), decode: Some(LatencySummary { p50_ms: 2.8, p95_ms: 3.2 }), preprocess: Some(LatencySummary { p50_ms: 1.5, p95_ms: 2.4 }), inference: Some(LatencySummary { p50_ms: 5.8, p95_ms: 12.8 }), postprocess: Some(LatencySummary { p50_ms: 1.3, p95_ms: 1.8 }), compose: Some(LatencySummary { p50_ms: 2.5, p95_ms: 3.4 }), convert: Some(LatencySummary { p50_ms: 0.4, p95_ms: 0.8 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.3 }) }
+test service::tests::sustains_processed_frames_for_ten_minutes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 41.05s
+
+     Running unittests src/main.rs (target/release/deps/maski_app-af02b2f8a2da3971)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# código de salida: 0
+# duración: 43.5 s
+# CPU del sistema durante la ejecución (incluye la prueba): 18.6 % de 12 hilos = 2.23 núcleos
+# GPU cada 2 s (P-state,MHz,uso %): P5,450,14 P8,315,30 P5,975,14 P5,1305,9 P5,540,39 P3,1140,16 P3,735,20 P3,1095,20 P2,1380,15 P3,735,20 P5,750,46 P3,1185,17 P3,1065,20 P2,1815,15 P3,825,26 P3,1155,17 P5,720,59 P3,1170,20 P3,1215,23 P3,1170,48 P3,750,25 P3,1140,22 
+# CPU del proceso 144989 entre 10 s y 39 s: 104 % de un núcleo
+# hilos (tid nombre %): 145051 maski-inference 29.6, 145045 maski-output 8.2, 145052 maski-consumer 6.4, 145040 maski-rayon-9 4.7, 145041 maski-rayon-10 4.6, 145032 maski-rayon-1 4.6, 145031 maski-rayon-0 4.6, 145042 maski-rayon-11 4.4, 145038 maski-rayon-7 4.4, 145043 maski-output 4.3, 145039 maski-rayon-8 4.3, 145033 maski-rayon-2 4.3, 145037 maski-rayon-6 4.2, 145036 maski-rayon-5 4.2, 145035 maski-rayon-4 4.2, 145034 maski-rayon-3 4.2, 145053 maski-video-bac 3.3, 145016 cuda-EvtHandlr 0.3, 145082 maski-inference 0.0, 145055 maski-ffmpeg-st 0.0, 145030 service::tests: 0.0, 145029 service::tests: 0.0, 145028 service::tests: 0.0, 145017 service::tests: 0.0, 145005 cuda00001400006 0.0, 144997 service::tests: 0.0, 144989 maski_lib-456b6 0.0

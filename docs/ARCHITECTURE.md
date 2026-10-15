@@ -424,6 +424,16 @@ brillo y contraste neutros y nunca muestra la persona. El cambio funde 300 ms
 de un fundido. La salida anterior permanece visible hasta que el destino tiene
 su fondo listo y, al reanudar, hasta recibir una máscara nueva.
 
+El avatar de veadotube llega como RGBA con alfa premultiplicado, ya encajado
+al tamaño de salida. `OutputCompositor::compose_avatar_output_into` lo mezcla
+como `avatar + fondo·(1−α)` con el alfa del cuarto canal; la webcam sigue
+mezclándose como `cámara·α + fondo·(1−α)` con la máscara del modelo. Ambas
+mezclas comparten el recorrido por filas, genérico por un parámetro `const`
+para no ramificar por píxel. Con el avatar, «Desenfoque» usa el fondo de
+espera (no hay habitación que desenfocar) y brillo y contraste de imagen no
+se aplican; los espejos de cámara y de composición sí. Al reanudar una pausa
+el avatar no espera máscara.
+
 Los espejos se aplican al muestrear durante la composición, sin copiar el
 frame ni alterar lo que recibe el modelo. `mirror_composition` invierte toda
 la salida, también la de espera. Sobre ella, `mirror_camera` invierte la
