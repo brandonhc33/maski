@@ -1,4 +1,9 @@
-//! Detección Linux sin privilegios y sin dependencias nativas adicionales.
+//! Capa Linux sin privilegios y sin dependencias nativas en el enlace:
+//! detección de dispositivos y, para la fuente veadotube, importación de
+//! DMA-BUF (EGL/GLES se cargan en ejecución) y syncobj de DRM.
+
+pub mod dmabuf;
+pub mod syncobj;
 
 use serde::{Deserialize, Serialize};
 use std::{

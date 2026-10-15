@@ -9,3 +9,4 @@ license.workspace = true
 serde.workspace = true
 v4l = "0.14"
 nix = { version = "0.30", features = ["inotify"] }
+libloading = "0.9"

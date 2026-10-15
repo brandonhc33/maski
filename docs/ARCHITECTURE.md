@@ -34,6 +34,17 @@ Capa específica de Linux:
   con el valor 1 nunca se anuncian captura y salida a la vez. El detector de
   consumidores no cuenta esa consulta como lector.
 - Detección de NVIDIA y bibliotecas CUDA cacheada por proceso en `OnceLock`.
+- `dmabuf::GpuImporter`: importación de DMA-BUF por EGL/GLES para la fuente
+  veadotube. Carga `libEGL.so.1` y `libGLESv2.so.2` con `dlopen` al crearse,
+  así que no son dependencias de enlace. Usa una pantalla de plataforma
+  dispositivo y un contexto GLES 3 sin superficie, activo en el hilo que la
+  crea; importa cada buffer una vez (`EGLImage`, textura y FBO por clave) y
+  encaja el lienzo completo centrado en el tamaño de salida antes de leerlo
+  con `glReadPixels`. Omite los modificadores *external only*, que no admiten
+  un FBO.
+- `syncobj`: syncobj timeline de DRM (importar el descriptor del emisor,
+  esperar el punto de adquisición con plazo y señalar el de liberación) con
+  ioctls del núcleo DRM, comunes a todos los drivers.
 
 ### `src-tauri`
 

@@ -3,8 +3,8 @@
 Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 `mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES) y V1
 hecha (servicio de salida en `service.rs` y fuente de cámara en
-`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1 hecha
-(composición del avatar).
+`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1 y V2.2 hechas
+(composición del avatar e importación EGL/GLES).
 
 ## 1. Decisión
 
@@ -180,7 +180,7 @@ fuente cámara.
 | Punto | Contenido | Estado |
 | --- | --- | --- |
 | V2.1 | Composición del avatar: alfa premultiplicado, «Desenfoque» → fondo de espera, sin brillo ni contraste, espejos. | ✔ |
-| V2.2 | Importación DMA-BUF por EGL/GLES (cargados en ejecución) y syncobj timeline en `maski-linux`; encaje del lienzo completo en la GPU. | |
+| V2.2 | Importación DMA-BUF por EGL/GLES (cargados en ejecución) y syncobj timeline en `maski-linux`; encaje del lienzo completo en la GPU. | ✔ |
 | V2.3 | `VeadotubeSource`: instancia y nodo por PID, consumidor PipeWire (DMA-BUF y memoria compartida), 1 s sin señal, nodo en error y productor sintético para pruebas. | |
 | V2.4 | Cambio de fuente en caliente en el servicio y selector mínimo en la pestaña Cámara; con veadotube, ni webcam ni sesiones ONNX. | |
 | V2.5 | Validación con veadotube real (instancia aislada): 720p30, descriptores, bordes y cambio en caliente con un consumidor. | |
@@ -201,6 +201,23 @@ están en `descartadas/`: una coincidió con un `cargo check` del editor y otra
 recompiló dentro de la medición; se repitió el par (rondas 3 y 4). La
 inferencia p50 bimodal de V1 apareció también con fondo de video (11,7 y
 11,8 ms en la ronda 4, con la GPU en P5 en ambos árboles).
+
+**Resultado de V2.2** (15-10-2026): `maski_linux::dmabuf::GpuImporter` carga
+`libEGL.so.1` y `libGLESv2.so.2` con `libloading` 0.9 sólo al crearse (Maski
+sigue arrancando sin ellas), crea un contexto GLES 3 sin superficie en el
+primer dispositivo EGL con nodo render, importa cada buffer una vez por clave
+y `read_fitted` encaja el lienzo completo centrado sobre transparente
+(`glBlitFramebuffer` lineal) y lo lee con la fila superior primero.
+`maski_linux::syncobj` importa los syncobj del emisor, espera puntos con plazo
+y los señala; cada uno se destruye al soltarlo. Pruebas en la RTX 3060 Ti
+(controlador 615.78.08), que se omiten sin GPU: números de ioctl contra los
+headers del kernel; un syncobj real creado, exportado e importado como lo
+hace veadotube (plazo agotado con `ETIME`, señal y espera); y una textura
+exportada como DMA-BUF *block-linear* (`AB24`, modificador
+`0x300000000606010`) que se reimporta y se lee igual píxel a píxel, y encajada
+en un destino más ancho con márgenes transparentes. Con NVIDIA, crear la
+imagen exportable de una textura reasigna su memoria: la prueba sube los
+píxeles después de exportar. No toca la fuente cámara: sin soak.
 
 ## 6. Criterios de aceptación
 
