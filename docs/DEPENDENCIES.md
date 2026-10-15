@@ -14,6 +14,10 @@
 - `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
 - `libloading` 0.9 (ISC) para cargar EGL/GLES sólo al usar la fuente
   veadotube.
+- `pipewire` 0.10.1 (MIT) con la *feature* `v0_3_34` para recibir el video de
+  veadotube. Enlaza `libpipewire-0.3`; las constantes de la sincronización
+  explícita (PipeWire ≥ 1.2) se declaran en Maski para compilar con los
+  headers de Ubuntu 22.04 (0.3.48).
 - FFmpeg opcional como respaldo si falla la captura directa o para formatos
   distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.
@@ -21,6 +25,9 @@
 ## Dependencias del sistema en Linux
 
 - WebKitGTK 4.1 para Tauri 2.
+- `libpipewire-0.3` en ejecución, y sus headers (`libpipewire-0.3-dev` y
+  `libspa-0.2-dev` en Ubuntu, `libpipewire` en Arch) más `clang` para
+  compilar. veadotube necesita PipeWire ≥ 1.2 (sincronización explícita).
 - Toolchain de compilación C/C++.
 - `v4l2loopback` y headers del kernel.
 - `v4l-utils`.

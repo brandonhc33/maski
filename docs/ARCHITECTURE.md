@@ -273,6 +273,41 @@ primero por su identidad canónica en sysfs, porque el número `/dev/videoN` pue
 cambiar al reconectarla. Al regresar la señal se reinician la máscara temporal y
 los cuatro estados recurrentes de RVM.
 
+## Fuente veadotube
+
+`VeadotubeSource` (`veadotube_source.rs`) recibe el avatar de veadotube por
+PipeWire en el hilo `maski-veadotube`, que posee el bucle de PipeWire, el
+importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
+
+- **Instancia y nodo**: cada 250 ms lee `~/.veadotube/instances`
+  (`veadotube.rs`: JSON válido, `time` de hace menos de 10 s y el PID del id)
+  y elige la instancia de arranque más reciente. Conecta con el nodo
+  `Stream/Output/Video` cuyo `node.name` empieza por `veadotube` y cuyo
+  cliente tiene ese PID (`pipewire.sec.pid`); varias instancias comparten
+  `node.name`. Sin archivos de instancia usa el nodo más nuevo. El stream
+  apunta al `object.serial` con `node.dont-fallback` y `node.dont-reconnect`:
+  la propia fuente reconecta cuando cambia el nodo o el stream falla, con un
+  reintento por segundo como máximo.
+- **Negociación**: ofrece primero DMA-BUF con los modificadores que EGL lee y
+  después memoria compartida (el emisor sintético de las pruebas). Con
+  DMA-BUF pide la meta `SyncTimeline` y admite también la sincronización
+  implícita de otros emisores.
+- **Por frame**: sólo lee el buffer más reciente. Espera el punto de
+  adquisición (100 ms como mucho), importa el buffer una vez, encaja el
+  lienzo completo en la GPU al tamaño de salida, lo lee a un slot de
+  `FramePool` y lo entrega por un canal de capacidad uno. Siempre borra
+  `UNSCHEDULED_RELEASE` y señala el punto de liberación, también en los
+  buffers descartados. La memoria compartida se reordena a RGBA y se encaja
+  en CPU con `RgbaResizer`.
+- **Estado**: no encontrado, sin salida PipeWire (la instancia más reciente
+  no publica video), conectando, recibiendo, nodo en error (sólo se recupera
+  reiniciando veadotube) o no disponible (PipeWire o la GPU). Informa FPS
+  recibidos, tamaño del lienzo y si el video llega opaco (fondo «coloreado»
+  en veadotube), midiendo el alfa sólo dentro del lienzo encajado.
+- **Sin señal**: `poll` espera 15 ms; tras 1 s sin frames (contado desde su
+  llegada, no desde su entrega) devuelve `NoSignal` para que el servicio
+  muestre el fondo de espera.
+
 ## Estado y comunicación con React
 
 React llama comandos de baja frecuencia:

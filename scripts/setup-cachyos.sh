@@ -13,6 +13,7 @@ sudo pacman -S --needed \
   appmenu-gtk-module \
   libappindicator-gtk3 \
   librsvg \
+  libpipewire \
   v4l2loopback-dkms \
   v4l-utils \
   ffmpeg \

@@ -14,6 +14,8 @@ sudo apt install -y \
   libssl-dev \
   libayatana-appindicator3-dev \
   librsvg2-dev \
+  libpipewire-0.3-dev \
+  libspa-0.2-dev \
   v4l2loopback-dkms \
   v4l-utils \
   ffmpeg \

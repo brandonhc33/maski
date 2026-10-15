@@ -3,8 +3,8 @@
 Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 `mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES) y V1
 hecha (servicio de salida en `service.rs` y fuente de cámara en
-`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1 y V2.2 hechas
-(composición del avatar e importación EGL/GLES).
+`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1–V2.3 hechas
+(composición del avatar, importación EGL/GLES y `VeadotubeSource`).
 
 ## 1. Decisión
 
@@ -181,7 +181,7 @@ fuente cámara.
 | --- | --- | --- |
 | V2.1 | Composición del avatar: alfa premultiplicado, «Desenfoque» → fondo de espera, sin brillo ni contraste, espejos. | ✔ |
 | V2.2 | Importación DMA-BUF por EGL/GLES (cargados en ejecución) y syncobj timeline en `maski-linux`; encaje del lienzo completo en la GPU. | ✔ |
-| V2.3 | `VeadotubeSource`: instancia y nodo por PID, consumidor PipeWire (DMA-BUF y memoria compartida), 1 s sin señal, nodo en error y productor sintético para pruebas. | |
+| V2.3 | `VeadotubeSource`: instancia y nodo por PID, consumidor PipeWire (DMA-BUF y memoria compartida), 1 s sin señal, nodo en error y productor sintético para pruebas. | ✔ |
 | V2.4 | Cambio de fuente en caliente en el servicio y selector mínimo en la pestaña Cámara; con veadotube, ni webcam ni sesiones ONNX. | |
 | V2.5 | Validación con veadotube real (instancia aislada): 720p30, descriptores, bordes y cambio en caliente con un consumidor. | |
 
@@ -218,6 +218,36 @@ exportada como DMA-BUF *block-linear* (`AB24`, modificador
 en un destino más ancho con márgenes transparentes. Con NVIDIA, crear la
 imagen exportable de una textura reasigna su memoria: la prueba sube los
 píxeles después de exportar. No toca la fuente cámara: sin soak.
+
+**Resultado de V2.3** (15-10-2026): `veadotube.rs` descubre instancias y
+`veadotube_source.rs` implementa la fuente (descrita en ARCHITECTURE, «Fuente
+veadotube»), todavía sin conectar al servicio. `pipewire` 0.10.1 con la
+*feature* `v0_3_34` y las constantes de sincronización explícita declaradas
+en Maski, para que la CI (ubuntu-22.04, PipeWire 0.3.48) siga compilando;
+CI y scripts instalan `libpipewire-0.3-dev`/`libspa-0.2-dev` o `libpipewire`.
+Pruebas:
+
+- Unitarias: id e instancias (caducadas, JSON inválido, nombre distinto del
+  id, milisegundos), elección del nodo por la instancia más reciente (sin
+  recurrir a una anterior), lectura de memoria compartida en cualquier orden
+  de bytes con encaje y límites, y opacidad medida dentro del lienzo.
+- Con PipeWire (ignorada): un emisor sintético de memoria compartida en el
+  mismo proceso, enlazado por el PID de un archivo de instancia. Llegan
+  frames con el color exacto, informe «recibiendo» con el lienzo 32×18 y más
+  de 15 FPS; al cerrarlo, sin señal a 1 s y «sin salida PipeWire»; al
+  reabrirlo reconecta sola y detecta el video opaco.
+- Con veadotube mini 2.2 real (ignorada; instancia aislada en
+  `HOME=/tmp/maski-v2/home`, fondo transparente, limitado a 30, ventana
+  960×540 y un micrófono inexistente): DMA-BUF *block-linear* con
+  sincronización explícita, 30,2 y 29,9 FPS recibidos y entregados en dos
+  ejecuciones, lienzo 960×540, no opaco y ningún canal por encima de su
+  alfa en todo el frame. El frame volcado a PNG muestra el avatar correcto,
+  sin voltear.
+
+Dos errores encontrados al probar: el emisor sintético con `ALLOC_BUFFERS`
+entregaba buffers sin memoria compartida (se quitó), y «sin señal» se medía
+desde la última entrega a `poll`, de modo que tras una pausa habría saltado
+al instante (ahora se mide desde la llegada del frame).
 
 ## 6. Criterios de aceptación
 

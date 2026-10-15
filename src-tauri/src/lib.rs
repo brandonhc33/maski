@@ -17,6 +17,11 @@ mod service;
 mod state;
 mod tray;
 mod types;
+// Se conectan al servicio en V2.4.
+#[cfg_attr(not(test), allow(dead_code))]
+mod veadotube;
+#[cfg_attr(not(test), allow(dead_code))]
+mod veadotube_source;
 mod video_import;
 
 use commands::{
