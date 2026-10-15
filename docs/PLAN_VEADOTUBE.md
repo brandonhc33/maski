@@ -1,0 +1,170 @@
+# Plan: avatar desde veadotube como fuente externa
+
+Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
+`mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES); el
+servicio de salida de V1 está escrito y sin confirmar (`service.rs`,
+`camera_source.rs`).
+
+## 1. Decisión
+
+- **Maski no implementa avatares 2D ni 3D**: ni renderer, ni editor, ni
+  animación, ni captura de audio propia. El usuario lo decidió el 14-10-2026
+  por complejidad. El trabajo anterior (planes y prueba `wgpu`) queda sólo en
+  la rama local `avatar-2d`, que no se fusiona.
+- **El avatar lo produce una app externa**: veadotube mini ahora y veadotube
+  (versión completa) cuando deje el acceso anticipado. Ambas usan la misma
+  salida PipeWire y la misma API, así que el cliente se diseña para las dos.
+- **Maski hace sólo esto**: detectar la instancia, recibir su video con alfa
+  por PipeWire, componerlo sobre el fondo con los espejos y el encuadre de
+  Maski, publicarlo en la cámara virtual y cambiar estados (expresiones) por
+  la API.
+- **Sin captura de ventana, portal ni chroma key.** La salida PipeWire de
+  veadotube ya entrega el avatar sin interfaz y con transparencia.
+- **No se empaqueta veadotube.** El usuario lo instala; Maski lo detecta.
+  Sus términos piden conservar el aviso, prohíben revenderlo, limitan quién
+  puede usarlo y prohíben usar sus logos o avatares incluidos para promover
+  otro programa o parecer asociado. En la interfaz: sólo el nombre, como
+  compatibilidad, sin logos.
+
+## 2. Datos verificados (14-10-2026)
+
+| Tema | Dato | Fuente |
+| --- | --- | --- |
+| Versión | veadotube mini 2.2 (24-03-2026), Linux x64, SDL 3.4.2, .NET 10. Wayland desde 2.1 (SDL3). Precio libre, código cerrado. | [itch.io](https://olmewe.itch.io/veadotube-mini), [devlog 2.2](https://olmewe.itch.io/veadotube-mini/devlog/1468231/22-fix-integrate-optimise) |
+| Salida de video | «PipeWire Video»: requiere mini 2.2 o veadotube 0.6 y activar el servidor PipeWire en la app. Oculta la interfaz y conserva la transparencia. | [Uso con OBS](https://veado.tube/docs/usage/obs/) |
+| Emisor | [libfunnel](https://github.com/hoshinolina/libfunnel) (MIT): DMA-BUF sin copia, **alfa siempre premultiplicado**, modos en que el consumidor marca el ritmo. Sólo envía; no implementa recepción. | README de libfunnel |
+| Consumidor de referencia | [obs-pwvideo](https://github.com/hoshinolina/obs-pwvideo), sin portales, reconexión automática. **GPL-2.0: consultar su comportamiento, no copiar código.** | README |
+| Carpeta de datos | `~/.veadotube`. `instances/<id>`: JSON con `time`, `name`, `id`, `version`, `language`, `server` (`127.0.0.1:2424`). Ignorar JSON inválido o `time` con más de 10 s de antigüedad. Id `mini-<16 hex de arranque>-<8 hex de PID>` o `veado-…`. | [API](https://veado.tube/docs/tech/api/), [datos](https://veado.tube/docs/tech/data/) |
+| API | WebSocket `ws://<server>?n=Maski` (rechaza clientes sin nombre); mensajes `nodes:{json}` e `instance:{json}`. GET `http://<server>/?cmd0=nodes&cmd1=…` con cabecera `Veadotube-Command: Success`/`Error`. CLI `veadotube-mini -i 0 nodes stateEvents mini list`. | [API](https://veado.tube/docs/tech/api/) |
+| Nodos de mini | `stateEvents` id `mini`: pila de estados del avatar con `list`, `peek`, `thumb` (PNG 128×128 en base64), `set`, `push`, `pop`, `toggle` y `clear`. `boolean` id `mini`: pulsar para hablar. | [Nodos](https://veado.tube/docs/tech/api/nodes/) |
+| Avatar mini | Cuatro imágenes por estado: boca cerrada, boca abierta y el parpadeo de cada una. Recomendado ~1024×1024; máximo recomendado 2048×2048. El archivo de avatar es binario por chunks y sólo está documentado en parte: Maski no lo genera. | [Imágenes](https://veado.tube/help/mini/creating-images), [formato](https://veado.tube/docs/tech/file/miniavatar/) |
+| Crate | `pipewire` 0.10.1 (19-08-2026, MIT). El sistema de desarrollo tiene PipeWire 1.6.9. Ya figuraba en la fase 5 de `PLAN_MEJORAS.md` para otro uso. | crates.io |
+
+## 3. Resultado de V0 (hecho)
+
+Medido el 14-10-2026 con un programa de prueba sobre `pipewire` 0.10.1 fuera
+del repositorio. Detalle y salidas en
+[validation/2026-10-14-veadotube-pipewire.md](validation/2026-10-14-veadotube-pipewire.md).
+
+1. **Nodo**: `node.name = veadotube-mini` (igual en todas las instancias),
+   `Stream/Output/Video`, `BGRA`/`ABGR`/`RGBA`/`ARGB`, FPS `0/1`. veadotube
+   marca el ritmo (`FUNNEL_ASYNC`): refresco del monitor con «sincronizado»,
+   30,0 FPS estables con «limitado a 30». El tamaño es el del área cliente de
+   la ventana (1920×1057 maximizada), no un cuadrado; redimensionar renegocia
+   en ~3 ms perdiendo un frame.
+2. **Memoria**: sólo DMA-BUF NVIDIA *block-linear* (negocia
+   `0x300000000e08014`, comprimido). Un consumidor sólo `LINEAR` o sólo
+   `MemFd`/`MemPtr` recibe `no more input formats`. Sincronización explícita
+   obligatoria (2 `SyncObj` y meta `SyncTimeline`). El `mmap` funciona pero
+   da el diseño en bloques a 83 MB/s. La importación EGL en la misma GPU
+   funciona: 0,3 ms por buffer, espera de adquisición p50 ≤ 0,41 ms, lectura
+   1920×1057 p50 1,9–2,9 ms y 0,9–2,1 ms escalando a 1280×720 en la GPU.
+3. **Alfa**: premultiplicado (ningún píxel con `max(r,g,b) > a` entre
+   139 242 semitransparentes). Sólo con el fondo «transparente» de veadotube;
+   con «coloreado» llega opaco con el color pintado.
+4. **Ventana**: tapada mantiene el ritmo; minimizada o en otro escritorio
+   baja a ~19,5 FPS con «sincronizado» y mantiene 30,0 FPS con «limitado a
+   30».
+5. **Sesiones**: `frameServer: true` en `data.yaml` persiste; no se activa
+   por API. Nodo a +1,28 s del lanzamiento; el puerto de la API cambia en cada
+   arranque. Una vez el nodo quedó en `error` tras `Buffer allocation failed`
+   y sólo se recuperó reiniciando veadotube; no se reprodujo.
+6. **API**: GET `cmd3=set&cmd4=<estado>` funciona; la cabecera
+   `Veadotube-Command` llega invertida; `thumb` sólo por WebSocket y no
+   siempre 128×128. `set` → frame p50 100,2 ms con la app a 30 FPS.
+7. **Voz → frame en PipeWire**: p50 57 ms (39–71) a 30 FPS. Falta el tramo de
+   Maski y del consumidor (V4).
+8. **Ejecutable**: zip de itch.io con `veadotube-mini` y `lib/`; sólo `-i`
+   documentado. Se lanza sin argumentos.
+
+**Decisión de memoria (14-10-2026, usuario)**: importar el DMA-BUF por
+EGL/GLES y leerlo a RAM. Descartados Vulkan (más código sin ventaja medida) y
+esperar un modo `LINEAR`/compartido de veadotube.
+
+## 4. Arquitectura
+
+- **Servicio de salida** (`service.rs`): dueño de la cámara virtual, el
+  compositor, la vista previa y el reloj. La fuente sólo entrega primer plano
+  y alfa. veadotube es otra variante de `SourceConfig`; cambiar de fuente no
+  cierra `/dev/video10` (con `exclusive_caps=1`, cerrarla hace desaparecer la
+  cámara de la llamada).
+- **`VeadotubeSource`**: hilo propio con el bucle de `pipewire`; consumidor de
+  video enlazado al `object.serial` del nodo `veadotube-mini` cuyo cliente
+  tiene el PID de la instancia elegida (varias instancias comparten
+  `node.name`), con `node.dont-fallback` para no acabar en otra fuente.
+  Ofrece los modificadores que EGL puede importar (`eglQueryDmaBufModifiersEXT`,
+  sin los *external only*), la meta `SyncTimeline` y buffers `DmaBuf`.
+- **Importación EGL/GLES** (decisión de V0): pantalla EGL de plataforma
+  dispositivo sobre el nodo DRM de render, contexto GLES 3 sin superficie en
+  el hilo de la fuente. Una `EGLImage`, textura y FBO por buffer de PipeWire
+  (se crean una vez y se liberan en `remove_buffer`). Por frame: esperar el
+  punto de adquisición con `DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT`, escalar en la
+  GPU al tamaño que necesita el compositor si es menor, `glReadPixels` a un
+  slot de `FramePool` y señalar el punto de liberación siempre, incluso al
+  descartar. Sólo se lee el más reciente; los demás se devuelven al momento.
+  Sin frames durante un plazo: conserva el último y luego muestra el fondo de
+  espera con el estado «veadotube sin señal».
+- **Composición premultiplicada**: confirmado en V0. Hoy el compositor mezcla
+  `fg·a + bg·(1−a)`; con veadotube, `fg + bg·(1−a)`, o despremultiplicar al
+  copiar. Decidir con una prueba golden de bordes (sin halo).
+- **Encuadre**: el video es el lienzo de la ventana de veadotube (p. ej.
+  1920×1057) con el avatar dentro, y cambia de tamaño con la ventana. Recorte
+  al contenido o escala del lienzo, posición y anclaje por perfil, y el espejo
+  de cámara aplicado al avatar.
+- **Configuración de veadotube**: fondo «transparente» y frecuencia «limitado
+  a 30» (no se pueden fijar por la API). Maski detecta video opaco o menos de
+  25 FPS y lo explica.
+- **Webcam**: con la fuente veadotube no se abre `/dev/video0` ni se crea
+  ninguna sesión ONNX. Comprobarlo en las pruebas.
+- **Control** (`VeadotubeClient`): descubre instancias en
+  `~/.veadotube/instances` con la regla de los 10 s (el puerto cambia en cada
+  arranque). WebSocket con `?n=Maski`: `thumb` no existe por GET, `listen`
+  sigue los cambios hechos desde veadotube y la cabecera `Veadotube-Command`
+  del GET llega invertida en 2.2. Tolera el mensaje inicial `instance`.
+  Genérico: pide `list` y usa los `stateEvents` que haya, sin fijar el id
+  `mini`, para servir también a la versión completa.
+- **Errores del emisor**: nodo desaparecido (`defined target not found`):
+  esperar a que reaparezca. Nodo en estado `error`: pedir reiniciar veadotube.
+- **Seguridad**: la API es local y sin autenticación. Conectar sólo a
+  `127.0.0.1`/`::1` leídos del archivo de instancia; validar el JSON; acotar
+  el tamaño de mensajes y miniaturas (en V0, hasta 46 KB y tamaños como
+  139×126: no suponer 128×128). Lanzar veadotube sólo desde una ruta elegida
+  por el usuario, sin shell.
+- **Interfaz**: Fuente (Cámara · veadotube), estado de conexión (no
+  encontrado, sin servidor PipeWire, conectado con FPS), expresiones con
+  miniaturas, posición y tamaño. Los perfiles guardan fuente, encuadre y
+  expresión preferida; la bandeja permite cambiar de fuente.
+
+## 5. Etapas
+
+Jornadas estimadas; revisadas al cerrar V0 (V2 crece por la importación EGL
+y la sincronización explícita).
+
+| Etapa | Contenido | Jornadas | Salida |
+| --- | --- | --- | --- |
+| V0 ✔ | Prueba: instalar veadotube mini 2.2 fuera del repo, activar PipeWire y responder la sección 3 con un programa de prueba (ignorado) sobre `pipewire` 0.10.1. | 1 | Hecha: [validation/2026-10-14-veadotube-pipewire.md](validation/2026-10-14-veadotube-pipewire.md); importación EGL/GLES. |
+| V1 | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Cámara sin regresiones, commit propio. |
+| V2 | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Avatar en la cámara virtual sin webcam. |
+| V3 | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Expresiones desde Maski. |
+| V4 | Abrir veadotube desde Maski (opcional), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
+
+V1 conserva una referencia orientativa en
+[validation/2026-10-14-output-service-antes](validation/2026-10-14-output-service-antes/),
+medida sobre `55c60e8` (rama `avatar-2d`). Para comparar en igualdad de
+condiciones, repetir el «antes» en un worktree de `dbd20b4` con
+`MASKI_SOAK_SECONDS=40`.
+
+## 6. Criterios de aceptación
+
+- Con fuente veadotube: 720p30 sostenido, ningún descriptor hacia la webcam,
+  ninguna sesión ONNX, bordes sin halo y expresión cambiada desde Maski.
+- Cambio Cámara ↔ veadotube sin que la llamada pierda la cámara.
+- veadotube cerrado o reiniciado: Maski lo indica y se reconecta solo.
+- Fuente cámara sin regresiones medibles frente a `dbd20b4`.
+- La versión completa de veadotube, cuando esté disponible, funciona sin
+  cambios o con cambios acotados al descubrimiento de nodos.
+
+## 7. Avatar de prueba
+
+Imágenes propias del usuario, fuera del repositorio (no se copian a Maski,
+que es MPL-2.0): `/home/brandonhc/proyectos/brandonhc-avatar-2d/veadotube/`.

@@ -1,0 +1,451 @@
+########## run-dmabuf-1
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.004] estado Connecting -> Paused
+[   0.009] formato negociado: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+[   0.013] formato negociado: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.016] estado Paused -> Streaming
+[   0.059] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=8117760 chunk offset=0 size=8117760 stride=7680 sync_timeline=true
+[   0.059]   data[1]: type=SyncObj fd=39
+[   0.059]   data[2]: type=SyncObj fd=40
+[   0.165] prueba mmap: tamaño=8847360 mmap correcto, lectura 106.0 ms (83 MB/s, suma 2628527) sync_inicio=Ok(()) sync_fin=Ok(())
+[   2.070] frame volcado en /tmp/maski-v0/frame-full.rgba (1920x1057 RGBA)
+[   8.000] estado Streaming -> Paused
+[   8.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=veadotube-mini meta_sync=true
+formato: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+formato: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=470 duración=7.93s fps_medio=59.18 huecos_seq=0
+tipos de datos: DmaBuf=470
+intervalo_ms: n=469 media=16.898 p50=16.670 p95=18.526 p99=19.879 max=135.451
+espera_adquisición_ms: n=470 media=0.179 p50=0.077 p95=0.732 p99=1.609 max=2.626
+importación_egl_ms: n=6 media=0.307 p50=0.307 p95=0.375 p99=0.375 max=0.375
+lectura_ms: n=470 media=2.567 p50=2.437 p95=3.561 p99=4.183 max=28.543
+cambios de contenido: 470
+errores: 0 []
+
+########## run-transp-1
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+[   0.007] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.009] estado Paused -> Streaming
+[   0.047] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.047]   data[1]: type=SyncObj fd=39
+[   0.047]   data[2]: type=SyncObj fd=40
+[   2.052] frame volcado en /tmp/maski-v0/frame-transp.rgba (960x540 RGBA)
+[   6.001] estado Streaming -> Paused
+[   6.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15819 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=448 duración=5.95s fps_medio=75.09 huecos_seq=0
+tipos de datos: DmaBuf=448
+intervalo_ms: n=447 media=13.318 p50=13.252 p95=15.362 p99=17.505 max=18.177
+espera_adquisición_ms: n=448 media=0.126 p50=0.006 p95=0.817 p99=1.585 max=1.874
+importación_egl_ms: n=6 media=0.267 p50=0.275 p95=0.319 p99=0.319 max=0.319
+lectura_ms: n=448 media=0.684 p50=0.663 p95=1.079 p99=2.096 max=3.869
+cambios de contenido: 7
+errores: 0 []
+
+########## run-set
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.007] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.013] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.013]   data[1]: type=SyncObj fd=39
+[   0.013]   data[2]: type=SyncObj fd=40
+[   5.028] frame volcado en /tmp/maski-v0/frame-leon.rgba (960x540 RGBA)
+[   7.000] estado Streaming -> Paused
+[   7.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15819 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=420 duración=6.98s fps_medio=60.01 huecos_seq=0
+tipos de datos: DmaBuf=420
+intervalo_ms: n=419 media=16.665 p50=16.677 p95=19.303 p99=21.392 max=22.565
+espera_adquisición_ms: n=420 media=0.168 p50=0.007 p95=1.306 p99=2.526 max=2.833
+importación_egl_ms: n=6 media=0.294 p50=0.295 p95=0.332 p99=0.332 max=0.332
+lectura_ms: n=420 media=0.761 p50=0.706 p95=1.200 p99=2.490 max=4.149
+cambios de contenido: 231
+errores: 0 []
+
+########## run-ventana
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.007] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.018] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.018]   data[1]: type=SyncObj fd=39
+[   0.018]   data[2]: type=SyncObj fd=40
+[  26.000] estado Streaming -> Paused
+[  26.000] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15819 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=1303 duración=25.98s fps_medio=50.12 huecos_seq=0
+tipos de datos: DmaBuf=1303
+intervalo_ms: n=1302 media=19.954 p50=16.749 p95=51.662 p99=53.632 max=59.183
+espera_adquisición_ms: n=1303 media=0.237 p50=0.080 p95=1.397 p99=2.644 max=5.475
+importación_egl_ms: n=6 media=0.305 p50=0.308 p95=0.344 p99=0.344 max=0.344
+lectura_ms: n=1303 media=1.122 p50=0.809 p95=2.120 p99=3.841 max=5.271
+cambios de contenido: 1302
+errores: 0 []
+
+########## run-escritorio
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.025] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.025]   data[1]: type=SyncObj fd=39
+[   0.025]   data[2]: type=SyncObj fd=40
+[  16.000] estado Streaming -> Paused
+[  16.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15819 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=700 duración=15.96s fps_medio=43.79 huecos_seq=0
+tipos de datos: DmaBuf=700
+intervalo_ms: n=699 media=22.835 p50=16.777 p95=52.392 p99=55.074 max=57.501
+espera_adquisición_ms: n=700 media=0.114 p50=0.005 p95=0.465 p99=2.184 max=3.293
+importación_egl_ms: n=6 media=0.313 p50=0.315 p95=0.363 p99=0.363 max=0.363
+lectura_ms: n=700 media=0.772 p50=0.632 p95=1.527 p99=2.938 max=5.595
+cambios de contenido: 700
+errores: 0 []
+
+########## run-cierre
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.016] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.016]   data[1]: type=SyncObj fd=39
+[   0.016]   data[2]: type=SyncObj fd=40
+[   2.901] estado Streaming -> Paused
+[   2.907] estado Paused -> Error("defined target not found")
+[   2.907] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15819 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=173 duración=2.87s fps_medio=59.91 huecos_seq=0
+tipos de datos: DmaBuf=173
+intervalo_ms: n=172 media=16.693 p50=16.676 p95=17.654 p99=18.100 max=18.794
+espera_adquisición_ms: n=173 media=0.009 p50=0.004 p95=0.043 p99=0.056 max=0.154
+importación_egl_ms: n=6 media=0.285 p50=0.291 p95=0.323 p99=0.323 max=0.323
+lectura_ms: n=173 media=0.518 p50=0.486 p95=0.584 p99=0.932 max=3.614
+cambios de contenido: 173
+errores: 0 []
+
+########## run-min30
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.016] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.016]   data[1]: type=SyncObj fd=39
+[   0.016]   data[2]: type=SyncObj fd=40
+[  14.000] estado Streaming -> Paused
+[  14.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15978 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=420 duración=13.97s fps_medio=30.00 huecos_seq=0
+tipos de datos: DmaBuf=420
+intervalo_ms: n=419 media=33.333 p50=33.333 p95=33.398 p99=33.517 max=36.189
+espera_adquisición_ms: n=420 media=0.570 p50=0.432 p95=1.844 p99=2.486 max=3.660
+importación_egl_ms: n=6 media=0.318 p50=0.321 p95=0.354 p99=0.354 max=0.354
+lectura_ms: n=420 media=1.325 p50=1.221 p95=2.587 p99=3.463 max=6.917
+cambios de contenido: 87
+errores: 0 []
+
+########## run-api30
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.007] estado Paused -> Streaming
+[   0.026] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.026]   data[1]: type=SyncObj fd=39
+[   0.026]   data[2]: type=SyncObj fd=40
+[  14.000] estado Streaming -> Paused
+[  14.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15978 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=420 duración=13.97s fps_medio=30.00 huecos_seq=0
+tipos de datos: DmaBuf=420
+intervalo_ms: n=419 media=33.333 p50=33.336 p95=33.390 p99=33.460 max=34.374
+espera_adquisición_ms: n=420 media=0.734 p50=0.495 p95=2.450 p99=2.996 max=3.480
+importación_egl_ms: n=6 media=0.355 p50=0.351 p95=0.454 p99=0.454 max=0.454
+lectura_ms: n=420 media=1.437 p50=1.514 p95=2.952 p99=3.924 max=4.273
+cambios de contenido: 305
+errores: 0 []
+
+########## run-voz30
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.002] estado Connecting -> Paused
+[   0.012] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.014] estado Paused -> Streaming
+[   0.041] primer buffer: n_datas=3 type=DmaBuf fd=46 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.041]   data[1]: type=SyncObj fd=47
+[   0.041]   data[2]: type=SyncObj fd=48
+[  20.000] estado Streaming -> Paused
+[  20.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15978 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=599 duración=19.93s fps_medio=30.00 huecos_seq=0
+tipos de datos: DmaBuf=599
+intervalo_ms: n=598 media=33.333 p50=33.334 p95=33.400 p99=33.480 max=35.701
+espera_adquisición_ms: n=599 media=0.926 p50=0.590 p95=2.687 p99=4.077 max=4.697
+importación_egl_ms: n=6 media=0.353 p50=0.362 p95=0.382 p99=0.382 max=0.382
+lectura_ms: n=599 media=1.682 p50=1.786 p95=3.081 p99=4.128 max=8.106
+cambios de contenido: 179
+errores: 0 []
+
+########## run-resize
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.027] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=2073600 chunk offset=0 size=2073600 stride=3840 sync_timeline=true
+[   0.027]   data[1]: type=SyncObj fd=39
+[   0.027]   data[2]: type=SyncObj fd=40
+[   2.927] estado Streaming -> Paused
+[   2.927] formato negociado: VideoFormat::BGRA 1280x720 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+[   2.930] formato negociado: VideoFormat::BGRA 1280x720 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   2.932] estado Paused -> Streaming
+[   6.260] estado Streaming -> Paused
+[   6.261] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+[   6.262] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   6.263] estado Paused -> Streaming
+[   9.000] estado Streaming -> Paused
+[   9.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=15978 meta_sync=true
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+formato: VideoFormat::BGRA 1280x720 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+formato: VideoFormat::BGRA 1280x720 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=268 duración=8.97s fps_medio=29.78 huecos_seq=0
+tipos de datos: DmaBuf=268
+intervalo_ms: n=267 media=33.583 p50=33.331 p95=33.402 p99=33.478 max=66.808
+espera_adquisición_ms: n=268 media=0.703 p50=0.508 p95=2.437 p99=3.259 max=4.391
+importación_egl_ms: n=18 media=0.334 p50=0.334 p95=0.370 p99=0.475 max=0.475
+lectura_ms: n=268 media=1.492 p50=1.654 p95=2.503 p99=3.532 max=3.950
+cambios de contenido: 66
+errores: 0 []
+
+########## run-linear
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.007] estado Paused -> Error("no more input formats")
+[   4.000] estado Paused -> Unconnected
+==== resumen ====
+modo=Linear objetivo=16380 meta_sync=true
+frames=0 duración=0.00s fps_medio=0.00 huecos_seq=0
+tipos de datos: 
+intervalo_ms: n=0
+espera_adquisición_ms: n=0
+importación_egl_ms: n=0
+lectura_ms: n=0
+cambios de contenido: 0
+errores: 0 []
+
+########## run-shm
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.007] estado Paused -> Error("no more input formats")
+[   4.000] estado Paused -> Unconnected
+==== resumen ====
+modo=Shm objetivo=16380 meta_sync=true
+frames=0 duración=0.00s fps_medio=0.00 huecos_seq=0
+tipos de datos: 
+intervalo_ms: n=0
+espera_adquisición_ms: n=0
+importación_egl_ms: n=0
+lectura_ms: n=0
+cambios de contenido: 0
+errores: 0 []
+
+########## run-nosync
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+[   0.007] formato negociado: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Error("error alloc buffers: Invalid argument")
+[   4.000] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=16380 meta_sync=false
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x0) flags=VideoFlags(MODIFIER | MODIFIER_FIXATION_REQUIRED)
+formato: VideoFormat::BGRA 960x540 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=0 duración=0.00s fps_medio=0.00 huecos_seq=0
+tipos de datos: 
+intervalo_ms: n=0
+espera_adquisición_ms: n=0
+importación_egl_ms: n=0
+lectura_ms: n=0
+cambios de contenido: 0
+errores: 0 []
+
+########## lectura 1920x1057 --read-fps 30
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.008] estado Paused -> Streaming
+[   0.035] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=8117760 chunk offset=0 size=8117760 stride=7680 sync_timeline=true
+[   0.035]   data[1]: type=SyncObj fd=39
+[   0.035]   data[2]: type=SyncObj fd=40
+[  10.000] estado Streaming -> Paused
+[  10.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=16619 meta_sync=true
+formato: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=299 duración=9.93s fps_medio=30.00 huecos_seq=0
+tipos de datos: DmaBuf=299
+intervalo_ms: n=298 media=33.333 p50=33.334 p95=33.401 p99=33.555 max=35.416
+espera_adquisición_ms: n=299 media=0.446 p50=0.409 p95=1.037 p99=2.647 max=2.775
+importación_egl_ms: n=6 media=0.415 p50=0.436 p95=0.440 p99=0.440 max=0.440
+lectura_ms: n=298 media=2.786 p50=2.942 p95=3.350 p99=4.153 max=5.759
+cambios de contenido: 31
+errores: 0 []
+
+########## lectura 1920x1057 --read-fps 30 --scaled 1280x720
+dispositivo EGL con nodo /dev/dri/renderD128
+dispositivo EGL con nodo /dev/dri/renderD128
+EGL 1.5; GL NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / OpenGL ES 3.2 NVIDIA 615.78.08
+DRM_CAP_SYNCOBJ=Ok(1) DRM_CAP_SYNCOBJ_TIMELINE=Ok(1)
+EGL BGRA (fourcc 0x34325241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL RGBA (fourcc 0x34324241): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ARGB (fourcc 0x34324142): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+EGL ABGR (fourcc 0x34324152): 0x300000000606010 0x300000000606011 0x300000000606012 0x300000000606013 0x300000000606014 0x300000000606015 0x300000000e08010 0x300000000e08011 0x300000000e08012 0x300000000e08013 0x300000000e08014 0x300000000e08015 0x0[ext]
+[   0.000] estado Unconnected -> Connecting
+[   0.000] conectado; formatos ofrecidos: 4
+[   0.001] estado Connecting -> Paused
+[   0.006] formato negociado: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+[   0.007] estado Paused -> Streaming
+[   0.011] primer buffer: n_datas=3 type=DmaBuf fd=38 flags=0x3 maxsize=8117760 chunk offset=0 size=8117760 stride=7680 sync_timeline=true
+[   0.011]   data[1]: type=SyncObj fd=39
+[   0.011]   data[2]: type=SyncObj fd=40
+[  10.000] estado Streaming -> Paused
+[  10.001] estado Paused -> Unconnected
+==== resumen ====
+modo=DmaBuf objetivo=16619 meta_sync=true
+formato: VideoFormat::BGRA 1920x1057 fps=0/1 max_fps=0/1 modifier=true (0x300000000e08014) flags=VideoFlags(MODIFIER)
+frames=300 duración=9.97s fps_medio=30.00 huecos_seq=0
+tipos de datos: DmaBuf=300
+intervalo_ms: n=299 media=33.333 p50=33.334 p95=33.378 p99=33.412 max=33.504
+espera_adquisición_ms: n=300 media=0.414 p50=0.404 p95=1.161 p99=2.610 max=2.751
+importación_egl_ms: n=6 media=0.367 p50=0.386 p95=0.390 p99=0.390 max=0.390
+lectura_ms: n=300 media=1.830 p50=2.090 p95=2.683 p99=3.198 max=4.238
+cambios de contenido: 10
+errores: 0 []
+

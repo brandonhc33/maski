@@ -1,0 +1,39 @@
+## vsync (60 Hz): minimizar y tapar
+normal     3.84s frames= 230 fps= 59.95 intervalo p50= 16.67 max= 22.24 ms
+minimize   6.32s frames= 124 fps= 19.61 intervalo p50= 51.69 max= 59.18 ms
+restore    4.32s frames= 259 fps= 59.91 intervalo p50= 16.66 max= 23.98 ms
+below      6.33s frames= 379 fps= 59.92 intervalo p50= 16.67 max= 21.55 ms
+unbelow    5.17s frames= 310 fps= 59.95 intervalo p50= 16.65 max= 23.49 ms
+## vsync (60 Hz): otro escritorio
+normal     3.87s frames= 232 fps= 60.02 intervalo p50= 16.69 max= 23.01 ms
+todesk2    6.32s frames= 121 fps= 19.14 intervalo p50= 51.67 max= 57.50 ms
+todesk1    5.77s frames= 346 fps= 59.92 intervalo p50= 16.66 max= 26.71 ms
+## limitado a 30: minimizar
+normal     3.83s frames= 114 fps= 29.77 intervalo p50= 33.31 max= 70.26 ms
+minimize   6.33s frames= 190 fps= 30.04 intervalo p50= 33.32 max= 36.42 ms
+restore    3.78s frames= 113 fps= 29.91 intervalo p50= 33.29 max= 36.10 ms
+## API set -> frame (WebSocket, limitado a 30)
+ms: 99.7 99.9 99.9 99.9 100.0 100.0 100.2 100.4 100.4 101.5 102.0 103.4 | p50=100.2 max=103.4
+## Ráfaga de audio -> primer cambio de frame (limitado a 30)
+inicio +55 ms (cambios en los 400 ms previos: []; animación hasta +1089 ms)
+inicio +39 ms (cambios en los 400 ms previos: []; animación hasta +707 ms)
+inicio +57 ms (cambios en los 400 ms previos: []; animación hasta +1290 ms)
+inicio +44 ms (cambios en los 400 ms previos: [-293]; animación hasta +709 ms)
+inicio +57 ms (cambios en los 400 ms previos: [-310, -143]; animación hasta +690 ms)
+inicio +71 ms (cambios en los 400 ms previos: []; animación hasta +705 ms)
+inicio +57 ms (cambios en los 400 ms previos: []; animación hasta +992 ms)
+inicio +40 ms (cambios en los 400 ms previos: []; animación hasta +941 ms)
+p50=57 min=39 max=71 ms
+## Alfa
+# frame-transp.rgba
+tamaño 960x540
+alfa=0: 414495  alfa=255: 102792  parcial: 1113
+transparentes con color != 0: 0
+parciales con max(r,g,b) > a+1: 0 (exceso máx 0) ejemplos []
+caja con alfa>0: x 317..722  y 64..512  (406x449)
+# frame-leon.rgba
+tamaño 960x540
+alfa=0: 379156  alfa=255: 2  parcial: 139242
+transparentes con color != 0: 0
+parciales con max(r,g,b) > a+1: 0 (exceso máx 0) ejemplos []
+caja con alfa>0: x 232..717  y 28..483  (486x456)

@@ -1,0 +1,19 @@
+sin nombre: sin handshake: b'\x88\x00'
+con nombre: HTTP/1.1 101 Switching Protocols | saludo: instance:{"name":"veadotube mini","id":"mini-08df2a59a90d02b7-000b1abc","version":"2.2","language":"en","server":"127.0.0.1:38163","event":"info"}
+list nodos (33.4 ms): nodes:{"event":"list","entries":[{"type":"stateEvents","id":"mini","name":"avatar state"},{"type":"boolean","id":"mini","name":"push-to-talk"}]}
+list estados (33.2 ms): nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"list","states":[{"id":"aaAAA!","name":"aaAAA!","thumbHash":"19418E3-0-80-81-15-0"},{"id":"aaAAA! 2","name":"aaAAA! 2","thumbHash":"3B2A556-0-8B-7E-0-2"}]}}
+peek (66.6 ms): nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA!"}}
+thumb 'aaAAA!' (66.6 ms): 9249 bytes de mensaje, PNG 6794 bytes, 128x129 hash=19418E3-0-80-81-15-0 firma=b'\x89PNG\r\n\x1a\n'
+thumb 'aaAAA! 2' (66.6 ms): 46446 bytes de mensaje, PNG 34692 bytes, 139x126 hash=3B2A556-0-8B-7E-0-2 firma=b'\x89PNG\r\n\x1a\n'
+thumb inexistente (66.4 ms): nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"thumb","state":"no-existe","hash":"","width":0,"height":0,"png":""}}
+listen (33.4 ms): nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"list","states":[{"id":"aaAAA!","name":"aaAAA!","thumbHash":"19418E3-0-80-81-15-0"},{"id":"aaAAA! 2","name":"aaAAA! 2","thumbHash":"3B2A556-0-8B-7E-0-2"}]}}
+  tras listen: nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA!"}}
+aviso tras set 'aaAAA! 2': nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA! 2"}}
+aviso tras set 'aaAAA!': nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA!"}}
+aviso tras set 'aaAAA! 2': nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA! 2"}}
+aviso tras set 'aaAAA!': nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA!"}}
+aviso tras set 'aaAAA! 2': nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA! 2"}}
+aviso tras set 'aaAAA!': nodes:{"event":"payload","type":"stateEvents","id":"mini","name":"avatar state","payload":{"event":"peek","state":"aaAAA!"}}
+set -> aviso (ms): 100.0 98.7 98.7 98.9 98.6 98.6
+set no devuelve respuesta al emisor
+peek tras set inexistente: :"avatar state","payload":{"event":"peek","state":"aaAAA!"}}
