@@ -1,0 +1,44 @@
+== ejecución 1: script de reinicio
+12:52:58.392334996 cierro 82631
+12:52:59.405038528 cerrado; instancias: 
+12:53:02.408713536 relanzado 90750
+== ejecución 1: prueba
+
+running 1 test
+Some("mini-08df2b9cce2dcd08-000142c7"): estados y miniaturas en 237 ms
+nodo "mini" ("avatar state"), actual Some("aaAAA!")
+  "aaAAA!": 128×129, PNG de 6794 bytes
+  "aaAAA! 2": 139×126, PNG de 34692 bytes
+set → peek (ms): [93.5, 99.9, 99.9, 99.9, 100.0, 99.9]
+reinicia veadotube ahora
++0 ms: Disconnected("veadotube cerró la conexión") Some("mini-08df2b9cce2dcd08-000142c7")
++611 ms: NotFound None
++5610 ms: NoServer Some("mini-08df2b9d8f50f22f-00016280")
++6111 ms: Connecting Some("mini-08df2b9d8f50f22f-00016280")
++6121 ms: Connected Some("mini-08df2b9d8f50f22f-00016280")
+estados y miniaturas de Some("mini-08df2b9d8f50f22f-00016280") 6333 ms después de perderlo
+test veadotube_client::tests::follows_a_running_veadotube ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 9.23s
+== ejecución 2: script de reinicio
+12:54:07.684257479 cierro 90752
+12:54:07.988935385 cerrado; instancias: 
+12:54:10.991447307 relanzado 91947
+== ejecución 2: prueba
+
+running 1 test
+Some("mini-08df2b9d8f50f22f-00016280"): estados y miniaturas en 247 ms
+nodo "mini" ("avatar state"), actual Some("aaAAA!")
+  "aaAAA!": 128×129, PNG de 6794 bytes
+  "aaAAA! 2": 139×126, PNG de 34692 bytes
+set → peek (ms): [95.1, 99.9, 99.9, 99.8, 100.0, 100.0]
+reinicia veadotube ahora
++0 ms: Disconnected("veadotube cerró la conexión") Some("mini-08df2b9d8f50f22f-00016280")
++171 ms: NotFound None
++4676 ms: NoServer Some("mini-08df2b9db831b267-0001672d")
++5176 ms: Connecting Some("mini-08df2b9db831b267-0001672d")
++5186 ms: Connected Some("mini-08df2b9db831b267-0001672d")
+estados y miniaturas de Some("mini-08df2b9db831b267-0001672d") 5404 ms después de perderlo
+test veadotube_client::tests::follows_a_running_veadotube ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 8.23s

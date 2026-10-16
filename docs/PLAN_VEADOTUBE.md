@@ -5,7 +5,8 @@ Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 hecha (servicio de salida en `service.rs` y fuente de cámara en
 `camera_source.rs`, sin regresiones medibles). V2 hecha (composición del
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
-y validación con veadotube mini real). Siguiente: V3.
+y validación con veadotube mini real). En V3, V3.1 hecha (`VeadotubeClient`).
+Siguiente: V3.2.
 
 ## 1. Decisión
 
@@ -125,7 +126,8 @@ esperar un modo `LINEAR`/compartido de veadotube.
   ninguna sesión ONNX. Comprobarlo en las pruebas.
 - **Instancia**: con varias abiertas, la fuente usa la de arranque más
   reciente (segundo campo del id del archivo de instancia); con una, ésa.
-  El selector de instancia llega con el cliente de V3.
+  Sin selector de instancia (decisión del 16-10-2026): el video y las
+  expresiones salen siempre de la misma instancia, la más reciente.
 - **Control** (`VeadotubeClient`): descubre instancias en
   `~/.veadotube/instances` con la regla de los 10 s (el puerto cambia en cada
   arranque). WebSocket con `?n=Maski`: `thumb` no existe por GET, `listen`
@@ -141,11 +143,16 @@ esperar un modo `LINEAR`/compartido de veadotube.
   139×126: no suponer 128×128). Lanzar veadotube sólo desde una ruta elegida
   por el usuario, sin shell.
 - **Interfaz**: Fuente (Cámara · veadotube), estado de conexión (no
-  encontrado, sin servidor PipeWire, conectado con FPS), expresiones con
-  miniaturas, posición y tamaño. Los perfiles guardan fuente, encuadre y
-  expresión preferida; la bandeja permite cambiar de fuente. En V2 sólo un
-  selector mínimo de fuente con su estado en la pestaña Cámara (decisión del
-  15-10-2026); el resto, en V3.
+  encontrado, sin servidor PipeWire, conectado con FPS) y expresiones con
+  miniaturas. Sin posición ni tamaño: el encuadre fino se hace en veadotube
+  (decisión del 15-10-2026). En V2 sólo un selector mínimo de fuente con su
+  estado en la pestaña Cámara (decisión del 15-10-2026). Decisiones del
+  16-10-2026 para V3: las expresiones van en la pestaña Cámara, bajo
+  «Origen del video», como cuadrícula de miniaturas visible sólo con la
+  fuente veadotube (un clic la activa); cada perfil guarda la fuente y la
+  expresión preferida, y al aplicarlo cambia de fuente en caliente y pone
+  esa expresión si existe en el avatar; la bandeja sólo permite cambiar de
+  fuente (submenú «Fuente» con Cámara y veadotube).
 
 ## 5. Etapas
 
@@ -336,6 +343,49 @@ reconectar avisaba de 10 FPS (la ventana de FPS empezaba antes de volver la
 señal; ahora empieza en el primer frame de la racha). La prueba sintética
 comprueba los dos casos. Los cambios no tocan el bucle de la cámara: sin
 soak.
+
+### V3 por puntos
+
+Un commit por punto. Ninguno toca el bucle de la cámara salvo que se diga;
+si lo toca, soak ABBA frente al commit anterior.
+
+| Punto | Contenido | Estado |
+| --- | --- | --- |
+| V3.1 | `VeadotubeClient` sin interfaz: hilo propio, instancia más reciente (la misma regla que la fuente), WebSocket a `127.0.0.1`/`::1` con `?n=Maski`, `nodes` `list` y `stateEvents` genéricos (sin fijar el id `mini`), `list`/`thumb`/`peek`/`listen`/`set`, caché de miniaturas por `thumbHash`, mensajes y miniaturas acotados, reconexión. Pruebas con un servidor WebSocket falso que imita a mini 2.2 y una ignorada con veadotube real aislado. | ✔ |
+| V3.2 | Comandos y eventos de expresiones; cuadrícula de miniaturas en la pestaña Cámara bajo «Origen del video», sólo con veadotube. Pruebas UI. | |
+| V3.3 | Perfiles con fuente y expresión preferida (aplicar un perfil cambia de fuente en caliente y pone la expresión si existe) y submenú «Fuente» en la bandeja. Pruebas UI y de migración de perfiles. | |
+
+**Resultado de V3.1** (16-10-2026): `veadotube_client.rs` (descrito en
+ARCHITECTURE, «Cliente de veadotube»), todavía sin conectar a los comandos.
+Verificado el mismo día: veadotube mini sigue en 2.2 y `tungstenite` 0.30.0
+sigue siendo la última (MIT o Apache-2.0); se usa sólo con `handshake`, sin
+TLS. La espera usa `poll` y `eventfd` de `nix` 0.30, ya en el árbol por
+`maski-linux`. Detalle en
+[validation/2026-10-16-veadotube-client.md](validation/2026-10-16-veadotube-client.md).
+
+- Con veadotube mini 2.2 real (ignorada, instancia aislada en
+  `HOME=/tmp/maski-v2/home`, recreada porque `/tmp` se había vaciado):
+  estados y miniaturas (128×129 y 139×126, como en V0) 222–247 ms después de
+  arrancar el cliente; `set` → aviso del `peek` 93,5–100,0 ms en 24 cambios,
+  igual que un cliente Python que manda `set` y espera su `peek`
+  (91,7–100,0 ms). Al reiniciar veadotube se reconecta sola a la instancia
+  nueva: 2,3 y 2,1 s desde el relanzamiento hasta tener estados y
+  miniaturas.
+- Con un servidor WebSocket falso que imita a mini 2.2 (8 pruebas):
+  miniaturas de tamaños raros, PNG roto, demasiado grande o sin `thumbHash`
+  sin repetir la petición, un mensaje mayor que el máximo que corta la
+  conexión sólo una vez, `set` desde Maski y desde veadotube, otro avatar
+  avisado sólo con un `peek`, reconexión a la instancia más reciente (una
+  `veado` con otro id de nodo) y tras un corte, servidor remoto rechazado y
+  mensajes reales, inválidos y fuera de límites.
+
+Dos hallazgos: (1) la primera versión esperaba en el socket con un plazo de
+lectura de 20 ms y añadía 22–37 ms al `set` (122–137 ms); con el socket no
+bloqueante y `poll` desaparece, sin despertar el hilo cada pocos
+milisegundos. (2) Al arrancar, veadotube escribe su archivo de instancia sin
+`server` y lo añade 0,5 s después: el cliente pasa por «sin servidor» antes
+de conectar, y V3.2 no debe presentarlo como un error. No toca el bucle de la
+cámara: sin soak.
 
 ## 6. Criterios de aceptación
 

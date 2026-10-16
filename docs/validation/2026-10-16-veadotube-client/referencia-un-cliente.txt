@@ -1,0 +1,2 @@
+set -> peek mismo cliente (ms): 92.1 99.6 99.9 99.9 100.0 99.9
+set -> peek mismo cliente (ms): 91.7 99.9 99.9 99.9 100.0 99.8

@@ -337,6 +337,49 @@ importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
 - **Métricas**: «captura» es el intervalo entre frames recibidos y
   «decodificación», la espera de adquisición, la importación y la lectura.
 
+## Cliente de veadotube
+
+`VeadotubeClient` (`veadotube_client.rs`) sigue y cambia los estados del
+avatar (las expresiones) por la API WebSocket de veadotube en el hilo
+`maski-veadotube-api`. Todavía no lo usa la interfaz (V3.2).
+
+- **Instancia**: la misma regla que la fuente de video (la de arranque más
+  reciente, cada 250 ms), así que video y expresiones salen siempre de la
+  misma instancia. Sólo conecta si el `server` del archivo de instancia es
+  `127.0.0.1` o `::1` con puerto (la API no tiene autenticación); sin
+  resolver nombres. Al arrancar, veadotube escribe el archivo sin `server` y
+  lo añade 0,5 s después: mientras tanto el estado es «sin servidor».
+- **Conexión**: `ws://<server>/?n=Maski` con tungstenite (veadotube rechaza a
+  los clientes sin nombre). Cambia de instancia al momento y, si se corta o
+  falla, reintenta la misma cada segundo. No usa la API GET: `thumb` sólo
+  existe por WebSocket y la cabecera `Veadotube-Command` llega invertida en
+  mini 2.2.
+- **Protocolo**: cada mensaje lleva delante su canal (`nodes:{…}`); el saludo
+  `instance:{…}` y los canales desconocidos se ignoran. Pide la lista de
+  nodos y hace `listen` en cada `stateEvents` (responde `list` y `peek` y
+  después avisa de los cambios), sin suponer el id `mini`. Cada 5 s vuelve a
+  pedir nodos, `list` y `peek`, porque veadotube no documenta si avisa de los
+  cambios de la lista; un `peek` de un estado desconocido (otro avatar) pide
+  la lista al momento. `set` no tiene respuesta: el cambio llega como `peek`.
+- **Miniaturas**: una petición `thumb` a la vez, sólo para los `thumbHash`
+  que faltan, y caché por `thumbHash` que sobrevive a las reconexiones y
+  olvida los hashes que ya no usa ningún estado. Se valida cada PNG
+  decodificándolo, sin suponer 128×128: hasta 512 KiB, 512 px de lado y
+  16 MiB de caché. Las inválidas, los estados inexistentes y una miniatura
+  que no cabe en un mensaje (máximo 1 MiB; corta la conexión) se recuerdan y
+  no se vuelven a pedir mientras sigan en la lista.
+- **Validación**: JSON con tipos estrictos; como mucho 16 nodos, 256 estados
+  por nodo e ids, nombres y hashes de 256 bytes. Sin nombre se usa el id.
+- **Espera**: el socket no bloquea; el hilo espera con `poll` a los datos, a
+  un `eventfd` que despierta `set_state` o a la búsqueda siguiente. Un `set`
+  sale al momento: `set` → `peek` mide ~100 ms, lo que tarda veadotube
+  (atiende la API una vez por frame).
+- **Estado**: no encontrado, sin servidor, conectando, conectado o
+  desconectado con el motivo. `snapshot` devuelve estado, instancia y nodos
+  con sus estados, miniaturas y estado actual; `on_change` recibe cada
+  instantánea distinta desde el hilo del cliente. `set_state` sólo acepta un
+  estado de la lista actual.
+
 ## Estado y comunicación con React
 
 React llama comandos de baja frecuencia:

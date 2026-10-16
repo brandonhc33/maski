@@ -18,6 +18,9 @@ mod state;
 mod tray;
 mod types;
 mod veadotube;
+// Se conecta a los comandos en V3.2.
+#[cfg_attr(not(test), allow(dead_code))]
+mod veadotube_client;
 mod veadotube_source;
 mod video_import;
 

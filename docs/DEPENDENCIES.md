@@ -18,6 +18,12 @@
   veadotube. Enlaza `libpipewire-0.3`; las constantes de la sincronización
   explícita (PipeWire ≥ 1.2) se declaran en Maski para compilar con los
   headers de Ubuntu 22.04 (0.3.48).
+- `tungstenite` 0.30.0 (MIT o Apache-2.0, del 11-07-2026; la última en
+  crates.io el 16-10-2026) sólo con la *feature* `handshake`, sin TLS, para la
+  API WebSocket local de veadotube.
+- `nix` 0.30 (MIT) con `inotify` en `maski-linux` y `event` y `poll` en la
+  app (`eventfd` y `poll` del cliente de veadotube). Hay una 0.31; se sigue
+  con la misma versión en los dos crates para no compilar dos.
 - FFmpeg opcional como respaldo si falla la captura directa o para formatos
   distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.

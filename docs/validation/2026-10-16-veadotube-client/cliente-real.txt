@@ -1,0 +1,22 @@
+== ejecución 1 (12:52:48)
+
+running 1 test
+Some("mini-08df2b9cce2dcd08-000142c7"): estados y miniaturas en 222 ms
+nodo "mini" ("avatar state"), actual Some("aaAAA!")
+  "aaAAA!": 128×129, PNG de 6794 bytes
+  "aaAAA! 2": 139×126, PNG de 34692 bytes
+set → peek (ms): [97.1, 99.9, 100.0, 99.9, 99.9, 99.9]
+test veadotube_client::tests::follows_a_running_veadotube ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 2.62s
+== ejecución 2 (12:52:52)
+
+running 1 test
+Some("mini-08df2b9cce2dcd08-000142c7"): estados y miniaturas en 232 ms
+nodo "mini" ("avatar state"), actual Some("aaAAA!")
+  "aaAAA!": 128×129, PNG de 6794 bytes
+  "aaAAA! 2": 139×126, PNG de 34692 bytes
+set → peek (ms): [94.0, 99.9, 100.0, 99.9, 99.9, 100.0]
+test veadotube_client::tests::follows_a_running_veadotube ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 2.63s
