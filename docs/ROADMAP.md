@@ -84,6 +84,6 @@ la cámara virtual. Detalle en [`PLAN_VEADOTUBE.md`](PLAN_VEADOTUBE.md).
 
 - [x] Prueba de la salida PipeWire de veadotube mini 2.2 (importación EGL/GLES).
 - [x] Servicio de salida independiente de la fuente.
-- [ ] Fuente veadotube con cambio en caliente desde la cámara.
+- [x] Fuente veadotube con cambio en caliente desde la cámara.
 - [ ] Expresiones desde Maski por la API de veadotube.
 - [ ] Soak, latencia y documentación.

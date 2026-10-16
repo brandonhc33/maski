@@ -3,9 +3,9 @@
 Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 `mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES) y V1
 hecha (servicio de salida en `service.rs` y fuente de cámara en
-`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1–V2.4 hechas
-(composición del avatar, importación EGL/GLES, `VeadotubeSource` y cambio de
-fuente en caliente).
+`camera_source.rs`, sin regresiones medibles). V2 hecha (composición del
+avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
+y validación con veadotube mini real). Siguiente: V3.
 
 ## 1. Decisión
 
@@ -156,7 +156,7 @@ y la sincronización explícita).
 | --- | --- | --- | --- |
 | V0 ✔ | Prueba: instalar veadotube mini 2.2 fuera del repo, activar PipeWire y responder la sección 3 con un programa de prueba (ignorado) sobre `pipewire` 0.10.1. | 1 | Hecha: [validation/2026-10-14-veadotube-pipewire.md](validation/2026-10-14-veadotube-pipewire.md); importación EGL/GLES. |
 | V1 ✔ | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Hecha: [validation/2026-10-14-output-service.md](validation/2026-10-14-output-service.md); cámara sin regresiones medibles. |
-| V2 (en curso) | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Avatar en la cámara virtual sin webcam. |
+| V2 ✔ | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Hecha: avatar en la cámara virtual sin webcam; [validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md). |
 | V3 | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Expresiones desde Maski. |
 | V4 | Abrir veadotube desde Maski (opcional), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
 
@@ -184,7 +184,7 @@ fuente cámara.
 | V2.2 | Importación DMA-BUF por EGL/GLES (cargados en ejecución) y syncobj timeline en `maski-linux`; encaje del lienzo completo en la GPU. | ✔ |
 | V2.3 | `VeadotubeSource`: instancia y nodo por PID, consumidor PipeWire (DMA-BUF y memoria compartida), 1 s sin señal, nodo en error y productor sintético para pruebas. | ✔ |
 | V2.4 | Cambio de fuente en caliente en el servicio y selector mínimo en la pestaña Cámara; con veadotube, ni webcam ni sesiones ONNX. | ✔ |
-| V2.5 | Validación con veadotube real (instancia aislada): 720p30, descriptores, bordes y cambio en caliente con un consumidor. | |
+| V2.5 | Validación con veadotube real (instancia aislada): 720p30, descriptores, bordes y cambio en caliente con un consumidor. | ✔ |
 
 **Resultado de V2.1** (15-10-2026): `OutputCompositor` compone el avatar
 (`compose_avatar_output_into`) con la mezcla `fg + bg·(1−a)`, genérica por
@@ -302,6 +302,40 @@ composición p95 de «después» salió en 3,7 ms: en las ocho ejecuciones va de
 toca; es carga del sistema sobre rayon, no el cambio. En las rondas 3 y 4 la
 GPU estaba en P8 en los dos árboles y la inferencia p50 fue ~12 ms en ambos
 (la bimodalidad de V1).
+
+**Resultado de V2.5** (15-10-2026): veadotube mini 2.2 (sigue siendo la
+última) en una instancia aislada (`HOME=/tmp/maski-v2/home`, fondo
+transparente, limitado a 30, ventana 960×540 y un micrófono inexistente).
+Detalle en
+[validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md).
+La prueba ignorada del servicio acepta ahora la instancia real
+(`MASKI_VEADOTUBE_INSTANCES`), mide la cámara virtual con un lector de 5 s
+antes de la «videollamada» (v4l2loopback 0.15.4 no admite dos lectores a la
+vez), guarda un frame publicado (`MASKI_OUTPUT_DUMP`) y, con
+`MASKI_VEADOTUBE_RESTART`, espera a que se cierre y vuelva a abrir
+veadotube.
+
+- 720p30: el lector recibe `yuyv422 1280x720` a 30,0 FPS; 30 FPS publicados
+  en cada fase con señal y 30,1 y 30,0 FPS recibidos de veadotube.
+- Con veadotube, ningún descriptor hacia la webcam ni hilo de inferencia;
+  al volver de la cámara, webcam cerrada e inferencia terminada.
+- Bordes: ningún canal por encima de su alfa en los 6 563 píxeles
+  semitransparentes del frame; sobre un fondo claro, el contorno pasa al
+  fondo sin franja.
+- Cambio en caliente con FFmpeg leyendo: 364–385 ms hacia la cámara y
+  159–162 ms hacia veadotube sin publicar; mismo descriptor de salida y
+  FFmpeg vivo al final (27,0 FPS de media en toda la llamada).
+- Reinicio de veadotube: al cerrarse quita su nodo y borra su archivo de
+  instancia; Maski muestra «no está abierto» con el fondo de espera y se
+  reconecta sola 2,1 s después de relanzarlo.
+
+Dos mensajes engañosos encontrados en el reinicio y corregidos: con
+veadotube cerrado quedaba fijo «no publica video: activa su servidor
+PipeWire» (el temporizador no actualizaba el motivo sin nodo destino) y al
+reconectar avisaba de 10 FPS (la ventana de FPS empezaba antes de volver la
+señal; ahora empieza en el primer frame de la racha). La prueba sintética
+comprueba los dos casos. Los cambios no tocan el bucle de la cámara: sin
+soak.
 
 ## 6. Criterios de aceptación
 

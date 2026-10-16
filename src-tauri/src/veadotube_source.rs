@@ -144,6 +144,8 @@ struct SharedStatus {
     /// Llegada del último frame leído (o el arranque): un frame descartado
     /// por una pausa también cuenta como señal.
     last_frame: Mutex<Instant>,
+    /// Primer frame de la racha actual (sin huecos de `NO_SIGNAL_AFTER`).
+    run_started: Mutex<Option<Instant>>,
     frames: AtomicU64,
     opaque: AtomicBool,
 }
@@ -178,6 +180,7 @@ impl VeadotubeSource {
         let status = Arc::new(SharedStatus {
             state: Mutex::new(VeadotubeState::NotFound),
             last_frame: Mutex::new(Instant::now()),
+            run_started: Mutex::new(None),
             frames: AtomicU64::new(0),
             opaque: AtomicBool::new(false),
         });
@@ -242,8 +245,18 @@ impl VeadotubeSource {
 
     pub(crate) fn report(&mut self) -> VeadotubeReport {
         let frames = self.status.frames.load(Ordering::Acquire);
-        let elapsed = self.reported_at.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
+        // Al volver la señal, la ventana empieza en el primer frame: medida
+        // desde el informe anterior, el primer segundo parecería lento. Una
+        // racha de menos de 0,5 s no se mide (0 FPS: sin medida).
+        let since = self
+            .status
+            .run_started
+            .lock()
+            .ok()
+            .and_then(|started| *started)
+            .map_or(self.reported_at, |started| started.max(self.reported_at));
+        let elapsed = since.elapsed().as_secs_f64();
+        let fps = if elapsed >= 0.5 {
             frames.saturating_sub(self.reported_frames) as f64 / elapsed
         } else {
             0.0
@@ -480,6 +493,13 @@ fn run(
                 // se reinicie y publique otro.
                 if node_error.get() {
                     status.set_state(VeadotubeState::NodeError);
+                    return;
+                }
+                // Sin nodo al que conectar el motivo puede cambiar: al
+                // cerrarse, veadotube quita su nodo y después su archivo de
+                // instancia.
+                if let Err(state) = target {
+                    status.set_state(state);
                     return;
                 }
                 if !reconnect.get()
@@ -896,8 +916,15 @@ impl Consumer {
                 let frame = Arc::clone(slot);
                 self.status.opaque.store(opaque, Ordering::Release);
                 self.status.frames.fetch_add(1, Ordering::AcqRel);
-                if let Ok(mut last_frame) = self.status.last_frame.lock() {
-                    *last_frame = Instant::now();
+                let now = Instant::now();
+                if let (Ok(mut last_frame), Ok(mut run_started)) = (
+                    self.status.last_frame.lock(),
+                    self.status.run_started.lock(),
+                ) {
+                    if run_started.is_none() || now - *last_frame >= NO_SIGNAL_AFTER {
+                        *run_started = Some(now);
+                    }
+                    *last_frame = now;
                 }
                 self.status.set_state(VeadotubeState::Streaming);
                 let _ = self.frames_tx.try_send(frame);
@@ -1519,6 +1546,12 @@ pub(crate) mod tests {
         assert!(lost.elapsed() >= NO_SIGNAL_AFTER - Duration::from_millis(100));
         thread::sleep(Duration::from_millis(600));
         assert_eq!(source.report().state, VeadotubeState::NoPipeWireOutput);
+        // Después borra su archivo de instancia: ya no está abierto.
+        for entry in fs::read_dir(&directory.0).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        thread::sleep(Duration::from_millis(600));
+        assert_eq!(source.report().state, VeadotubeState::NotFound);
 
         // Vuelve a abrirse: la fuente se reconecta sola.
         directory.write_instance(0x10, std::process::id());
@@ -1529,8 +1562,12 @@ pub(crate) mod tests {
             unreachable!()
         };
         assert_eq!(&frame[..4], [255, 0, 0, 255]);
-        thread::sleep(Duration::from_millis(500));
-        assert!(source.report().opaque);
+        thread::sleep(Duration::from_millis(800));
+        let report = source.report();
+        assert!(report.opaque);
+        // Los FPS se miden desde que volvió la señal, no desde el informe
+        // anterior.
+        assert!(report.fps > 15.0, "{} FPS", report.fps);
     }
 
     #[test]

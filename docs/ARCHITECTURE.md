@@ -322,9 +322,13 @@ importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
   en CPU con `RgbaResizer`.
 - **Estado**: no encontrado, sin salida PipeWire (la instancia más reciente
   no publica video), conectando, recibiendo, nodo en error (sólo se recupera
-  reiniciando veadotube) o no disponible (PipeWire o la GPU). Informa FPS
-  recibidos y si el video llega opaco (fondo «coloreado» en veadotube),
-  midiendo el alfa sólo dentro del lienzo encajado.
+  reiniciando veadotube) o no disponible (PipeWire o la GPU). Sin nodo al
+  que conectar, el motivo se revisa en cada vuelta: al cerrarse, veadotube
+  quita primero su nodo y después borra su archivo de instancia. Informa FPS
+  recibidos, medidos desde el primer frame de la racha actual (tras 1 s o
+  más sin frames) para no avisar de FPS bajos al reconectar, y si el video
+  llega opaco (fondo «coloreado» en veadotube), midiendo el alfa sólo dentro
+  del lienzo encajado.
 - **Sin señal**: `poll` espera 15 ms como mucho; tras 1 s sin frames
   (contado desde su llegada, no desde su entrega) devuelve `NoSignal` y el
   servicio publica la vista de espera con el reloj y el fundido de la pausa.

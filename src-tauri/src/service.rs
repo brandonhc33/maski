@@ -838,6 +838,96 @@ mod tests {
         threads
     }
 
+    /// FFmpeg que lee la cámara virtual como una videollamada; `seconds`
+    /// limita la lectura. Informa por `-progress` en un archivo (una tubería
+    /// se llenaría en las lecturas largas y lo bloquearía).
+    struct Reader {
+        child: ChildGuard,
+        progress: std::path::PathBuf,
+    }
+
+    impl Reader {
+        fn start(path: &str, seconds: Option<u32>) -> Self {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let progress = std::env::temp_dir().join(format!(
+                "maski-lector-{}-{}.txt",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut command = std::process::Command::new("ffmpeg");
+            command
+                .args(["-hide_banner", "-nostats", "-f", "v4l2", "-i"])
+                .arg(path);
+            if let Some(seconds) = seconds {
+                command.args(["-t", &seconds.to_string()]);
+            }
+            let child = command
+                .arg("-progress")
+                .arg(&progress)
+                .args(["-f", "null", "-"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            Self {
+                child: ChildGuard(child),
+                progress,
+            }
+        }
+
+        fn running(&mut self) -> bool {
+            self.child.0.try_wait().unwrap().is_none()
+        }
+
+        /// Termina la lectura si sigue y devuelve el stream anunciado, los
+        /// frames recibidos y los FPS medios según sus marcas de tiempo.
+        fn finish(mut self) -> (String, u64, f64) {
+            let _ = self.child.0.kill();
+            let _ = self.child.0.wait();
+            let mut stderr = String::new();
+            let _ =
+                std::io::Read::read_to_string(self.child.0.stderr.as_mut().unwrap(), &mut stderr);
+            let progress = std::fs::read_to_string(&self.progress).unwrap_or_default();
+            let _ = std::fs::remove_file(&self.progress);
+            let last = |key: &str| -> u64 {
+                progress
+                    .lines()
+                    .filter_map(|line| line.strip_prefix(key))
+                    .filter_map(|value| value.trim().parse().ok())
+                    .next_back()
+                    .unwrap_or_default()
+            };
+            let frames = last("frame=");
+            let seconds = last("out_time_us=") as f64 / 1e6;
+            let stream = stderr
+                .lines()
+                .find(|line| line.contains("Video:"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let fps = if seconds > 0.0 {
+                frames as f64 / seconds
+            } else {
+                0.0
+            };
+            (stream, frames, fps)
+        }
+    }
+
+    /// Guarda un frame de la cámara virtual tal como lo recibe quien la lee.
+    fn dump_virtual_camera(path: &str, target: &std::ffi::OsStr) {
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "v4l2", "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-update", "1", "-y"])
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     #[ignore = "requiere webcam, v4l2loopback, PipeWire y FFmpeg; lee la cámara virtual"]
     fn switches_sources_without_closing_the_virtual_camera() {
@@ -860,17 +950,28 @@ mod tests {
             )
             .unwrap()
         };
-        // Emisor sintético enlazado por el PID de un archivo de instancia.
+        // MASKI_VEADOTUBE_INSTANCES apunta a la carpeta de una instancia real
+        // y aislada (HOME=/tmp/... veadotube-mini); sin ella, un emisor
+        // sintético enlazado por el PID de un archivo de instancia.
+        let real = std::env::var_os("MASKI_VEADOTUBE_INSTANCES").map(std::path::PathBuf::from);
         let directory = TempDirectory::new();
         directory.write_instance(0x10, std::process::id());
         let name = format!("maski-test-servicio-{}", std::process::id());
-        let producer = Producer::start(name.clone(), (320, 180), [0, 64, 128, 128]);
-        let veadotube = || {
-            directory.write_instance(0x10, std::process::id());
-            SourceConfig::Veadotube(VeadotubeConfig {
-                node_prefix: name.clone(),
-                instances_directory: Some(directory.0.clone()),
-            })
+        let producer = real
+            .is_none()
+            .then(|| Producer::start(name.clone(), (320, 180), [0, 64, 128, 128]));
+        let veadotube = || match &real {
+            Some(instances) => SourceConfig::Veadotube(VeadotubeConfig {
+                instances_directory: Some(instances.clone()),
+                ..VeadotubeConfig::default()
+            }),
+            None => {
+                directory.write_instance(0x10, std::process::id());
+                SourceConfig::Veadotube(VeadotubeConfig {
+                    node_prefix: name.clone(),
+                    instances_directory: Some(directory.0.clone()),
+                })
+            }
         };
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
@@ -883,7 +984,8 @@ mod tests {
                 height: 720,
                 fps: 30,
                 settings: Arc::new(RwLock::new(NativeEffectSettings {
-                    background: BackgroundSource::Color([10, 20, 30]),
+                    // Claro, para que un halo oscuro en los bordes se vea.
+                    background: BackgroundSource::Color([225, 225, 225]),
                     prioritize_frame_rate: true,
                     ..NativeEffectSettings::default()
                 })),
@@ -895,18 +997,6 @@ mod tests {
             source: veadotube(),
         })
         .unwrap();
-        // Una «videollamada»: lee la cámara virtual durante todos los cambios.
-        let mut consumer = ChildGuard(
-            std::process::Command::new("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error", "-f", "v4l2", "-i"])
-                .arg(&virtual_camera)
-                .args(["-f", "null", "-"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
         let output_descriptor = || {
             open_descriptors()
                 .into_iter()
@@ -942,6 +1032,24 @@ mod tests {
         assert_eq!(status.source, SourceKind::Veadotube);
         assert!(status.camera_connected && status.fps >= 27);
         assert!(!webcam_open() && threads_named("maski-inference").is_empty());
+        // Quien lee recibe 720p a 30 FPS. v4l2loopback no admite dos
+        // lectores a la vez: la muestra y el volcado van antes de la llamada.
+        let mut sample = Reader::start(&virtual_camera, Some(5));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while sample.running() {
+            assert!(Instant::now() < deadline, "FFmpeg no terminó de leer");
+            thread::sleep(Duration::from_millis(100));
+        }
+        let (stream, frames, fps) = sample.finish();
+        eprintln!("lector de 5 s: {frames} frames, {fps:.1} FPS · {stream}");
+        assert!(stream.contains("1280x720") && fps >= 27.0, "{stream}");
+        // MASKI_OUTPUT_DUMP guarda el frame publicado (fondo claro) para ver
+        // los bordes del avatar.
+        if let Some(target) = std::env::var_os("MASKI_OUTPUT_DUMP") {
+            dump_virtual_camera(&virtual_camera, &target);
+        }
+        // Una «videollamada»: lee la cámara virtual durante todos los cambios.
+        let mut consumer = Reader::start(&virtual_camera, None);
 
         let masks = handle.published_masks();
         switch(
@@ -969,27 +1077,56 @@ mod tests {
         assert!(!webcam_open());
         assert!(!threads_named("maski-inference").contains(&inference));
 
-        // veadotube se cierra (sin emisor ni archivo de instancia): fondo de
-        // espera a los mismos FPS.
-        drop(producer);
-        for entry in std::fs::read_dir(&directory.0).unwrap() {
-            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        if let Some(producer) = producer {
+            // veadotube se cierra (sin emisor ni archivo de instancia): fondo
+            // de espera a los mismos FPS.
+            drop(producer);
+            for entry in std::fs::read_dir(&directory.0).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            let status = settle("sin veadotube");
+            assert!(!status.camera_connected && status.fps >= 27);
+            assert!(
+                status.message.contains("fondo de espera"),
+                "{}",
+                status.message
+            );
+        } else if std::env::var_os("MASKI_VEADOTUBE_RESTART").is_some() {
+            // Quien lanzó la instancia real la cierra y la vuelve a abrir al
+            // ver este aviso: Maski lo indica y se reconecta sola.
+            eprintln!("reinicia veadotube ahora");
+            let started = Instant::now();
+            let mut message = String::new();
+            let mut lost = false;
+            let mut back = false;
+            // Sin frames, el último se conserva 1 s sin publicar: los FPS
+            // de ese segundo bajan y se informan, no se exigen.
+            let mut lowest_fps = u32::MAX;
+            while started.elapsed() < Duration::from_secs(90) && !back {
+                thread::sleep(Duration::from_millis(250));
+                let status = engine.lock().unwrap().clone();
+                if status.message != message {
+                    message = status.message.clone();
+                    eprintln!(
+                        "{:>5} ms: {} FPS, señal {}, «{message}»",
+                        started.elapsed().as_millis(),
+                        status.fps,
+                        status.camera_connected
+                    );
+                }
+                lowest_fps = lowest_fps.min(status.fps);
+                lost |= !status.camera_connected;
+                back = lost && status.camera_connected;
+            }
+            eprintln!("FPS mínimos durante el reinicio: {lowest_fps}");
+            assert!(lost && back, "veadotube no se cerró o no volvió");
         }
-        let status = settle("sin veadotube");
-        assert!(!status.camera_connected && status.fps >= 27);
-        assert!(
-            status.message.contains("fondo de espera"),
-            "{}",
-            status.message
-        );
 
         // Ni un cierre de la salida ni un corte para quien la lee.
         assert_eq!(output_descriptor(), output);
-        assert!(
-            consumer.0.try_wait().unwrap().is_none(),
-            "FFmpeg perdió la cámara virtual"
-        );
-        drop(consumer);
+        assert!(consumer.running(), "FFmpeg perdió la cámara virtual");
+        let (_, frames, fps) = consumer.finish();
+        eprintln!("videollamada: {frames} frames, {fps:.1} FPS de media");
         engine.lock().unwrap().state = EngineState::Stopping;
         handle.stop();
     }

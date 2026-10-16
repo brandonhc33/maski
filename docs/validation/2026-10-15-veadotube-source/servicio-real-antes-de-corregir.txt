@@ -1,0 +1,20 @@
+    Finished `release` profile [optimized] target(s) in 0.20s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-54be3345c60b836a)
+
+running 1 test
+veadotube: Veadotube, 30 FPS, señal true, «Avatar publicado en /dev/video10 · esperando consumidor»
+lector de 5 s: 150 frames, 30.0 FPS · Stream #0:0: Video: rawvideo (YUY2 / 0x32595559), yuyv422, 1280x720, 442368 kb/s, 30 fps, 30 tbr, 1000k tbn, start 23318.742590
+cambio a la cámara: 385 ms
+cámara: Camera, 30 FPS, señal true, «Cámara virtual en uso · /dev/video10»
+cambio a veadotube: 162 ms
+veadotube otra vez: Veadotube, 30 FPS, señal true, «Cámara virtual en uso · /dev/video10»
+reinicia veadotube ahora
+  250 ms: 30 FPS, señal true, «Cámara virtual en uso · /dev/video10»
+ 1250 ms: 4 FPS, señal false, «veadotube no publica video: activa su servidor PipeWire en los ajustes del programa»
+ 5501 ms: 31 FPS, señal true, «veadotube envía 10 FPS: elige «limitado a 30» en sus ajustes»
+FPS mínimos durante el reinicio: 4
+videollamada: 394 frames, 27.0 FPS de media
+test service::tests::switches_sources_without_closing_the_virtual_camera ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 24.00s
+
