@@ -18,8 +18,6 @@ mod state;
 mod tray;
 mod types;
 mod veadotube;
-// Se conecta a los comandos en V3.2.
-#[cfg_attr(not(test), allow(dead_code))]
 mod veadotube_client;
 mod veadotube_source;
 mod video_import;
@@ -27,10 +25,10 @@ mod video_import;
 use commands::{
     append_video_upload, begin_video_upload, cancel_video_upload, delete_background_image,
     delete_profile, download_model, export_diagnostics, get_engine_status, get_preferences,
-    get_recent_errors, get_system_status, get_virtual_camera_command, import_background_video,
-    list_background_images, list_models, list_video_devices, list_video_formats,
-    save_background_image, save_profile, select_model, set_processing_options, set_source,
-    set_standby, start_engine, stop_engine,
+    get_recent_errors, get_system_status, get_veadotube_expressions, get_virtual_camera_command,
+    import_background_video, list_background_images, list_models, list_video_devices,
+    list_video_formats, save_background_image, save_profile, select_model, set_processing_options,
+    set_source, set_standby, set_veadotube_expression, start_engine, stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
@@ -83,6 +81,8 @@ pub fn run() {
             download_model,
             select_model,
             set_source,
+            get_veadotube_expressions,
+            set_veadotube_expression,
             set_processing_options,
             list_background_images,
             save_background_image,
@@ -98,10 +98,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error al ejecutar Maski")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit)
-                && let Ok(mut monitor) = app.state::<AppState>().device_monitor.lock()
-            {
-                monitor.take();
+            if matches!(event, tauri::RunEvent::Exit) {
+                let state = app.state::<AppState>();
+                if let Ok(mut monitor) = state.device_monitor.lock() {
+                    monitor.take();
+                }
+                // Cierra el WebSocket en lugar de cortarlo al salir.
+                if let Ok(mut client) = state.veadotube.lock() {
+                    client.take();
+                }
             }
         });
 }

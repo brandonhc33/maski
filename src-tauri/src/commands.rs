@@ -10,7 +10,12 @@ use crate::{
     },
     service::{self, OutputConfig, ServiceConfig, SourceConfig},
     state::AppState,
-    types::{BackgroundAsset, EngineState, EngineStatus, SourceKind, StageLatencies, SystemStatus},
+    types::{
+        BackgroundAsset, EngineState, EngineStatus, SourceKind, StageLatencies, SystemStatus,
+        VeadotubeExpressions,
+    },
+    veadotube,
+    veadotube_client::{self, VeadotubeClient},
     veadotube_source::VeadotubeConfig,
 };
 use serde::Deserialize;
@@ -747,6 +752,10 @@ fn set_source_impl(
         .source
         .lock()
         .map_err(|_| "No se pudo guardar la fuente elegida")? = source;
+    // El video ya cambió: sin expresiones, la fuente funciona igual.
+    if let Err(error) = sync_veadotube_client(app, state, source) {
+        crate::diagnostics::record_error(&error);
+    }
     let status = {
         let mut engine = state
             .engine
@@ -757,6 +766,79 @@ fn set_source_impl(
     };
     publish_engine_status(app, state, &status);
     Ok(status)
+}
+
+/// Arranca el cliente de la API de veadotube con esa fuente, con o sin el
+/// motor en marcha, y lo suelta con la cámara. Cada cambio llega a la
+/// interfaz como `veadotube-expressions-changed`.
+fn sync_veadotube_client(
+    app: &AppHandle,
+    state: &AppState,
+    source: SourceKind,
+) -> Result<(), String> {
+    let mut client = state
+        .veadotube
+        .lock()
+        .map_err(|_| "No se pudo acceder al cliente de veadotube")?;
+    match source {
+        SourceKind::Veadotube if client.is_none() => {
+            let events = app.clone();
+            *client = Some(VeadotubeClient::start(
+                veadotube::instances_directory(),
+                move |snapshot| {
+                    let _ = events.emit(
+                        "veadotube-expressions-changed",
+                        veadotube_client::expressions(Some(snapshot)),
+                    );
+                },
+            )?);
+        }
+        SourceKind::Veadotube => {}
+        SourceKind::Camera => {
+            // Soltarlo espera a su hilo: fuera del bloqueo.
+            let previous = client.take();
+            drop(client);
+            if previous.is_some() {
+                drop(previous);
+                let _ = app.emit(
+                    "veadotube-expressions-changed",
+                    veadotube_client::expressions(None),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_veadotube_expressions(
+    state: State<'_, AppState>,
+) -> Result<VeadotubeExpressions, String> {
+    let client = state
+        .veadotube
+        .lock()
+        .map_err(|_| "No se pudo acceder al cliente de veadotube")?;
+    let snapshot = client.as_ref().map(VeadotubeClient::snapshot);
+    Ok(veadotube_client::expressions(snapshot.as_ref()))
+}
+
+/// Pone una expresión en veadotube; el cambio llega por el evento al
+/// confirmarlo veadotube (~100 ms).
+#[tauri::command]
+pub fn set_veadotube_expression(
+    group: String,
+    expression: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let client = state
+        .veadotube
+        .lock()
+        .map_err(|_| "No se pudo acceder al cliente de veadotube")?;
+    client
+        .as_ref()
+        .ok_or("Elige la fuente veadotube para cambiar su expresión")?
+        .set_state(&group, &expression)
+        .inspect_err(|error| crate::diagnostics::record_error(error))
 }
 
 #[tauri::command]

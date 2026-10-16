@@ -107,6 +107,19 @@ export type EngineState = "idle" | "starting" | "running" | "stopping" | "error"
 /** Origen del primer plano: la webcam con el modelo o el avatar de veadotube. */
 export type SourceKind = "camera" | "veadotube";
 
+/** Estado del avatar en veadotube; la miniatura es un PNG en URL `data:`. */
+export type Expression = { id: string; name: string; thumbnail: string | null };
+
+/** Un nodo `stateEvents` de veadotube; mini tiene uno. */
+export type ExpressionGroup = { id: string; name: string; current: string | null; expressions: Expression[] };
+
+export type VeadotubeExpressions = {
+  connected: boolean;
+  /** Qué pasa y qué hacer cuando no hay expresiones que mostrar. */
+  message: string;
+  groups: ExpressionGroup[];
+};
+
 export type LatencySummary = { p50Ms: number; p95Ms: number };
 
 export type StageLatencies = {

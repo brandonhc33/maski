@@ -18,6 +18,12 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
     let engine = { state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
+    // Lo que publica el cliente de veadotube; `veadotube` lo cambia como si avisara Rust.
+    let expressions = { connected: false, message: "", groups: [] };
+    window.__MASKI_TEST__.veadotube = (payload) => {
+      expressions = payload;
+      window.__MASKI_TEST__.emit("veadotube-expressions-changed", payload);
+    };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
       transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
@@ -104,8 +110,26 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
           }
           case "start_engine": engine = { ...engine, state: "running", selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
           case "stop_engine": engine = { ...engine, state: "idle", standby: false, cameraConnected: false, fps: 0, message: "Motor detenido" }; return engine;
-          case "set_source": engine = { ...engine, source: args.source, cameraConnected: false,
-            message: engine.state === "running" && args.source === "veadotube" ? "veadotube no está abierto · se muestra el fondo de espera" : engine.message }; return engine;
+          case "set_source": {
+            engine = { ...engine, source: args.source, cameraConnected: false,
+              message: engine.state === "running" && args.source === "veadotube" ? "veadotube no está abierto · se muestra el fondo de espera" : engine.message };
+            // El cliente avisa al arrancar; al soltarlo, Rust publica el estado vacío.
+            const next = args.source === "veadotube"
+              ? { connected: false, message: "Conectando con veadotube…", groups: [] } : { connected: false, message: "", groups: [] };
+            setTimeout(() => window.__MASKI_TEST__.veadotube(next), 0);
+            return engine;
+          }
+          case "get_veadotube_expressions": return expressions;
+          case "set_veadotube_expression": {
+            if (window.__MASKI_TEST__.failNextExpression) {
+              window.__MASKI_TEST__.failNextExpression = false;
+              throw "veadotube no está conectado";
+            }
+            // veadotube confirma el cambio con un peek ~100 ms después.
+            const confirmed = { ...expressions, groups: expressions.groups.map((group) => group.id === args.group ? { ...group, current: args.expression } : group) };
+            setTimeout(() => window.__MASKI_TEST__.veadotube(confirmed), 100);
+            return;
+          }
           case "set_standby": engine = { ...engine, standby: args.enabled, message: args.enabled ? "En espera · cámara virtual activa con el fondo de pausa" : "Cámara reanudada · efectos activos" }; return engine;
           case "select_model": system.activeModelId = args.modelId; return { ...model, id: args.modelId };
           default: throw new Error(`IPC inesperado: ${command}`);
@@ -404,6 +428,101 @@ test("la fuente veadotube cambia en vivo y desactiva los ajustes de la webcam", 
   // En caliente: ni se detiene ni se vuelve a iniciar el motor.
   expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
   expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
+});
+
+function thumbnail(width, height, fill) {
+  return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/></svg>`);
+}
+
+/** Como mini 2.2: un nodo `mini`, ids iguales a los nombres y miniaturas que no siempre son de 128×128. */
+const miniExpressions = { connected: true, message: "", groups: [{ id: "mini", name: "avatar state", current: "aaAAA!", expressions: [
+  { id: "aaAAA!", name: "aaAAA!", thumbnail: thumbnail(128, 129, "#d9a441") },
+  { id: "aaAAA! 2", name: "aaAAA! 2", thumbnail: thumbnail(139, 126, "#41a4d9") },
+  { id: "sin miniatura", name: "sin miniatura", thumbnail: null },
+] }] };
+
+test("las expresiones de veadotube aparecen bajo el origen del video y se activan con un clic", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const grid = page.getByRole("group", { name: "Expresiones de veadotube" });
+  await expect(page.getByText("Expresión", { exact: true })).toHaveCount(0);
+  // Con el motor detenido: el cliente arranca con la fuente, no con el motor.
+  await page.getByRole("combobox", { name: "Origen del video" }).selectOption("veadotube");
+  await expect(page.getByRole("status").filter({ hasText: "Conectando con veadotube…" })).toBeVisible();
+  await expect(grid).toHaveCount(0);
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube(payload), miniExpressions);
+  await expect(grid.getByRole("button")).toHaveCount(3);
+  await expect(page.getByRole("status").filter({ hasText: "Conectando" })).toHaveCount(0);
+  const first = grid.getByRole("button", { name: "aaAAA!", exact: true });
+  const second = grid.getByRole("button", { name: "aaAAA! 2", exact: true });
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await expect(second).toHaveAttribute("aria-pressed", "false");
+  await expect(second.locator("img")).toHaveAttribute("src", miniExpressions.groups[0].expressions[1].thumbnail);
+  await expect(grid.getByRole("button", { name: "sin miniatura" }).locator("img")).toHaveCount(0);
+  // La seleccionada no se reenvía; la otra, sí, y se marca al confirmarla veadotube.
+  await first.click();
+  await second.click();
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  await expect(first).toHaveAttribute("aria-pressed", "false");
+  await page.evaluate(() => { window.__MASKI_TEST__.failNextExpression = true; });
+  await first.click();
+  await expect(page.getByRole("alert").filter({ hasText: "veadotube no está conectado" })).toBeVisible();
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  // Un cambio hecho desde veadotube también llega.
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube({ ...payload, groups: [{ ...payload.groups[0], current: "sin miniatura" }] }), miniExpressions);
+  await expect(grid.getByRole("button", { name: "sin miniatura" })).toHaveAttribute("aria-pressed", "true");
+  const tiles = await grid.getByRole("button").evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().width)));
+  expect(new Set(tiles).size).toBe(1);
+  await assertWindowFits(page);
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "set_veadotube_expression").map((call) => call.args)).toEqual([
+    { group: "mini", expression: "aaAAA! 2" },
+    { group: "mini", expression: "aaAAA!" },
+  ]);
+  expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(0);
+  await page.getByRole("combobox", { name: "Origen del video" }).selectOption("camera");
+  await expect(grid).toHaveCount(0);
+  await expect(page.getByText("Expresión", { exact: true })).toHaveCount(0);
+});
+
+test("las expresiones explican la conexión y agrupan varios nodos de veadotube", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("combobox", { name: "Origen del video" }).selectOption("veadotube");
+  for (const message of [
+    "Abre veadotube para elegir aquí su expresión.",
+    "veadotube no ofrece su API local: activa su servidor WebSocket en la configuración de veadotube.",
+    "veadotube cerró la conexión. Se reintenta cada segundo.",
+    "El avatar de veadotube no tiene expresiones.",
+  ]) {
+    await page.evaluate((message) => window.__MASKI_TEST__.veadotube({ connected: message.startsWith("El avatar"), message, groups: [] }), message);
+    await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible();
+    await expect(page.getByRole("group", { name: /^Expresiones/ })).toHaveCount(0);
+  }
+  // veadotube completo: varios nodos stateEvents con nombre propio.
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube({ ...payload, groups: [
+    payload.groups[0],
+    { id: "ropa", name: "Ropa", current: null, expressions: [{ id: "abrigo", name: "Abrigo", thumbnail: null }] },
+    { id: "vacio", name: "Vacío", current: null, expressions: [] },
+  ] }), miniExpressions);
+  await expect(page.getByRole("group", { name: "Expresiones: avatar state" }).getByRole("button")).toHaveCount(3);
+  const clothes = page.getByRole("group", { name: "Expresiones: Ropa" });
+  await expect(clothes.getByRole("button", { name: "Abrigo" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("group", { name: "Expresiones: Vacío" })).toHaveCount(0);
+  await clothes.getByRole("button", { name: "Abrigo" }).click();
+  await expect(clothes.getByRole("button", { name: "Abrigo" })).toHaveAttribute("aria-pressed", "true");
+  await assertWindowFits(page);
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "set_veadotube_expression").map((call) => call.args)).toEqual([
+    { group: "ropa", expression: "abrigo" },
+  ]);
 });
 
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {

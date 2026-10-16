@@ -151,6 +151,15 @@ input[type="range"] { width: 100%; margin: 0; accent-color: #8a62ee; }
 .background-delete { position: absolute; z-index: 2; top: 4px; right: 4px; width: 22px; height: 22px; display: grid; place-items: center; padding: 0; border: 1px solid rgba(255,255,255,.16); border-radius: 6px; background: rgba(32,10,16,.9); color: #ff9aaa; }
 .background-delete:hover { border-color: #d55b70; background: #5a1f2b; color: #fff; }
 .empty-library { color: #8c93a4; font-size: 10px; line-height: 1.5; }
+.expression-picker { margin-top: 14px; }
+.expression-group { display: grid; gap: 6px; min-width: 0; }
+.expression-group-name { color: #959cad; font-size: 10px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expression-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.expression-item { display: grid; grid-template-rows: auto auto; gap: 4px; min-width: 0; padding: 5px; border: 1px solid #303542; border-radius: 8px; background: #11141b; color: #aeb4c2; font-size: 10px; }
+.expression-item img, .expression-placeholder { display: grid; place-items: center; width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 5px; background: #171923; color: #5f6677; }
+.expression-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expression-item:hover, .expression-item.active { border-color: #986ff7; }
+.expression-item.active { box-shadow: 0 0 0 2px rgba(152,111,247,.25); color: #fff; }
 
 .system-footer { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 28px; border-top: 1px solid #242833; }
 .system-footer-statuses { display: flex; align-items: center; gap: 12px; min-width: 0; }

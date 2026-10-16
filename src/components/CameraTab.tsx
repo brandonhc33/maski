@@ -3,6 +3,7 @@ import type { EngineController } from "../hooks/useEngine";
 import type { ProfilesController } from "../hooks/useProfiles";
 import type { CameraBrightnessMode, SourceKind } from "../lib/types";
 import { ControlSlider } from "./ControlSlider";
+import { ExpressionGrid } from "./ExpressionGrid";
 
 const brightnessModes: { value: CameraBrightnessMode; label: string; help: string }[] = [
   { value: "camera", label: "Sin cambios", help: "Maski no toca el brillo de la webcam." },
@@ -33,6 +34,7 @@ export function CameraTab({ profiles, runtime }: { profiles: ProfilesController;
       <small id="video-source-help" className="field-help">{source.help}{engine.state === "running" ? " Cambia en vivo sin cortar la cámara virtual." : ""}</small>
       {avatar && engine.state === "running" && <small role="status" className="field-help">{engine.message}</small>}
     </div>
+    {avatar && <ExpressionGrid runtime={runtime} />}
     <div className="section-title"><Camera size={18} /><h2>Imagen de la cámara</h2></div>
     <button type="button" className={options.mirrorCamera ? "mirror-button active" : "mirror-button"}
       onClick={() => updateOptions({ mirrorCamera: !options.mirrorCamera })} aria-pressed={options.mirrorCamera}

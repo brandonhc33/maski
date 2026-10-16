@@ -50,6 +50,35 @@ pub enum SourceKind {
     Veadotube,
 }
 
+/// Expresiones de veadotube para la pestaña Cámara (`veadotube-expressions-changed`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeadotubeExpressions {
+    pub connected: bool,
+    /// Qué pasa y qué hacer cuando no hay expresiones que mostrar.
+    pub message: String,
+    /// Un grupo por nodo `stateEvents`; mini tiene uno.
+    pub groups: Vec<ExpressionGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpressionGroup {
+    pub id: String,
+    pub name: String,
+    pub current: Option<String>,
+    pub expressions: Vec<Expression>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expression {
+    pub id: String,
+    pub name: String,
+    /// PNG validado como URL `data:`.
+    pub thumbnail: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {

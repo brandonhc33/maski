@@ -15,7 +15,10 @@
 //! comando (un `eventfd` que despierta `set_state`) o a la siguiente búsqueda
 //! de instancia, así un `set` sale al momento sin despertar el hilo cada pocos
 //! milisegundos.
-use crate::veadotube;
+use crate::{
+    types::{Expression, ExpressionGroup, VeadotubeExpressions},
+    veadotube,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -47,6 +50,9 @@ const RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
+/// Al arrancar, veadotube escribe su archivo de instancia sin `server` y lo
+/// añade 0,5 s después: hasta este plazo se considera que está conectando.
+const SERVER_GRACE: Duration = Duration::from_secs(2);
 /// veadotube no documenta si `listen` avisa de los cambios de la lista (otro
 /// avatar, estados nuevos o miniaturas editadas): se vuelve a pedir.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -70,7 +76,9 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub(crate) enum ClientState {
     /// Ninguna instancia de veadotube abierta.
     NotFound,
-    /// La instancia más reciente no anuncia un servidor en `127.0.0.1` o `::1`.
+    /// La instancia más reciente no anuncia un servidor en `127.0.0.1` o `::1`
+    /// pasado `SERVER_GRACE`: su servidor WebSocket está desactivado
+    /// (`websocket: false` en su configuración) o no es local.
     NoServer,
     Connecting,
     Connected,
@@ -135,6 +143,53 @@ impl Default for ClientSnapshot {
     }
 }
 
+/// Lo que muestra la pestaña Cámara; `None` sin cliente (fuente cámara).
+pub(crate) fn expressions(snapshot: Option<&ClientSnapshot>) -> VeadotubeExpressions {
+    let Some(snapshot) = snapshot else {
+        return VeadotubeExpressions {
+            connected: false,
+            message: String::new(),
+            groups: Vec::new(),
+        };
+    };
+    let groups: Vec<ExpressionGroup> = snapshot
+        .nodes
+        .iter()
+        .map(|node| ExpressionGroup {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            current: node.current.clone(),
+            expressions: node
+                .states
+                .iter()
+                .map(|state| Expression {
+                    id: state.id.clone(),
+                    name: state.name.clone(),
+                    thumbnail: state.thumbnail.as_ref().map(|thumbnail| {
+                        format!("data:image/png;base64,{}", BASE64.encode(&thumbnail.png))
+                    }),
+                })
+                .collect(),
+        })
+        .collect();
+    let message = match &snapshot.state {
+        ClientState::NotFound => "Abre veadotube para elegir aquí su expresión.".into(),
+        ClientState::NoServer => "veadotube no ofrece su API local: activa su servidor WebSocket en la configuración de veadotube.".into(),
+        ClientState::Connecting => "Conectando con veadotube…".into(),
+        ClientState::Disconnected(reason) => format!("{reason}. Se reintenta cada segundo."),
+        ClientState::Connected if groups.is_empty() => "Cargando las expresiones de veadotube…".into(),
+        ClientState::Connected if groups.iter().all(|group| group.expressions.is_empty()) => {
+            "El avatar de veadotube no tiene expresiones.".into()
+        }
+        ClientState::Connected => String::new(),
+    };
+    VeadotubeExpressions {
+        connected: snapshot.state == ClientState::Connected,
+        message,
+        groups,
+    }
+}
+
 enum Command {
     Set { node: String, state: String },
     Quit,
@@ -165,7 +220,7 @@ impl VeadotubeClient {
         let publisher = Publisher {
             shared: Arc::clone(&snapshot),
             on_change: Box::new(on_change),
-            last: ClientSnapshot::default(),
+            last: None,
         };
         let thread_waker = Arc::clone(&waker);
         let thread = thread::Builder::new()
@@ -224,19 +279,22 @@ impl Drop for VeadotubeClient {
 struct Publisher {
     shared: Arc<Mutex<ClientSnapshot>>,
     on_change: Box<dyn Fn(&ClientSnapshot) + Send>,
-    last: ClientSnapshot,
+    /// `None` hasta la primera: también se avisa si es la inicial.
+    last: Option<ClientSnapshot>,
 }
 
 impl Publisher {
+    /// Cada instantánea guardada se avisa después, así el último aviso
+    /// siempre es la instantánea actual.
     fn publish(&mut self, snapshot: ClientSnapshot) {
-        if snapshot == self.last {
+        if self.last.as_ref() == Some(&snapshot) {
             return;
         }
         if let Ok(mut shared) = self.shared.lock() {
             *shared = snapshot.clone();
         }
         (self.on_change)(&snapshot);
-        self.last = snapshot;
+        self.last = Some(snapshot);
     }
 }
 
@@ -278,6 +336,8 @@ fn run(
     let mut target = None;
     let mut checked_at: Option<Instant> = None;
     let mut failure: Option<(Target, Instant, String)> = None;
+    // Instancia vista sin servidor y desde cuándo.
+    let mut without_server: Option<(String, Instant)> = None;
     loop {
         if checked_at.is_none_or(|checked| checked.elapsed() >= RETARGET_INTERVAL) {
             target = find_target(directory.as_deref());
@@ -293,11 +353,22 @@ fn run(
         {
             session = None;
         }
+        match (&target, &wanted) {
+            (Some((id, _)), None) => {
+                if without_server.as_ref().is_none_or(|(seen, _)| seen != id) {
+                    without_server = Some((id.clone(), Instant::now()));
+                }
+            }
+            _ => without_server = None,
+        }
         let mut state = ClientState::Connected;
         if session.is_none() {
             state = match (&target, &wanted) {
                 (None, _) => ClientState::NotFound,
-                (Some(_), None) => ClientState::NoServer,
+                (Some(_), None) => match &without_server {
+                    Some((_, since)) if since.elapsed() < SERVER_GRACE => ClientState::Connecting,
+                    _ => ClientState::NoServer,
+                },
                 (Some(_), Some(wanted)) => {
                     let previous = failure.as_ref().filter(|(failed, _, _)| failed == wanted);
                     match previous {
@@ -1727,12 +1798,86 @@ mod tests {
             json!({ "time": time, "id": remote, "server": "192.168.1.20:2424" }).to_string(),
         )
         .unwrap();
-        let client = VeadotubeClient::start(Some(directory.0.clone()), |_| {}).unwrap();
+        let (changes, changed) = mpsc::channel();
+        let started = Instant::now();
+        let client = VeadotubeClient::start(Some(directory.0.clone()), move |snapshot| {
+            let _ = changes.send(snapshot.state.clone());
+        })
+        .unwrap();
         let snapshot = wait_for(&client, "remoto", |snapshot| {
             snapshot.state == ClientState::NoServer
         });
+        // Como al arrancar veadotube: «conectando» hasta agotar la espera.
+        assert!(started.elapsed() >= SERVER_GRACE);
+        assert_eq!(
+            changed.try_iter().collect::<Vec<_>>(),
+            [ClientState::Connecting, ClientState::NoServer]
+        );
         assert_eq!(snapshot.instance.as_deref(), Some(remote));
         assert!(client.set_state("mini", "a").is_err());
+    }
+
+    #[test]
+    fn explains_each_state_and_sends_thumbnails_as_data_urls() {
+        assert_eq!(expressions(None).message, "");
+        let thumbnail = Arc::new(decode_thumbnail(&BASE64.encode(png(128, 129, false))).unwrap());
+        let state = |id: &str, thumbnail: Option<Arc<Thumbnail>>| AvatarState {
+            id: id.into(),
+            name: id.into(),
+            thumbnail,
+        };
+        let node = |states: Vec<AvatarState>| StateNode {
+            id: "mini".into(),
+            name: "avatar state".into(),
+            states,
+            current: Some("a".into()),
+        };
+        let snapshot = |state: ClientState, nodes: Vec<StateNode>| ClientSnapshot {
+            state,
+            instance: Some("mini-0000000000000001-000003e9".into()),
+            nodes,
+        };
+        for (client, expected) in [
+            (ClientState::NotFound, "Abre veadotube"),
+            (ClientState::NoServer, "activa su servidor WebSocket"),
+            (ClientState::Connecting, "Conectando con veadotube"),
+            (
+                ClientState::Disconnected("veadotube cerró la conexión".into()),
+                "veadotube cerró la conexión. Se reintenta cada segundo.",
+            ),
+            (ClientState::Connected, "Cargando las expresiones"),
+        ] {
+            let shown = expressions(Some(&snapshot(client, Vec::new())));
+            assert!(!shown.connected || shown.groups.is_empty());
+            assert!(shown.message.contains(expected), "{}", shown.message);
+        }
+        let empty = expressions(Some(&snapshot(
+            ClientState::Connected,
+            vec![node(Vec::new())],
+        )));
+        assert!(empty.connected);
+        assert_eq!(
+            empty.message,
+            "El avatar de veadotube no tiene expresiones."
+        );
+        let shown = expressions(Some(&snapshot(
+            ClientState::Connected,
+            vec![node(vec![
+                state("a", Some(thumbnail.clone())),
+                state("b", None),
+            ])],
+        )));
+        assert_eq!(shown.message, "");
+        let group = &shown.groups[0];
+        assert_eq!(
+            (group.id.as_str(), group.current.as_deref()),
+            ("mini", Some("a"))
+        );
+        assert_eq!(
+            group.expressions[0].thumbnail.as_deref(),
+            Some(format!("data:image/png;base64,{}", BASE64.encode(&thumbnail.png)).as_str())
+        );
+        assert_eq!(group.expressions[1].thumbnail, None);
     }
 
     #[test]
@@ -1794,6 +1939,25 @@ mod tests {
             "{:?}: estados y miniaturas en {} ms",
             snapshot.instance,
             started.elapsed().as_millis()
+        );
+        // Lo que recibiría la pestaña Cámara.
+        let shown = expressions(Some(&snapshot));
+        assert!(shown.connected && shown.message.is_empty());
+        assert!(
+            shown
+                .groups
+                .iter()
+                .flat_map(|group| &group.expressions)
+                .all(|expression| {
+                    expression
+                        .thumbnail
+                        .as_deref()
+                        .is_some_and(|url| url.starts_with("data:image/png;base64,"))
+                })
+        );
+        eprintln!(
+            "evento de expresiones: {} bytes",
+            serde_json::to_string(&shown).unwrap().len()
         );
         for node in &snapshot.nodes {
             eprintln!(

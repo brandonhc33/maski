@@ -5,8 +5,8 @@ Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 hecha (servicio de salida en `service.rs` y fuente de cámara en
 `camera_source.rs`, sin regresiones medibles). V2 hecha (composición del
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
-y validación con veadotube mini real). En V3, V3.1 hecha (`VeadotubeClient`).
-Siguiente: V3.2.
+y validación con veadotube mini real). En V3, V3.1 (`VeadotubeClient`) y V3.2
+(expresiones en la pestaña Cámara) hechas. Siguiente: V3.3.
 
 ## 1. Decisión
 
@@ -352,7 +352,7 @@ si lo toca, soak ABBA frente al commit anterior.
 | Punto | Contenido | Estado |
 | --- | --- | --- |
 | V3.1 | `VeadotubeClient` sin interfaz: hilo propio, instancia más reciente (la misma regla que la fuente), WebSocket a `127.0.0.1`/`::1` con `?n=Maski`, `nodes` `list` y `stateEvents` genéricos (sin fijar el id `mini`), `list`/`thumb`/`peek`/`listen`/`set`, caché de miniaturas por `thumbHash`, mensajes y miniaturas acotados, reconexión. Pruebas con un servidor WebSocket falso que imita a mini 2.2 y una ignorada con veadotube real aislado. | ✔ |
-| V3.2 | Comandos y eventos de expresiones; cuadrícula de miniaturas en la pestaña Cámara bajo «Origen del video», sólo con veadotube. Pruebas UI. | |
+| V3.2 | Comandos y eventos de expresiones; cuadrícula de miniaturas en la pestaña Cámara bajo «Origen del video», sólo con veadotube. Pruebas UI. | ✔ |
 | V3.3 | Perfiles con fuente y expresión preferida (aplicar un perfil cambia de fuente en caliente y pone la expresión si existe) y submenú «Fuente» en la bandeja. Pruebas UI y de migración de perfiles. | |
 
 **Resultado de V3.1** (16-10-2026): `veadotube_client.rs` (descrito en
@@ -371,7 +371,8 @@ TLS. La espera usa `poll` y `eventfd` de `nix` 0.30, ya en el árbol por
   (91,7–100,0 ms). Al reiniciar veadotube se reconecta sola a la instancia
   nueva: 2,3 y 2,1 s desde el relanzamiento hasta tener estados y
   miniaturas.
-- Con un servidor WebSocket falso que imita a mini 2.2 (8 pruebas):
+- Con un servidor WebSocket falso que imita a mini 2.2 y unitarias (8
+  pruebas):
   miniaturas de tamaños raros, PNG roto, demasiado grande o sin `thumbHash`
   sin repetir la petición, un mensaje mayor que el máximo que corta la
   conexión sólo una vez, `set` desde Maski y desde veadotube, otro avatar
@@ -386,6 +387,40 @@ milisegundos. (2) Al arrancar, veadotube escribe su archivo de instancia sin
 `server` y lo añade 0,5 s después: el cliente pasa por «sin servidor» antes
 de conectar, y V3.2 no debe presentarlo como un error. No toca el bucle de la
 cámara: sin soak.
+
+**Resultado de V3.2** (16-10-2026): comandos `get_veadotube_expressions` y
+`set_veadotube_expression`, evento `veadotube-expressions-changed` y
+cuadrícula «Expresión» (`ExpressionGrid`) bajo «Origen del video», descritos
+en ARCHITECTURE («Cliente de veadotube» y «Estado y comunicación con
+React»). El cliente vive mientras la fuente elegida es veadotube, también con
+el motor detenido, para poder elegir la expresión antes de iniciar; con la
+cámara se suelta. Una instancia sin `server` cuenta como «conectando» 2 s
+antes de pasar a «sin servidor»: se comprobó en la instancia aislada que con
+`websocket: false` en `data.yaml` el archivo de instancia nunca lo lleva, y
+entonces la interfaz pide activar el servidor WebSocket de veadotube.
+
+- Con veadotube mini 2.2 real (ignorada, en
+  [validation/2026-10-16-veadotube-expressions](validation/2026-10-16-veadotube-expressions/)):
+  la carga del evento lleva las dos miniaturas como `data:image/png` (55,6 KB
+  en total) y ningún mensaje; `set` → aviso 93,2–99,9 ms. Al reiniciar
+  veadotube el cliente pasa de «no encontrado» a «conectando» y a
+  «conectado», sin mostrar «sin servidor».
+- UI (33 pruebas, dos nuevas, con el mock ampliado): la cuadrícula sólo
+  aparece con veadotube, también con el motor detenido; la expresión activa
+  queda marcada al confirmarla veadotube, la activa no se reenvía, un fallo
+  se explica y un cambio hecho desde veadotube llega; los mensajes de cada
+  estado sin conexión, varios nodos de veadotube completo agrupados por
+  nombre (sin los vacíos) y la ventana sin desbordes. La captura
+  `cuadricula-mock.png` muestra la cuadrícula con miniaturas de 128×129 y
+  139×126, un nombre largo recortado y un estado sin miniatura.
+- Rust: mensajes de cada estado y miniaturas como URL `data:`; «conectando»
+  y después «sin servidor» con un servidor remoto (9 pruebas del cliente,
+  más la ignorada).
+
+El cliente avisa ahora también de su primera instantánea (antes se callaba
+si coincidía con la inicial, «no encontrado») y `useEngine` descarta la
+respuesta de `get_veadotube_expressions` si llegó un aviso mientras tanto,
+para no pisar un estado más nuevo. No toca el bucle de la cámara: sin soak.
 
 ## 6. Criterios de aceptación
 

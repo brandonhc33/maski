@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SourceKind, SystemStatus, VideoDevice, VideoFormat } from "./types";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -64,6 +64,17 @@ export async function stopEngine(): Promise<EngineStatus> {
 /** Con el motor en marcha cambia en caliente; si no, se usa al iniciar. */
 export async function setSource(source: SourceKind, cameraPath: string, modelId: string | null): Promise<EngineStatus> {
   return isTauri ? invoke("set_source", { source, cameraPath, modelId }) : { ...mockEngine, source };
+}
+
+export async function getVeadotubeExpressions(): Promise<VeadotubeExpressions> {
+  return isTauri ? invoke("get_veadotube_expressions")
+    : { connected: false, message: "Abre la aplicación con Tauri para conectar con veadotube.", groups: [] };
+}
+
+/** veadotube confirma el cambio con `veadotube-expressions-changed`. */
+export async function setVeadotubeExpression(group: string, expression: string): Promise<void> {
+  if (!isTauri) return;
+  return invoke("set_veadotube_expression", { group, expression });
 }
 
 export async function setStandby(enabled: boolean): Promise<EngineStatus> {

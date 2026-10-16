@@ -341,14 +341,19 @@ importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
 
 `VeadotubeClient` (`veadotube_client.rs`) sigue y cambia los estados del
 avatar (las expresiones) por la API WebSocket de veadotube en el hilo
-`maski-veadotube-api`. Todavía no lo usa la interfaz (V3.2).
+`maski-veadotube-api`. Vive en `AppState::veadotube` mientras la fuente
+elegida es veadotube, con o sin el motor en marcha (las expresiones se pueden
+elegir antes de iniciar), y se suelta al volver a la cámara.
 
 - **Instancia**: la misma regla que la fuente de video (la de arranque más
   reciente, cada 250 ms), así que video y expresiones salen siempre de la
   misma instancia. Sólo conecta si el `server` del archivo de instancia es
   `127.0.0.1` o `::1` con puerto (la API no tiene autenticación); sin
   resolver nombres. Al arrancar, veadotube escribe el archivo sin `server` y
-  lo añade 0,5 s después: mientras tanto el estado es «sin servidor».
+  lo añade 0,5 s después; con su servidor WebSocket desactivado
+  (`websocket: false` en `data.yaml`) no lo añade nunca. Por eso una
+  instancia sin servidor cuenta como «conectando» durante 2 s y sólo después
+  como «sin servidor».
 - **Conexión**: `ws://<server>/?n=Maski` con tungstenite (veadotube rechaza a
   los clientes sin nombre). Cambia de instancia al momento y, si se corta o
   falla, reintenta la misma cada segundo. No usa la API GET: `thumb` sólo
@@ -377,8 +382,9 @@ avatar (las expresiones) por la API WebSocket de veadotube en el hilo
 - **Estado**: no encontrado, sin servidor, conectando, conectado o
   desconectado con el motivo. `snapshot` devuelve estado, instancia y nodos
   con sus estados, miniaturas y estado actual; `on_change` recibe cada
-  instantánea distinta desde el hilo del cliente. `set_state` sólo acepta un
-  estado de la lista actual.
+  instantánea distinta (también la primera) desde el hilo del cliente, justo
+  después de guardarla, así el último aviso siempre es la actual. `set_state`
+  sólo acepta un estado de la lista actual.
 
 ## Estado y comunicación con React
 
@@ -393,7 +399,11 @@ React llama comandos de baja frecuencia:
   falla, la elección no cambia. Sin motor se usa al iniciar. Al volver a la
   cámara valida la webcam y carga el modelo fuera del servicio, como al
   cambiar de modelo. La elección vive en `AppState::source` durante la
-  sesión; los perfiles la guardarán en V3.
+  sesión (los perfiles la guardarán en V3.3) y arranca o suelta el cliente
+  de la API de veadotube.
+- `get_veadotube_expressions` y `set_veadotube_expression`: expresiones de
+  veadotube (ver «Cliente de veadotube») y cambio de una de ellas; el cambio
+  llega por evento cuando veadotube lo confirma (~100 ms).
 - `set_processing_options`
 - `save_preset`
 
@@ -409,6 +419,18 @@ muestra el de la conexión: «Avatar publicado en … · esperando consumidor» 
 «Cámara virtual en uso». La pestaña Cámara muestra ese mensaje bajo el
 selector «Origen del video» y desactiva los ajustes que no se aplican al
 avatar (brillo de la webcam, brillo y contraste de imagen y Fluidez).
+
+Con la fuente veadotube, bajo «Origen del video» aparece la cuadrícula
+«Expresión» (`ExpressionGrid`) con la miniatura y el nombre de cada estado del
+avatar; un clic llama a `set_veadotube_expression` y la expresión queda
+marcada cuando llega el aviso. Si veadotube completo expone varios nodos
+`stateEvents`, cada uno es un grupo con su nombre. Sin conexión muestra la
+causa y qué hacer: no abierto, servidor WebSocket desactivado, conectando,
+conexión perdida (reintenta cada segundo) o avatar sin expresiones. Rust
+publica `veadotube-expressions-changed` con cada instantánea del cliente
+(miniaturas como URL `data:` de PNG, ~56 KB con las dos de la prueba) y con el
+estado vacío al soltar el cliente; `useEngine` descarta la respuesta de
+`get_veadotube_expressions` de `refresh` si llegó un aviso mientras tanto.
 
 Rust emite métricas agregadas mediante `engine-status-changed`. La vista previa
 recibe JPEG reducidos por `native-preview-frame`, sin enviar buffers RGBA

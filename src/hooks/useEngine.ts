@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
-import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
+import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
+import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
@@ -10,6 +10,7 @@ const initialEngine: EngineStatus = {
   latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },
   backend: "NoopSegmenter", message: "Motor detenido",
 };
+const initialExpressions: VeadotubeExpressions = { connected: false, message: "", groups: [] };
 const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
 const fallbackFrameRates = [30, 60, 24];
 
@@ -37,6 +38,10 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const [diagnosticsError, setDiagnosticsError] = useState("");
   const [diagnosticsPath, setDiagnosticsPath] = useState("");
   const [recentErrors, setRecentErrors] = useState<{ timestampMs: number; message: string }[]>([]);
+  const [expressions, setExpressions] = useState(initialExpressions);
+  const [expressionError, setExpressionError] = useState("");
+  // Un aviso posterior a la consulta es igual de reciente o más.
+  const expressionEvents = useRef(0);
   const downloadingModelId = useRef("");
   const previewImageRef = useRef<HTMLImageElement>(null);
   const previewActive = engine.state === "running";
@@ -71,13 +76,15 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     // cámaras, modelos ni perfiles, que quedan disponibles antes.
     const backgrounds = listBackgroundImages();
     backgrounds.catch(() => undefined);
+    const expressionEventsBefore = expressionEvents.current;
     try {
-      const [nextSystem, nextDevices, nextEngine, nextCommand, nextModels, preferences] = await Promise.all([
-        getSystemStatus(), listVideoDevices(), getEngineStatus(), virtualCameraCommand(), listModels(), getPreferences(),
+      const [nextSystem, nextDevices, nextEngine, nextCommand, nextModels, preferences, nextExpressions] = await Promise.all([
+        getSystemStatus(), listVideoDevices(), getEngineStatus(), virtualCameraCommand(), listModels(), getPreferences(), getVeadotubeExpressions(),
       ]);
       setSystem(nextSystem);
       setDevices(nextDevices);
       setEngine(nextEngine);
+      if (expressionEvents.current === expressionEventsBefore) setExpressions(nextExpressions);
       setCommand(nextCommand);
       setModels(nextModels);
       initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine);
@@ -152,6 +159,11 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       if (disposed) return;
       setEngine(payload);
       if (payload.state !== "running") clearPreview();
+    }));
+    track(listen<VeadotubeExpressions>("veadotube-expressions-changed", ({ payload }) => {
+      if (disposed) return;
+      expressionEvents.current += 1;
+      setExpressions(payload);
     }));
     track(listen<boolean>("gui-visibility-changed", ({ payload }) => {
       if (disposed) return;
@@ -230,9 +242,17 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     setPreviewError("");
     try {
       // En marcha, Rust carga el modelo antes de volver a la cámara.
+      // Las expresiones llegan por evento: el cliente de veadotube avisa al
+      // arrancar y Rust, al soltarlo.
       setEngine(await setSource(source, camera.cameraPath, camera.modelId || null));
+      setExpressionError("");
     } catch (error) { setPreviewError(errorMessage(error, "No se pudo cambiar de fuente.")); }
     finally { setOperationBusy(false); }
+  }
+  async function changeExpression(group: string, expression: string) {
+    setExpressionError("");
+    try { await setVeadotubeExpression(group, expression); }
+    catch (error) { setExpressionError(errorMessage(error, "No se pudo cambiar la expresión.")); }
   }
   async function changeModel(modelId: string) {
     if (!modelId || modelId === camera.modelId) return;
@@ -283,6 +303,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     ? undefined : models.find((model) => !model.available && model.compatible);
   return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
+    expressions, expressionError, changeExpression,
     refresh, refreshDevices, togglePreview, toggleStandby, changeSource, changeModel, downloadAvailableModel, downloadableModel };
 }
 export type EngineController = ReturnType<typeof useEngine>;

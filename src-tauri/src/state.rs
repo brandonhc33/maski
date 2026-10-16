@@ -2,6 +2,7 @@ use crate::{
     pipeline::NativeEffectSettings,
     service::ServiceHandle,
     types::{EngineStatus, SourceKind},
+    veadotube_client::VeadotubeClient,
 };
 use std::sync::{
     Arc, Mutex, RwLock,
@@ -27,8 +28,11 @@ pub struct AppState {
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub service: Mutex<Option<ServiceHandle>>,
-    /// Fuente elegida en esta sesión; los perfiles la guardarán en V3.
+    /// Fuente elegida en esta sesión; los perfiles la guardarán en V3.3.
     pub source: Mutex<SourceKind>,
+    /// Cliente de la API de veadotube: existe mientras la fuente elegida es
+    /// veadotube, con o sin el motor en marcha.
+    pub veadotube: Mutex<Option<VeadotubeClient>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub preview_enabled: Arc<AtomicBool>,
     pub standby: Arc<AtomicBool>,
@@ -47,6 +51,7 @@ impl Default for AppState {
             engine: Arc::new(Mutex::new(EngineStatus::default())),
             service: Mutex::new(None),
             source: Mutex::new(SourceKind::Camera),
+            veadotube: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
             preview_enabled: Arc::new(AtomicBool::new(true)),
             standby: Arc::new(AtomicBool::new(false)),
