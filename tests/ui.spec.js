@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
-async function mockTauri(page, { modelAvailable = true, withProfile = true, profile: profileOverrides = {}, profiles: extraProfiles = [], system: systemOverrides = {} } = {}) {
+const lifeCam = [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
+
+async function mockTauri(page, { modelAvailable = true, withProfile = true, devices = lifeCam, profile: profileOverrides = {}, profiles: extraProfiles = [], system: systemOverrides = {} } = {}) {
   await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
-  await page.addInitScript(({ modelAvailable, withProfile, profileOverrides, extraProfiles, systemOverrides }) => {
+  await page.addInitScript(({ modelAvailable, withProfile, devices, profileOverrides, extraProfiles, systemOverrides }) => {
     const callbacks = new Map();
     const listeners = new Map();
     let nextId = 1;
@@ -63,7 +65,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, prof
             return model;
           }
           case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
-          case "list_video_devices": return [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
+          case "list_video_devices": return devices;
           case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
           case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/thumbnails/bg-${index}.png` }));
           case "save_background_image": {
@@ -149,7 +151,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, prof
         }
       },
     };
-  }, { modelAvailable, withProfile, profileOverrides, extraProfiles, systemOverrides });
+  }, { modelAvailable, withProfile, devices, profileOverrides, extraProfiles, systemOverrides });
 }
 
 async function assertWindowFits(page) {
@@ -621,6 +623,29 @@ test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja l
   await page.getByRole("button", { name: "Iniciar cámara" }).click();
   await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
   expect(await appliedSources(page)).toHaveLength(1);
+});
+
+test("sin webcam se puede iniciar con la fuente veadotube, sin perfil que guardar", async ({ page }) => {
+  await mockTauri(page, { withProfile: false, devices: [] });
+  await page.goto("/");
+  const start = page.getByRole("button", { name: "Iniciar cámara" });
+  await expect(page.getByRole("combobox", { name: "Cámara" })).toContainText("No se encontraron cámaras");
+  await expect(start).toBeDisabled();
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen del video" });
+  await source.selectOption("veadotube");
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Detener cámara" }).click();
+  await expect(start).toBeEnabled();
+  await source.selectOption("camera");
+  await expect(start).toBeDisabled();
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "start_engine").map((call) => call.args)).toEqual([
+    { cameraPath: "", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" },
+  ]);
+  expect(calls.filter((call) => call.command === "save_profile")).toHaveLength(0);
 });
 
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {

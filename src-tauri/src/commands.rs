@@ -357,6 +357,12 @@ pub(crate) fn start_engine_impl(
 }
 
 fn validate_camera(camera_path: &str) -> Result<(), String> {
+    // Con veadotube se puede iniciar sin webcam.
+    if camera_path.is_empty() {
+        return Err(
+            "No hay ninguna webcam conectada: conecta una o usa la fuente veadotube".into(),
+        );
+    }
     if !Path::new(camera_path).exists() {
         return Err(format!(
             "La cámara {camera_path} no existe o no está disponible"
@@ -428,7 +434,7 @@ fn start_engine_locked(
         engine.standby = false;
         engine.state = EngineState::Starting;
         engine.source = source_kind;
-        engine.selected_camera = Some(camera_path.clone());
+        engine.selected_camera = (!camera_path.is_empty()).then(|| camera_path.clone());
         engine.virtual_camera = Some(virtual_camera.clone());
         engine.camera_connected = false;
         engine.consumer_connected = false;
@@ -1479,6 +1485,14 @@ mod tests {
         assert_eq!(request.camera_brightness, 50);
         assert!(!request.mirror_composition);
         assert!(!request.mirror_camera);
+    }
+
+    #[test]
+    fn without_a_webcam_only_veadotube_can_start() {
+        let error = validate_camera("").unwrap_err();
+        assert!(error.contains("No hay ninguna webcam"), "{error}");
+        let error = validate_camera("/dev/maski-no-existe").unwrap_err();
+        assert!(error.contains("no existe"), "{error}");
     }
 
     #[test]

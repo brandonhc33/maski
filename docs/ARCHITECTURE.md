@@ -130,7 +130,8 @@ ignorada `switches_sources_without_closing_the_virtual_camera`. Tras el
 cambio se vacían las métricas y el estado queda «sin señal» hasta el primer
 frame. Con veadotube no se abre la webcam ni se crea ninguna sesión ONNX: ni
 al iniciar ni al cambiar de modelo, que sólo se marca como activo y se carga
-al volver a la cámara. Los hilos que CUDA crea en la primera inferencia
+al volver a la cámara. Por eso se puede iniciar sin webcam conectada (sin
+ella no hay perfil que guardar: los perfiles son por cámara). Los hilos que CUDA crea en la primera inferencia
 heredan el nombre `maski-inference` y siguen vivos tras soltar la cámara;
 son del controlador, no de una sesión.
 

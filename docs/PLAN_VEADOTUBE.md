@@ -6,8 +6,8 @@ hecha (servicio de salida en `service.rs` y fuente de cámara en
 `camera_source.rs`, sin regresiones medibles). V2 hecha (composición del
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
 y validación con veadotube mini real). V3 hecha: V3.1 (`VeadotubeClient`),
-V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja).
-Siguiente: V4.
+V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). En V4,
+V4.1 (iniciar sin webcam) hecha. Siguiente: V4.2.
 
 ## 1. Decisión
 
@@ -172,7 +172,7 @@ y la sincronización explícita).
 | V1 ✔ | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Hecha: [validation/2026-10-14-output-service.md](validation/2026-10-14-output-service.md); cámara sin regresiones medibles. |
 | V2 ✔ | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Hecha: avatar en la cámara virtual sin webcam; [validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md). |
 | V3 ✔ | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Hecha: expresiones desde Maski, guardadas por perfil. |
-| V4 | Abrir veadotube desde Maski (opcional), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
+| V4 | Abrir veadotube desde Maski (opcional; descartado en V4), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
 
 **Resultado de V1** (14 y 15-10-2026): `dbd20b4` en un worktree frente al
 código de V1, soaks de 40 s alternados en orden ABBA en las variantes sin
@@ -484,6 +484,35 @@ conectaba en la misma vuelta; ahora se borra al soltar la sesión, y la
 prueba falla sin la corrección. El submenú de la bandeja no se probó en el
 escritorio (no se abre la GUI de Maski en el del usuario). No toca el bucle
 de la cámara: sin soak.
+
+### V4 por puntos
+
+Decisiones del usuario del 16-10-2026: Maski no abre veadotube en V4 (sólo
+lo detecta); con la fuente veadotube se puede iniciar sin webcam, pero los
+perfiles siguen ligados a una cámara; y la instancia aislada de veadotube se
+cierra entre pruebas. Su micrófono caía al predeterminado del usuario aunque
+`micName` no exista (comprobado el mismo día): mientras corre, se enlaza a
+una fuente virtual silenciosa que se quita al terminar.
+
+| Punto | Contenido | Estado |
+| --- | --- | --- |
+| V4.1 | Iniciar con la fuente veadotube sin webcam conectada. Pruebas UI. | ✔ |
+| V4.2 | Soak de 30 min con veadotube real (instancia aislada): 720p30 en un lector de la cámara virtual, sin descriptor de la webcam ni hilo de inferencia, RSS y CPU estables y latencias por etapa. | |
+| V4.3 | Latencia voz → frame de extremo a extremo (ráfaga en una fuente virtual → lector de `/dev/video10`), sin sonido por los altavoces. | |
+| V4.4 | Fuente cámara frente a `dbd20b4`: soaks ABBA de 40 s en las variantes de V1. | |
+| V4.5 | Documentación: README, ARCHITECTURE, TEST_PLAN (todas las pruebas ignoradas con sus variables) y DEPENDENCIES; criterios de aceptación cerrados. | |
+
+**Resultado de V4.1** (16-10-2026): con la fuente veadotube, «Iniciar cámara»
+ya no exige una webcam; Rust no la valida con esa fuente (ya era así) y
+publica `selectedCamera: null` en lugar de una ruta vacía. Sin webcam no hay
+perfil que guardar: la fuente se elige en cada sesión. Volver a la cámara
+sin webcam (con el motor en marcha) responde «No hay ninguna webcam
+conectada: conecta una o usa la fuente veadotube» en lugar de una ruta vacía
+que no existe. Pruebas: UI (36, una nueva: sin cámaras, el botón sólo se
+activa con veadotube, arranca con `cameraPath` vacío y no guarda ningún
+perfil) y Rust (el mensaje sin webcam). Con la fuente veadotube no se abre
+la webcam ni se carga ningún modelo, así que no toca el bucle de la cámara:
+sin soak.
 
 ## 6. Criterios de aceptación
 

@@ -236,7 +236,8 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
         setActualFormat("");
         previewImageRef.current?.removeAttribute("src");
       } else {
-        if (!camera.cameraPath) return;
+        // Con veadotube no hace falta webcam; sin ella tampoco hay perfil que guardar.
+        if (!camera.cameraPath && engine.source !== "veadotube") return;
         const [width, height] = camera.resolution.split("x").map(Number);
         await profiles.persistCurrentProfile(physicalCameras);
         await setProcessingOptions(options);

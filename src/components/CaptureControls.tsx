@@ -42,7 +42,7 @@ export function CaptureControls({ profiles, runtime }: { profiles: ProfilesContr
         {runtime.engine.standby ? <Play size={15} /> : <Pause size={15} />}
         {runtime.engine.standby ? "Reanudar cámara" : "Pausar cámara"}
       </button>
-      <button className={`primary-button ${previewActive ? "danger" : ""}`} onClick={() => void runtime.togglePreview()} disabled={(!previewActive && !camera.cameraPath) || operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
+      <button className={`primary-button ${previewActive ? "danger" : ""}`} onClick={() => void runtime.togglePreview()} disabled={(!previewActive && !camera.cameraPath && runtime.engine.source !== "veadotube") || operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
         {previewActive ? <Square size={16} /> : <Play size={16} />}
         {operationBusy || runtime.modelSwitching || runtime.engine.state === "starting" || runtime.engine.state === "stopping" ? "Espera…" : previewActive ? "Detener cámara" : "Iniciar cámara"}
       </button>
