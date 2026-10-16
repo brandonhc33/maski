@@ -18,6 +18,9 @@ export function useProfiles() {
   // Sin perfil se elige el primer fondo cuando termina de cargar la biblioteca.
   const backgroundDefaultPending = useRef(false);
   const autosaveTimer = useRef<number | undefined>(undefined);
+  // Cada aplicación de un perfil, para que useEngine ponga su fuente y su expresión.
+  const [appliedProfile, setAppliedProfile] = useState<{ profile: CameraProfile } | null>(null);
+  const initialized = useRef(false);
 
   const updateOptions = useCallback((patch: Partial<ProcessingOptions>) => {
     setOptions((current) => createProcessingOptions({ ...current, ...patch }));
@@ -25,7 +28,7 @@ export function useProfiles() {
   const updateCamera = useCallback((patch: Partial<CameraSettings>) => {
     setCamera((current) => Object.entries(patch).every(([key, value]) => current[key as keyof CameraSettings] === value) ? current : { ...current, ...patch });
   }, []);
-  const applyProfile = useCallback((profile: CameraProfile, models: ModelDescriptor[]) => {
+  const applyProfile = useCallback((profile: CameraProfile, models: ModelDescriptor[], applySource = true) => {
     setActiveProfileId(profile.id);
     setCamera((current) => ({
       cameraPath: profile.cameraPath,
@@ -34,7 +37,9 @@ export function useProfiles() {
       modelId: models.some((model) => model.id === profile.modelId && model.available && model.compatible)
         ? profile.modelId : current.modelId,
     }));
-    setOptions(createProcessingOptions(profile));
+    const options = createProcessingOptions(profile);
+    setOptions(options);
+    if (applySource) setAppliedProfile({ profile: { ...profile, ...options } });
   }, []);
 
   const initialize = useCallback((store: PreferencesStore, devices: VideoDevice[], models: ModelDescriptor[], system: SystemStatus, engine: EngineStatus) => {
@@ -51,8 +56,11 @@ export function useProfiles() {
     setProfiles(store.profiles);
     setCamera((current) => ({ ...current, cameraPath, modelId }));
     backgroundDefaultPending.current = !profile;
-    if (profile) applyProfile(profile, models);
+    // Al abrir Maski se aplica el perfil entero; «Actualizar todo» no vuelve a
+    // cambiar la fuente ni la expresión.
+    if (profile) applyProfile(profile, models, !initialized.current);
     else setActiveProfileId("");
+    initialized.current = true;
     setReady(true);
   }, [applyProfile]);
   const reconcileBackgrounds = useCallback((backgrounds: BackgroundAsset[]) => {
@@ -178,6 +186,6 @@ export function useProfiles() {
   }
 
   return { camera, options, updateOptions, updateCamera, initialize, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile,
-    profiles, activeProfileId, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
+    profiles, activeProfileId, appliedProfile, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
 }
 export type ProfilesController = ReturnType<typeof useProfiles>;

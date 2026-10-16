@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
-import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
+import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
@@ -15,7 +15,7 @@ const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
 const fallbackFrameRates = [30, 60, 24];
 
 export function useEngine(profiles: ProfilesController, library: { initialize: (assets: BackgroundAsset[]) => void; fail: (message: string) => void }) {
-  const { camera, options, initialize: initializeProfiles, reconcileBackgrounds, updateCamera, reconcileDevices } = profiles;
+  const { camera, options, initialize: initializeProfiles, reconcileBackgrounds, updateCamera, updateOptions, reconcileDevices, appliedProfile } = profiles;
   const { initialize: initializeBackgrounds, fail: failBackgrounds } = library;
   const [system, setSystem] = useState(initialSystem);
   const [engine, setEngine] = useState(initialEngine);
@@ -40,6 +40,8 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const [recentErrors, setRecentErrors] = useState<{ timestampMs: number; message: string }[]>([]);
   const [expressions, setExpressions] = useState(initialExpressions);
   const [expressionError, setExpressionError] = useState("");
+  // Fuentes de perfil en curso: bloquean el selector como un cambio manual.
+  const [profileSourcesPending, setProfileSourcesPending] = useState(0);
   // Un aviso posterior a la consulta es igual de reciente o más.
   const expressionEvents = useRef(0);
   const downloadingModelId = useRef("");
@@ -201,6 +203,30 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     }
   }, [videoFormats, frameRateOptions, camera.fps, updateCamera]);
 
+  // Aplicar un perfil cambia de fuente en caliente y deja su expresión
+  // pendiente en Rust hasta la primera lista de estados de veadotube.
+  const onProfileApplied = useEffectEvent(async (profile: CameraProfile) => {
+    setProfileSourcesPending((count) => count + 1);
+    try {
+      setEngine(await applyProfileSource(profile.source, camera.cameraPath, camera.modelId || null, profile.expression));
+      setExpressionError("");
+    } catch (error) { setPreviewError(errorMessage(error, "No se pudo cambiar a la fuente del perfil.")); }
+    finally { setProfileSourcesPending((count) => count - 1); }
+  });
+  useEffect(() => {
+    if (appliedProfile) void onProfileApplied(appliedProfile.profile);
+  }, [appliedProfile]);
+  // El perfil guarda la fuente en uso, también la elegida en la bandeja. No
+  // mientras se aplica la de un perfil (otro anterior pasaría por en medio)
+  // ni si el cambio falló: entonces conserva la suya.
+  const adoptedSource = useRef<SourceKind>(initialEngine.source);
+  useEffect(() => {
+    if (profileSourcesPending > 0 || engine.source === adoptedSource.current) return;
+    if (engine.source !== "camera" && engine.source !== "veadotube") return;
+    adoptedSource.current = engine.source;
+    updateOptions({ source: engine.source });
+  }, [engine.source, profileSourcesPending, updateOptions]);
+
   async function togglePreview() {
     setOperationBusy(true);
     setPreviewError("");
@@ -251,8 +277,11 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   }
   async function changeExpression(group: string, expression: string) {
     setExpressionError("");
-    try { await setVeadotubeExpression(group, expression); }
-    catch (error) { setExpressionError(errorMessage(error, "No se pudo cambiar la expresión.")); }
+    try {
+      await setVeadotubeExpression(group, expression);
+      // La preferida del perfil es la última elegida aquí, no las de veadotube.
+      updateOptions({ expression: { group, expression } });
+    } catch (error) { setExpressionError(errorMessage(error, "No se pudo cambiar la expresión.")); }
   }
   async function changeModel(modelId: string) {
     if (!modelId || modelId === camera.modelId) return;
@@ -303,7 +332,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     ? undefined : models.find((model) => !model.available && model.compatible);
   return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
-    expressions, expressionError, changeExpression,
+    expressions, expressionError, changeExpression, sourceSwitching: profileSourcesPending > 0,
     refresh, refreshDevices, togglePreview, toggleStandby, changeSource, changeModel, downloadAvailableModel, downloadableModel };
 }
 export type EngineController = ReturnType<typeof useEngine>;

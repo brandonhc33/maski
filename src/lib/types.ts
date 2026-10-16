@@ -83,6 +83,10 @@ export type ProcessingOptions = {
   cameraBrightnessMode: CameraBrightnessMode;
   /** Porcentaje del rango de la webcam en modo manual. */
   cameraBrightness: number;
+  /** Fuente del perfil; el selector muestra la activa (`EngineStatus.source`). */
+  source: SourceKind;
+  /** La última elegida en Maski; aplicar el perfil la pone si existe en el avatar. */
+  expression: PreferredExpression | null;
 };
 
 export type CameraProfile = ProcessingOptions & {
@@ -106,6 +110,9 @@ export type EngineState = "idle" | "starting" | "running" | "stopping" | "error"
 
 /** Origen del primer plano: la webcam con el modelo o el avatar de veadotube. */
 export type SourceKind = "camera" | "veadotube";
+
+/** Expresión de un perfil: el estado `expression` del nodo `group` (en mini, `mini`). */
+export type PreferredExpression = { group: string; expression: string };
 
 /** Estado del avatar en veadotube; la miniatura es un PNG en URL `data:`. */
 export type Expression = { id: string; name: string; thumbnail: string | null };

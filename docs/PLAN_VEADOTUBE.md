@@ -5,8 +5,9 @@ Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 hecha (servicio de salida en `service.rs` y fuente de cámara en
 `camera_source.rs`, sin regresiones medibles). V2 hecha (composición del
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
-y validación con veadotube mini real). En V3, V3.1 (`VeadotubeClient`) y V3.2
-(expresiones en la pestaña Cámara) hechas. Siguiente: V3.3.
+y validación con veadotube mini real). V3 hecha: V3.1 (`VeadotubeClient`),
+V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja).
+Siguiente: V4.
 
 ## 1. Decisión
 
@@ -152,7 +153,13 @@ esperar un modo `LINEAR`/compartido de veadotube.
   fuente veadotube (un clic la activa); cada perfil guarda la fuente y la
   expresión preferida, y al aplicarlo cambia de fuente en caliente y pone
   esa expresión si existe en el avatar; la bandeja sólo permite cambiar de
-  fuente (submenú «Fuente» con Cámara y veadotube).
+  fuente (submenú «Fuente» con Cámara y veadotube). Decisiones del 16-10-2026
+  para V3.3: la expresión preferida es la última elegida en la cuadrícula de
+  Maski (autoguardada; los cambios hechos desde veadotube no cuentan); el
+  selector y la bandeja guardan la fuente en el perfil activo; si la
+  expresión no está en el avatar se avisa y el perfil la conserva; y sólo se
+  pone al aplicar el perfil (al elegirlo, al abrir Maski y al iniciar desde
+  la bandeja), no cuando veadotube se reinicia.
 
 ## 5. Etapas
 
@@ -164,7 +171,7 @@ y la sincronización explícita).
 | V0 ✔ | Prueba: instalar veadotube mini 2.2 fuera del repo, activar PipeWire y responder la sección 3 con un programa de prueba (ignorado) sobre `pipewire` 0.10.1. | 1 | Hecha: [validation/2026-10-14-veadotube-pipewire.md](validation/2026-10-14-veadotube-pipewire.md); importación EGL/GLES. |
 | V1 ✔ | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Hecha: [validation/2026-10-14-output-service.md](validation/2026-10-14-output-service.md); cámara sin regresiones medibles. |
 | V2 ✔ | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Hecha: avatar en la cámara virtual sin webcam; [validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md). |
-| V3 | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Expresiones desde Maski. |
+| V3 ✔ | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Hecha: expresiones desde Maski, guardadas por perfil. |
 | V4 | Abrir veadotube desde Maski (opcional), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
 
 **Resultado de V1** (14 y 15-10-2026): `dbd20b4` en un worktree frente al
@@ -353,7 +360,7 @@ si lo toca, soak ABBA frente al commit anterior.
 | --- | --- | --- |
 | V3.1 | `VeadotubeClient` sin interfaz: hilo propio, instancia más reciente (la misma regla que la fuente), WebSocket a `127.0.0.1`/`::1` con `?n=Maski`, `nodes` `list` y `stateEvents` genéricos (sin fijar el id `mini`), `list`/`thumb`/`peek`/`listen`/`set`, caché de miniaturas por `thumbHash`, mensajes y miniaturas acotados, reconexión. Pruebas con un servidor WebSocket falso que imita a mini 2.2 y una ignorada con veadotube real aislado. | ✔ |
 | V3.2 | Comandos y eventos de expresiones; cuadrícula de miniaturas en la pestaña Cámara bajo «Origen del video», sólo con veadotube. Pruebas UI. | ✔ |
-| V3.3 | Perfiles con fuente y expresión preferida (aplicar un perfil cambia de fuente en caliente y pone la expresión si existe) y submenú «Fuente» en la bandeja. Pruebas UI y de migración de perfiles. | |
+| V3.3 | Perfiles con fuente y expresión preferida (aplicar un perfil cambia de fuente en caliente y pone la expresión si existe) y submenú «Fuente» en la bandeja. Pruebas UI y de migración de perfiles. | ✔ |
 
 **Resultado de V3.1** (16-10-2026): `veadotube_client.rs` (descrito en
 ARCHITECTURE, «Cliente de veadotube»), todavía sin conectar a los comandos.
@@ -421,6 +428,62 @@ El cliente avisa ahora también de su primera instantánea (antes se callaba
 si coincidía con la inicial, «no encontrado») y `useEngine` descarta la
 respuesta de `get_veadotube_expressions` si llegó un aviso mientras tanto,
 para no pisar un estado más nuevo. No toca el bucle de la cámara: sin soak.
+
+**Resultado de V3.3** (16-10-2026): los perfiles (versión 7) guardan
+`source` y `expression` (`group`, el id del nodo, y `expression`, el del
+estado); al leerlos, los anteriores quedan con la cámara y sin expresión
+(`#[serde(default)]`). Aplicar un perfil llama a `apply_profile_source`, que
+cambia de fuente como `set_source` y deja la expresión pendiente en el
+cliente (`prefer_state`) hasta la primera lista de estados de su nodo. La
+bandeja tiene el submenú «Fuente» (Cámara · veadotube, marcada la actual),
+que vuelve a la cámara con la cámara y el modelo de `last_active` y guarda la
+elección en ese perfil; su «Iniciar» aplica también la fuente y la expresión
+del perfil. Todo descrito en ARCHITECTURE («Cliente de veadotube» y «Estado y
+comunicación con React»). Detalle en
+[validation/2026-10-16-veadotube-profiles](validation/2026-10-16-veadotube-profiles/).
+
+- Con veadotube mini 2.2 real (ignorada, instancia aislada): un cliente
+  nuevo con la expresión pendiente desde antes de conectar la pone 192–197 ms
+  después de arrancar (cuatro ejecuciones); una inexistente da el aviso
+  «La expresión «…» del perfil no está en este avatar de veadotube.» sin
+  cambiar la actual; `set` → aviso 66,4–100,2 ms (las dos últimas
+  ejecuciones en `cliente-real.txt`). Reiniciado con SIGTERM
+  desde «aaAAA! 2», mini vuelve a «aaAAA!», su primer estado, y lo mantiene
+  (16 lecturas en 12 s y 36 en 3 min, dos reinicios).
+- Rust: con el servidor falso, la pendiente espera sin veadotube y la
+  sustituye otra; se pone una sola vez con la primera lista; no se reenvía si
+  ya es la actual; sin ese estado o sin ese nodo se avisa; un `set` desde
+  Maski quita el aviso; con otra instancia el aviso se borra y no se repone,
+  y `None` olvida la pendiente. Migración (9 pruebas de `preferences`): un
+  perfil de la versión 4 sale con la cámara y sin expresión; fuente y
+  expresión van y vuelven; una fuente desconocida se rechaza, igual que una
+  expresión vacía o de más de 256 bytes. Bandeja: el perfil que usa (el
+  último guardado o, si no existe, el primero) y la cámara y el modelo con
+  que vuelve a la cámara.
+- UI (35 pruebas, dos nuevas; el mock carga un store de la versión 4 y
+  admite perfiles con fuente y expresión): el perfil de la versión 4 se
+  autoguarda con la cámara y sin expresión; elegir un perfil con veadotube
+  cambia en caliente (sin detener ni reiniciar el motor) y manda su
+  expresión; la elegida en la cuadrícula se autoguarda y un cambio hecho
+  desde veadotube no; volver al otro perfil vuelve a la cámara sin
+  expresión. Al abrir Maski se aplica la fuente del perfil, el aviso de una
+  expresión inexistente aparece junto a la cuadrícula y el perfil la
+  conserva, «Actualizar todo» no vuelve a aplicarla, y el selector y un
+  cambio de la bandeja (llega como `engine-status-changed`) guardan la
+  fuente. La captura `aviso-mock.png` muestra el aviso bajo la cuadrícula.
+
+Tres errores encontrados al probar: (1) el perfil de la versión 4 del mock
+llegaba a `apply_profile_source` sin fuente ni expresión (en Tauri Rust los
+rellena al leer): se aplica ya normalizado por `createProcessingOptions`.
+(2) Al aplicar dos perfiles seguidos, la ventana adoptaba la fuente del
+primero al terminar su cambio y podía guardarla en el segundo; ahora sólo
+adopta un cambio de `EngineStatus.source` cuando no queda ninguno pendiente y
+nunca si el cambio falló. (3) El aviso de una expresión inexistente seguía al
+pasar directamente a otra instancia (dos abiertas), porque la sesión nueva
+conectaba en la misma vuelta; ahora se borra al soltar la sesión, y la
+prueba falla sin la corrección. El submenú de la bandeja no se probó en el
+escritorio (no se abre la GUI de Maski en el del usuario). No toca el bucle
+de la cámara: sin soak.
 
 ## 6. Criterios de aceptación
 

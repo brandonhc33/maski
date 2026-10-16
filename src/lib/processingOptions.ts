@@ -34,5 +34,8 @@ export function createProcessingOptions(source: Partial<ProcessingOptions> = {})
       ? source.cameraBrightnessMode as CameraBrightnessMode
       : "camera",
     cameraBrightness: percentage(source.cameraBrightness ?? 50),
+    // Los perfiles anteriores usan la cámara y no tienen expresión.
+    source: source.source === "veadotube" ? "veadotube" : "camera",
+    expression: source.expression ?? null,
   };
 }

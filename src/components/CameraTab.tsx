@@ -22,7 +22,7 @@ export function CameraTab({ profiles, runtime }: { profiles: ProfilesController;
   const brightnessMode = brightnessModes.find((mode) => mode.value === options.cameraBrightnessMode) ?? brightnessModes[0];
   const source = sources.find((item) => item.value === engine.source) ?? sources[0];
   const avatar = source.value === "veadotube";
-  const sourceLocked = runtime.operationBusy || runtime.modelSwitching || engine.state === "starting" || engine.state === "stopping";
+  const sourceLocked = runtime.operationBusy || runtime.sourceSwitching || runtime.modelSwitching || engine.state === "starting" || engine.state === "stopping";
   return <section className="panel-section">
     <div className="section-title"><Webcam size={18} /><h2>Fuente</h2></div>
     <div className="field-group">

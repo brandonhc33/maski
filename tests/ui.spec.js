@@ -2,16 +2,18 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
-async function mockTauri(page, { modelAvailable = true, withProfile = true, system: systemOverrides = {} } = {}) {
+async function mockTauri(page, { modelAvailable = true, withProfile = true, profile: profileOverrides = {}, profiles: extraProfiles = [], system: systemOverrides = {} } = {}) {
   await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
-  await page.addInitScript(({ modelAvailable, withProfile, systemOverrides }) => {
+  await page.addInitScript(({ modelAvailable, withProfile, profileOverrides, extraProfiles, systemOverrides }) => {
     const callbacks = new Map();
     const listeners = new Map();
     let nextId = 1;
     const frame = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#7451aa"/></svg>');
     const options = { mode: "image", color: "#7654d6", blurStrength: 50, detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65, brightness: 100, contrast: 100, backgroundId: "bg-0", mirrorCamera: false, mirrorBackground: false, prioritizeFrameRate: false, segmentationQuality: "auto", cameraBrightnessMode: "camera", cameraBrightness: 50 };
-    const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" };
-    let store = withProfile ? { version: 4, profiles: [profile], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" }
+    // Perfil de la versión 4, sin fuente ni expresión salvo que `profile` las
+    // añada; `profiles` crea otros a partir de él.
+    const profile = { ...options, id: "profile-1", name: "Reunión", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32", ...profileOverrides };
+    let store = withProfile ? { version: 4, profiles: [profile, ...extraProfiles.map((extra) => ({ ...profile, ...extra }))], activeProfileIds: { "/dev/video0": "profile-1" }, lastProfileId: "profile-1" }
       : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
     const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
@@ -119,6 +121,17 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
             setTimeout(() => window.__MASKI_TEST__.veadotube(next), 0);
             return engine;
           }
+          case "apply_profile_source": {
+            // Como set_source; el cliente sólo arranca o se suelta si cambia la fuente.
+            const changed = args.source !== engine.source;
+            engine = { ...engine, source: args.source };
+            if (changed) {
+              const next = args.source === "veadotube"
+                ? { connected: false, message: "Conectando con veadotube…", groups: [] } : { connected: false, message: "", groups: [] };
+              setTimeout(() => window.__MASKI_TEST__.veadotube(next), 0);
+            }
+            return engine;
+          }
           case "get_veadotube_expressions": return expressions;
           case "set_veadotube_expression": {
             if (window.__MASKI_TEST__.failNextExpression) {
@@ -136,7 +149,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
         }
       },
     };
-  }, { modelAvailable, withProfile, systemOverrides });
+  }, { modelAvailable, withProfile, profileOverrides, extraProfiles, systemOverrides });
 }
 
 async function assertWindowFits(page) {
@@ -523,6 +536,91 @@ test("las expresiones explican la conexión y agrupan varios nodos de veadotube"
   expect(calls.filter((call) => call.command === "set_veadotube_expression").map((call) => call.args)).toEqual([
     { group: "ropa", expression: "abrigo" },
   ]);
+});
+
+const savedProfile = (page) => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile);
+const appliedSources = (page) => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "apply_profile_source").map((call) => call.args));
+
+test("aplicar un perfil cambia de fuente en caliente y guarda la expresión elegida en Maski", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page, { profiles: [{ id: "profile-avatar", name: "Avatar", source: "veadotube", expression: { group: "mini", expression: "aaAAA! 2" } }] });
+  await page.goto("/");
+  const profile = page.getByRole("combobox", { name: "Perfil" });
+  await expect(profile).toHaveValue("profile-1");
+  // El perfil de la versión 4 usa la cámara, sin expresión, y así se guarda.
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", source: "camera", expression: null });
+  expect(await appliedSources(page)).toEqual([{ source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: null }]);
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen del video" });
+  await expect(source).toHaveValue("camera");
+  await profile.selectOption("profile-avatar");
+  await expect(source).toHaveValue("veadotube");
+  expect((await appliedSources(page)).at(-1)).toEqual({ source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: { group: "mini", expression: "aaAAA! 2" } });
+  // Rust la pone con la primera lista de estados.
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube({ ...payload, groups: [{ ...payload.groups[0], current: "aaAAA! 2" }] }), miniExpressions);
+  const grid = page.getByRole("group", { name: "Expresiones de veadotube" });
+  await expect(grid.getByRole("button", { name: "aaAAA! 2", exact: true })).toHaveAttribute("aria-pressed", "true");
+  // La elegida en Maski se autoguarda; un cambio hecho desde veadotube, no.
+  await grid.getByRole("button", { name: "aaAAA!", exact: true }).click();
+  await expect(grid.getByRole("button", { name: "aaAAA!", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-avatar", source: "veadotube", expression: { group: "mini", expression: "aaAAA!" } });
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube({ ...payload, groups: [{ ...payload.groups[0], current: "sin miniatura" }] }), miniExpressions);
+  await expect(grid.getByRole("button", { name: "sin miniatura" })).toHaveAttribute("aria-pressed", "true");
+  const saves = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length);
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(saves);
+  // Volver a «Reunión» vuelve a la cámara sin expresión; «Avatar» conserva la suya.
+  await profile.selectOption("profile-1");
+  await expect(source).toHaveValue("camera");
+  await expect(grid).toHaveCount(0);
+  expect((await appliedSources(page)).at(-1)).toEqual({ source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: null });
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", source: "camera", expression: null });
+  await profile.selectOption("profile-avatar");
+  await expect(source).toHaveValue("veadotube");
+  expect((await appliedSources(page)).at(-1).expression).toEqual({ group: "mini", expression: "aaAAA!" });
+  await assertWindowFits(page);
+  // En caliente: ni se detiene ni se vuelve a iniciar el motor.
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
+  expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
+  expect(calls.filter((call) => call.command === "set_source")).toHaveLength(0);
+});
+
+test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja la guardan", async ({ page }) => {
+  await mockTauri(page, { profile: { source: "veadotube", expression: { group: "mini", expression: "no-existe" } } });
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen del video" });
+  await expect(source).toHaveValue("veadotube");
+  expect(await appliedSources(page)).toEqual([{ source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: { group: "mini", expression: "no-existe" } }]);
+  // La expresión no está en este avatar: se avisa junto a las que hay y el
+  // perfil la conserva.
+  const missing = "La expresión «no-existe» del perfil no está en este avatar de veadotube.";
+  await page.evaluate(({ payload, message }) => window.__MASKI_TEST__.veadotube({ ...payload, message }), { payload: miniExpressions, message: missing });
+  await expect(page.getByRole("status").filter({ hasText: missing })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Expresiones de veadotube" }).getByRole("button")).toHaveCount(3);
+  await expect.poll(() => savedProfile(page)).toMatchObject({ source: "veadotube", expression: { group: "mini", expression: "no-existe" } });
+  // «Actualizar todo» no vuelve a aplicar la fuente ni la expresión.
+  await page.getByRole("button", { name: "Actualizar todo" }).click();
+  await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeEnabled();
+  expect(await appliedSources(page)).toHaveLength(1);
+  // El selector guarda la fuente en el perfil, sin tocar su expresión.
+  await source.selectOption("camera");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ source: "camera", expression: { group: "mini", expression: "no-existe" } });
+  // La bandeja cambia la fuente en Rust y la ventana la guarda al recibir el estado.
+  await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
+    state: "idle", source: "veadotube", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0,
+    latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido",
+  }));
+  await expect(source).toHaveValue("veadotube");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ source: "veadotube" });
+  // Iniciar no vuelve a aplicar el perfil: la fuente ya está en Rust.
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  expect(await appliedSources(page)).toHaveLength(1);
 });
 
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {

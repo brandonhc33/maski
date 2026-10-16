@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -64,6 +64,11 @@ export async function stopEngine(): Promise<EngineStatus> {
 /** Con el motor en marcha cambia en caliente; si no, se usa al iniciar. */
 export async function setSource(source: SourceKind, cameraPath: string, modelId: string | null): Promise<EngineStatus> {
   return isTauri ? invoke("set_source", { source, cameraPath, modelId }) : { ...mockEngine, source };
+}
+
+/** La fuente de un perfil; Rust pone su expresión con la primera lista de estados de veadotube. */
+export async function applyProfileSource(source: SourceKind, cameraPath: string, modelId: string | null, expression: PreferredExpression | null): Promise<EngineStatus> {
+  return isTauri ? invoke("apply_profile_source", { source, cameraPath, modelId, expression }) : { ...mockEngine, source };
 }
 
 export async function getVeadotubeExpressions(): Promise<VeadotubeExpressions> {
@@ -170,13 +175,13 @@ export async function deleteBackgroundImage(backgroundId: string): Promise<void>
 export async function getPreferences(): Promise<PreferencesStore> {
   return isTauri
     ? invoke("get_preferences")
-    : { version: 6, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
 export async function saveProfile(profile: CameraProfile): Promise<PreferencesStore> {
   if (!isTauri) {
     const saved = { ...profile, id: profile.id || `profile-${Date.now()}` };
-    return { version: 6, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
+    return { version: 7, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
   }
   return invoke("save_profile", { profile });
 }
@@ -184,7 +189,7 @@ export async function saveProfile(profile: CameraProfile): Promise<PreferencesSt
 export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
   return isTauri
     ? invoke("delete_profile", { profileId })
-    : { version: 6, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
 export async function exportDiagnostics(): Promise<string> {

@@ -1,13 +1,15 @@
 use crate::{
-    commands::{start_last_profile_impl, stop_engine_impl, toggle_standby_impl},
+    commands::{
+        set_tray_source_impl, start_last_profile_impl, stop_engine_impl, toggle_standby_impl,
+    },
     state::{AppState, TrayUi},
-    types::{EngineState, EngineStatus},
+    types::{EngineState, EngineStatus, SourceKind},
 };
 use std::sync::atomic::Ordering;
 use tauri::{
     App, AppHandle, Emitter, Manager,
     image::Image,
-    menu::{IconMenuItem, Menu, PredefinedMenuItem},
+    menu::{CheckMenuItem, IconMenuItem, Menu, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -16,6 +18,9 @@ const OPEN_ID: &str = "open-maski";
 const START_ID: &str = "start-camera";
 const STOP_ID: &str = "stop-camera";
 const STANDBY_ID: &str = "toggle-standby";
+const SOURCE_ID: &str = "source";
+const SOURCE_CAMERA_ID: &str = "source-camera";
+const SOURCE_VEADOTUBE_ID: &str = "source-veadotube";
 const QUIT_ID: &str = "quit-maski";
 
 pub fn setup(app: &mut App) -> tauri::Result<()> {
@@ -34,6 +39,25 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     let start = item(START_ID, "Iniciar", true, ActionIcon::Play)?;
     let standby = item(STANDBY_ID, "Pausar", false, ActionIcon::Pause)?;
     let stop = item(STOP_ID, "Detener", false, ActionIcon::Stop)?;
+    // Sólo cambia la fuente; las expresiones se eligen en la ventana.
+    let source_camera =
+        CheckMenuItem::with_id(app, SOURCE_CAMERA_ID, "Cámara", true, true, None::<&str>)?;
+    let source_veadotube = CheckMenuItem::with_id(
+        app,
+        SOURCE_VEADOTUBE_ID,
+        "veadotube",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let source = Submenu::with_id_and_icon(
+        app,
+        SOURCE_ID,
+        "Fuente",
+        true,
+        Some(action_icon(ActionIcon::Source)),
+    )?;
+    source.append_items(&[&source_camera, &source_veadotube])?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = item(QUIT_ID, "Salir", true, ActionIcon::Quit)?;
     let menu = Menu::with_items(
@@ -44,6 +68,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
             &start,
             &standby,
             &stop,
+            &source,
             &separator,
             &quit,
         ],
@@ -59,6 +84,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
             START_ID => run_camera_action(app, true),
             STOP_ID => run_camera_action(app, false),
             STANDBY_ID => toggle_standby(app),
+            SOURCE_CAMERA_ID => change_source(app, SourceKind::Camera),
+            SOURCE_VEADOTUBE_ID => change_source(app, SourceKind::Veadotube),
             QUIT_ID => quit_app(app),
             _ => {}
         })
@@ -79,6 +106,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         start,
         standby,
         stop,
+        source_camera,
+        source_veadotube,
         quit,
     });
     let engine = state
@@ -132,6 +161,25 @@ fn toggle_standby(app: &AppHandle) {
     });
 }
 
+fn change_source(app: &AppHandle, source: SourceKind) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let result = set_tray_source_impl(&app, &state, source);
+        // El menú ya cambió la marca al pulsar: vuelve a la fuente real si el
+        // cambio falló o la elegida ya estaba marcada.
+        let engine = state
+            .engine
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default();
+        sync_tray(&app, &state, &engine);
+        if result.is_err() {
+            show_main_window(&app);
+        }
+    });
+}
+
 fn quit_app(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -176,6 +224,13 @@ pub fn sync_tray(app: &AppHandle, state: &AppState, engine: &EngineStatus) {
             "Detener"
         });
         let _ = ui.stop.set_enabled(engine.state == EngineState::Running);
+        for (item, source) in [
+            (&ui.source_camera, SourceKind::Camera),
+            (&ui.source_veadotube, SourceKind::Veadotube),
+        ] {
+            let _ = item.set_checked(engine.source == source);
+            let _ = item.set_enabled(!transitioning);
+        }
         let _ = ui.quit.set_enabled(!transitioning);
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
@@ -197,6 +252,7 @@ enum ActionIcon {
     Play,
     Pause,
     Stop,
+    Source,
     Quit,
 }
 
@@ -207,6 +263,7 @@ fn action_icon(glyph: ActionIcon) -> Image<'static> {
         ActionIcon::Play => [67, 218, 126, 255],
         ActionIcon::Pause => [244, 166, 69, 255],
         ActionIcon::Stop => [239, 99, 118, 255],
+        ActionIcon::Source => [92, 200, 230, 255],
         ActionIcon::Quit => [176, 155, 216, 255],
     };
     let rgba = ::image::RgbaImage::from_fn(72, 72, |x, y| {
@@ -219,6 +276,14 @@ fn action_icon(glyph: ActionIcon) -> Image<'static> {
                 (5.0..19.0).contains(&y) && ((6.0..10.0).contains(&x) || (14.0..18.0).contains(&x))
             }
             ActionIcon::Stop => (6.0..18.0).contains(&x) && (6.0..18.0).contains(&y),
+            ActionIcon::Source => {
+                // Una webcam: lente con su anillo sobre un pie.
+                let radius = ((x - 12.0).powi(2) + (y - 10.0).powi(2)).sqrt();
+                (5.0..7.0).contains(&radius)
+                    || radius < 2.5
+                    || ((11.0..13.0).contains(&x) && (16.0..18.0).contains(&y))
+                    || ((18.0..20.0).contains(&y) && (7.0..17.0).contains(&x))
+            }
             ActionIcon::Open => {
                 ((4.0..20.0).contains(&x) && ((5.0..7.0).contains(&y) || (17.0..19.0).contains(&y)))
                     || ((5.0..19.0).contains(&y)

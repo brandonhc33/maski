@@ -8,12 +8,15 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, AtomicU64},
 };
-use tauri::menu::IconMenuItem;
+use tauri::menu::{CheckMenuItem, IconMenuItem};
 
 pub struct TrayUi {
     pub start: IconMenuItem<tauri::Wry>,
     pub standby: IconMenuItem<tauri::Wry>,
     pub stop: IconMenuItem<tauri::Wry>,
+    /// Submenú «Fuente»: la marcada es `EngineStatus::source`.
+    pub source_camera: CheckMenuItem<tauri::Wry>,
+    pub source_veadotube: CheckMenuItem<tauri::Wry>,
     pub quit: IconMenuItem<tauri::Wry>,
 }
 
@@ -28,7 +31,8 @@ pub struct AppState {
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub service: Mutex<Option<ServiceHandle>>,
-    /// Fuente elegida en esta sesión; los perfiles la guardarán en V3.3.
+    /// Fuente elegida; el selector y la bandeja la guardan también en el
+    /// perfil activo y aplicar un perfil la cambia.
     pub source: Mutex<SourceKind>,
     /// Cliente de la API de veadotube: existe mientras la fuente elegida es
     /// veadotube, con o sin el motor en marcha.

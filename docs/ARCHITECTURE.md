@@ -82,7 +82,8 @@ ver el escritorio. El diagnóstico y sus límites están en
 
 - `useEngine`: dispositivos, modelos, comandos de motor y suscripciones a eventos.
 - `useProfiles`: captura, efectos y persistencia por cámara; utiliza un único
-  constructor `createProcessingOptions` para cargar y normalizar los ajustes.
+  constructor `createProcessingOptions` para cargar y normalizar los ajustes,
+  también la fuente y la expresión de veadotube de cada perfil.
 - `useBackgrounds`: importación, selección y eliminación de fondos.
 - `App.tsx`: distribución y navegación entre Fondo / Recorte / Cámara.
 
@@ -385,6 +386,14 @@ elegir antes de iniciar), y se suelta al volver a la cámara.
   instantánea distinta (también la primera) desde el hilo del cliente, justo
   después de guardarla, así el último aviso siempre es la actual. `set_state`
   sólo acepta un estado de la lista actual.
+- **Expresión del perfil**: `prefer_state(nodo, estado)` la deja pendiente,
+  también sin conexión, hasta que llega la primera lista de estados de ese
+  nodo. Entonces manda `set` si existe y no es la actual; si no existe (o no
+  hay ese nodo), la instantánea lo indica y la pestaña Cámara avisa de que no
+  está en el avatar. Un `set` posterior o otra preferencia la sustituyen y
+  `None` la olvida. Se resuelve una sola vez: al reiniciar veadotube (mini 2.2
+  vuelve a su primer estado) no se repone, y el aviso se borra al perder la
+  conexión.
 
 ## Estado y comunicación con React
 
@@ -398,9 +407,11 @@ React llama comandos de baja frecuencia:
   cambia en caliente y responde cuando la nueva sustituye a la anterior; si
   falla, la elección no cambia. Sin motor se usa al iniciar. Al volver a la
   cámara valida la webcam y carga el modelo fuera del servicio, como al
-  cambiar de modelo. La elección vive en `AppState::source` durante la
-  sesión (los perfiles la guardarán en V3.3) y arranca o suelta el cliente
-  de la API de veadotube.
+  cambiar de modelo. La elección vive en `AppState::source` y arranca o
+  suelta el cliente de la API de veadotube.
+- `apply_profile_source`: lo mismo al aplicar un perfil, y deja su expresión
+  pendiente en el cliente (ver «Cliente de veadotube»); sin expresión olvida
+  la de otro perfil.
 - `get_veadotube_expressions` y `set_veadotube_expression`: expresiones de
   veadotube (ver «Cliente de veadotube») y cambio de una de ellas; el cambio
   llega por evento cuando veadotube lo confirma (~100 ms).
@@ -420,13 +431,32 @@ muestra el de la conexión: «Avatar publicado en … · esperando consumidor» 
 selector «Origen del video» y desactiva los ajustes que no se aplican al
 avatar (brillo de la webcam, brillo y contraste de imagen y Fluidez).
 
+**Perfiles**: cada perfil guarda su fuente (`source`, Cámara en los
+anteriores a la versión 7) y su expresión preferida (`expression`: `group`,
+el id del nodo, y `expression`, el del estado; ninguna en los anteriores).
+La preferida es la última elegida en la cuadrícula de Maski, autoguardada
+como el resto de ajustes; los cambios hechos desde veadotube no la cambian.
+La fuente se guarda al cambiarla en el selector o en la bandeja: el perfil
+adopta cada cambio de `EngineStatus.source`, salvo mientras se aplica la de
+un perfil o si el cambio falló, que conserva la suya. Aplicar un perfil (al
+elegirlo, al cambiar de cámara, al borrar el activo y al abrir Maski, pero
+no con «Actualizar todo») llama a `apply_profile_source` con su fuente y su
+expresión; con el motor en marcha cambia en caliente.
+
+**Bandeja**: el submenú «Fuente» marca la fuente actual y sólo la cambia,
+con la lógica de `set_source`: para volver a la cámara usa la cámara y el
+modelo del perfil activo (`preferences::last_active`, el último guardado) y
+guarda la elección en ese perfil. «Iniciar» aplica ese perfil entero: sus
+efectos, su fuente y su expresión.
+
 Con la fuente veadotube, bajo «Origen del video» aparece la cuadrícula
 «Expresión» (`ExpressionGrid`) con la miniatura y el nombre de cada estado del
 avatar; un clic llama a `set_veadotube_expression` y la expresión queda
 marcada cuando llega el aviso. Si veadotube completo expone varios nodos
 `stateEvents`, cada uno es un grupo con su nombre. Sin conexión muestra la
 causa y qué hacer: no abierto, servidor WebSocket desactivado, conectando,
-conexión perdida (reintenta cada segundo) o avatar sin expresiones. Rust
+conexión perdida (reintenta cada segundo) o avatar sin expresiones; con
+conexión, la expresión del perfil que no está en el avatar. Rust
 publica `veadotube-expressions-changed` con cada instantánea del cliente
 (miniaturas como URL `data:` de PNG, ~56 KB con las dos de la prueba) y con el
 estado vacío al soltar el cliente; `useEngine` descarta la respuesta de

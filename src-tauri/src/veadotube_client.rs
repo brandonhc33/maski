@@ -15,6 +15,11 @@
 //! comando (un `eventfd` que despierta `set_state`) o a la siguiente búsqueda
 //! de instancia, así un `set` sale al momento sin despertar el hilo cada pocos
 //! milisegundos.
+//!
+//! La expresión de un perfil (`prefer_state`) queda pendiente hasta que llega
+//! la primera lista de estados de su nodo: entonces se pone si existe en el
+//! avatar o se recuerda para avisar de que no está. Un `set` posterior la
+//! sustituye.
 use crate::{
     types::{Expression, ExpressionGroup, VeadotubeExpressions},
     veadotube,
@@ -131,6 +136,8 @@ pub(crate) struct ClientSnapshot {
     pub instance: Option<String>,
     /// Vacío mientras no hay conexión.
     pub nodes: Vec<StateNode>,
+    /// Estado preferido que no estaba en el avatar conectado.
+    pub missing: Option<String>,
 }
 
 impl Default for ClientSnapshot {
@@ -139,6 +146,7 @@ impl Default for ClientSnapshot {
             state: ClientState::NotFound,
             instance: None,
             nodes: Vec::new(),
+            missing: None,
         }
     }
 }
@@ -181,7 +189,9 @@ pub(crate) fn expressions(snapshot: Option<&ClientSnapshot>) -> VeadotubeExpress
         ClientState::Connected if groups.iter().all(|group| group.expressions.is_empty()) => {
             "El avatar de veadotube no tiene expresiones.".into()
         }
-        ClientState::Connected => String::new(),
+        ClientState::Connected => snapshot.missing.as_ref().map_or_else(String::new, |state| {
+            format!("La expresión «{state}» del perfil no está en este avatar de veadotube.")
+        }),
     };
     VeadotubeExpressions {
         connected: snapshot.state == ClientState::Connected,
@@ -191,8 +201,29 @@ pub(crate) fn expressions(snapshot: Option<&ClientSnapshot>) -> VeadotubeExpress
 }
 
 enum Command {
-    Set { node: String, state: String },
+    Set {
+        node: String,
+        state: String,
+    },
+    /// `(nodo, estado)` del perfil; `None` olvida el pendiente.
+    Prefer(Option<(String, String)>),
     Quit,
+}
+
+/// Expresión del perfil a la espera de la lista de su nodo.
+#[derive(Default)]
+struct Preference {
+    pending: Option<(String, String)>,
+    /// Se avisa hasta otra elección o hasta perder la conexión.
+    missing: Option<String>,
+}
+
+impl Preference {
+    /// Una elección nueva (del perfil o de Maski) sustituye a la anterior.
+    fn replace(&mut self, pending: Option<(String, String)>) {
+        self.pending = pending;
+        self.missing = None;
+    }
 }
 
 pub(crate) struct VeadotubeClient {
@@ -240,6 +271,19 @@ impl VeadotubeClient {
             .lock()
             .map(|snapshot| snapshot.clone())
             .unwrap_or_default()
+    }
+
+    /// Expresión de un perfil: se pone en cuanto llega la lista de estados de
+    /// `node` (al momento si ya está) si existe y no es la actual; si no
+    /// existe, la instantánea lo indica. `None` olvida la pendiente.
+    pub(crate) fn prefer_state(&self, preferred: Option<(&str, &str)>) -> Result<(), String> {
+        self.commands
+            .send(Command::Prefer(
+                preferred.map(|(node, state)| (node.into(), state.into())),
+            ))
+            .map_err(|_| "El cliente de veadotube terminó".to_string())?;
+        let _ = self.waker.write(1);
+        Ok(())
     }
 
     /// Deja `state` como único estado del nodo. veadotube no responde a
@@ -332,6 +376,7 @@ fn run(
     mut publisher: Publisher,
 ) {
     let mut thumbnails = Thumbnails::default();
+    let mut preference = Preference::default();
     let mut session: Option<Session> = None;
     let mut target = None;
     let mut checked_at: Option<Instant> = None;
@@ -346,12 +391,14 @@ fn run(
         let wanted: Option<Target> = target
             .as_ref()
             .and_then(|(id, server)| server.map(|server| (id.clone(), server)));
-        // Otra instancia más reciente, otro puerto o ninguna.
+        // Otra instancia más reciente, otro puerto o ninguna. El aviso de la
+        // expresión del perfil es del avatar que se suelta.
         if session
             .as_ref()
             .is_some_and(|active| Some(&active.target) != wanted.as_ref())
         {
             session = None;
+            preference.missing = None;
         }
         match (&target, &wanted) {
             (Some((id, _)), None) => {
@@ -382,9 +429,11 @@ fn run(
                                     state: ClientState::Connecting,
                                     instance: Some(wanted.0.clone()),
                                     nodes: Vec::new(),
+                                    missing: None,
                                 });
                             }
-                            match Session::connect(wanted.clone(), commands, waker) {
+                            match Session::connect(wanted.clone(), commands, waker, &mut preference)
+                            {
                                 Ok(new) => {
                                     failure = None;
                                     session = Some(new);
@@ -403,17 +452,18 @@ fn run(
             };
         }
         match session.as_mut() {
-            Some(active) => match active.step(commands, &mut thumbnails) {
+            Some(active) => match active.step(commands, &mut thumbnails, &mut preference) {
                 Step::Continue => {}
                 Step::Quit => return,
                 Step::Lost(reason) => {
                     failure = Some((active.target.clone(), Instant::now(), reason.clone()));
                     state = ClientState::Disconnected(reason);
                     session = None;
+                    preference.missing = None;
                 }
             },
             // Sin conexión no hay a quién mandar el estado.
-            None if quit_requested(commands) => return,
+            None if quit_requested(commands, &mut preference) => return,
             None => {}
         }
         publisher.publish(ClientSnapshot {
@@ -426,6 +476,7 @@ fn run(
                 .as_ref()
                 .map(|active| active.snapshot_nodes(&thumbnails))
                 .unwrap_or_default(),
+            missing: preference.missing.clone(),
         });
         wait(
             session
@@ -439,11 +490,13 @@ fn run(
     }
 }
 
-/// Vacía los comandos; los `set` se descartan.
-fn quit_requested(commands: &Receiver<Command>) -> bool {
+/// Vacía los comandos: los `set` se descartan (aunque sustituyen a la
+/// expresión del perfil) y la del perfil queda pendiente.
+fn quit_requested(commands: &Receiver<Command>, preference: &mut Preference) -> bool {
     loop {
         match commands.try_recv() {
-            Ok(Command::Set { .. }) => {}
+            Ok(Command::Set { .. }) => preference.replace(None),
+            Ok(Command::Prefer(pending)) => preference.replace(pending),
             Ok(Command::Quit) | Err(TryRecvError::Disconnected) => return true,
             Err(TryRecvError::Empty) => return false,
         }
@@ -483,6 +536,8 @@ struct Node {
     id: String,
     name: String,
     states: Vec<StateEntry>,
+    /// Llegó al menos una lista de estados.
+    listed: bool,
     current: Option<String>,
     relisted_at: Option<Instant>,
 }
@@ -549,6 +604,8 @@ enum Step {
 struct Session {
     target: Target,
     socket: WebSocket<TcpStream>,
+    /// Llegó la lista de nodos.
+    listed: bool,
     nodes: Vec<Node>,
     /// `(nodo, estado)` cuya miniatura falta.
     queue: VecDeque<(String, String)>,
@@ -564,6 +621,7 @@ impl Session {
         target: Target,
         commands: &Receiver<Command>,
         waker: &EventFd,
+        preference: &mut Preference,
     ) -> Result<Self, Option<String>> {
         let address = target.1;
         let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
@@ -592,7 +650,7 @@ impl Session {
                     return Err(Some(reason));
                 }
                 Err(HandshakeError::Interrupted(pending)) => {
-                    if quit_requested(commands) {
+                    if quit_requested(commands, preference) {
                         return Err(None);
                     }
                     let remaining = HANDSHAKE_TIMEOUT.saturating_sub(started.elapsed());
@@ -612,6 +670,7 @@ impl Session {
         let mut session = Self {
             target,
             socket,
+            listed: false,
             nodes: Vec::new(),
             queue: VecDeque::new(),
             in_flight: None,
@@ -622,14 +681,24 @@ impl Session {
         Ok(session)
     }
 
-    fn step(&mut self, commands: &Receiver<Command>, thumbnails: &mut Thumbnails) -> Step {
+    fn step(
+        &mut self,
+        commands: &Receiver<Command>,
+        thumbnails: &mut Thumbnails,
+        preference: &mut Preference,
+    ) -> Step {
         if let Err(reason) = self.flush().and_then(|()| self.read_all(thumbnails)) {
             return Step::Lost(reason);
         }
         loop {
             let result = match commands.try_recv() {
                 Ok(Command::Set { node, state }) => {
+                    preference.replace(None);
                     self.send_to(&node, json!({ "event": "set", "state": state }))
+                }
+                Ok(Command::Prefer(pending)) => {
+                    preference.replace(pending);
+                    Ok(())
                 }
                 Ok(Command::Quit) | Err(TryRecvError::Disconnected) => return Step::Quit,
                 Err(TryRecvError::Empty) => break,
@@ -639,7 +708,8 @@ impl Session {
             }
         }
         let result = self
-            .refresh()
+            .apply_preference(preference)
+            .and_then(|()| self.refresh())
             .and_then(|()| self.request_thumbnail(thumbnails));
         match result {
             Ok(()) => Step::Continue,
@@ -686,6 +756,7 @@ impl Session {
     fn handle(&mut self, incoming: Incoming, thumbnails: &mut Thumbnails) -> Result<(), String> {
         match incoming {
             Incoming::Nodes(entries) => {
+                self.listed = true;
                 let mut previous = std::mem::take(&mut self.nodes);
                 for (id, name) in entries {
                     if let Some(index) = previous.iter().position(|node| node.id == id) {
@@ -700,6 +771,7 @@ impl Session {
                         id,
                         name,
                         states: Vec::new(),
+                        listed: false,
                         current: None,
                         relisted_at: None,
                     });
@@ -727,6 +799,7 @@ impl Session {
                     }
                 }
                 self.nodes[index].states = states;
+                self.nodes[index].listed = true;
                 let referenced = self
                     .nodes
                     .iter()
@@ -781,6 +854,34 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Resuelve la expresión del perfil con la primera lista de su nodo: la
+    /// pone si existe y no es la actual, o la recuerda como inexistente.
+    fn apply_preference(&mut self, preference: &mut Preference) -> Result<(), String> {
+        let Some((node, state)) = &preference.pending else {
+            return Ok(());
+        };
+        if !self.listed {
+            return Ok(());
+        }
+        let known = self.nodes.iter().find(|known| known.id == *node);
+        if known.is_some_and(|known| !known.listed) {
+            return Ok(());
+        }
+        let exists = known.is_some_and(|known| known.states.iter().any(|entry| entry.id == *state));
+        let current = known.is_some_and(|known| known.current.as_ref() == Some(state));
+        let Some((node, state)) = preference.pending.take() else {
+            return Ok(());
+        };
+        if !exists {
+            preference.missing = Some(state);
+            return Ok(());
+        }
+        if current {
+            return Ok(());
+        }
+        self.send_to(&node, json!({ "event": "set", "state": state }))
     }
 
     fn refresh(&mut self) -> Result<(), String> {
@@ -1394,21 +1495,26 @@ mod tests {
         }
 
         fn thumb_requests(&self, state: &str) -> usize {
+            self.requests("thumb")
+                .iter()
+                .filter(|requested| *requested == state)
+                .count()
+        }
+
+        /// Estado de cada petición `event` recibida, en orden.
+        fn requests(&self, event: &str) -> Vec<String> {
             self.shared
                 .received
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|message| {
-                    message
-                        .strip_prefix("nodes:")
-                        .and_then(|body| serde_json::from_str::<Value>(body).ok())
-                        .is_some_and(|message| {
-                            message["payload"]["event"] == "thumb"
-                                && message["payload"]["state"] == state
-                        })
+                .filter_map(|message| {
+                    let message: Value =
+                        serde_json::from_str(message.strip_prefix("nodes:")?).ok()?;
+                    (message["payload"]["event"] == event)
+                        .then(|| message["payload"]["state"].as_str().map(String::from))?
                 })
-                .count()
+                .collect()
         }
     }
 
@@ -1722,6 +1828,78 @@ mod tests {
     }
 
     #[test]
+    fn sets_the_profile_expression_once_with_the_first_state_list() {
+        let directory = TempDirectory::new();
+        let client = VeadotubeClient::start(Some(directory.0.clone()), |_| {}).unwrap();
+        // veadotube cerrado: el perfil espera, y uno posterior lo sustituye.
+        client.prefer_state(Some(("mini", "aaAAA!"))).unwrap();
+        client.prefer_state(Some(("mini", "aaAAA! 2"))).unwrap();
+        wait_for(&client, "sin veadotube", |snapshot| {
+            snapshot.state == ClientState::NotFound
+        });
+        let states = || {
+            vec![
+                state("aaAAA!", "a-0", Vec::new()),
+                state("aaAAA! 2", "b-0", Vec::new()),
+            ]
+        };
+        let fake = FakeVeadotube::start(&directory, "mini", 1, "mini", states());
+        let snapshot = wait_for(&client, "expresión del perfil", |snapshot| {
+            current(snapshot) == Some("aaAAA! 2")
+        });
+        assert_eq!(expressions(Some(&snapshot)).message, "");
+        assert_eq!(fake.requests("set"), ["aaAAA! 2"]);
+
+        // Ya es la actual: no se reenvía.
+        client.prefer_state(Some(("mini", "aaAAA! 2"))).unwrap();
+        // No está en el avatar, ni en otro nodo: se avisa sin cambiarla.
+        for (node, state) in [("mini", "no-existe"), ("ropa", "aaAAA!")] {
+            client.prefer_state(Some((node, state))).unwrap();
+            let snapshot = wait_for(&client, "aviso", |snapshot| {
+                snapshot.missing.as_deref() == Some(state)
+            });
+            assert_eq!(
+                expressions(Some(&snapshot)).message,
+                format!("La expresión «{state}» del perfil no está en este avatar de veadotube.")
+            );
+            assert_eq!(current(&snapshot), Some("aaAAA! 2"));
+        }
+        // Una elección en Maski quita el aviso.
+        client.set_state("mini", "aaAAA!").unwrap();
+        let snapshot = wait_for(&client, "elección en Maski", |snapshot| {
+            current(snapshot) == Some("aaAAA!")
+        });
+        assert_eq!(snapshot.missing, None);
+        assert_eq!(fake.requests("set"), ["aaAAA! 2", "aaAAA!"]);
+
+        // El aviso es del avatar conectado y el perfil ya se aplicó: con otra
+        // instancia (o veadotube reiniciado, que vuelve a su primer estado)
+        // ni se avisa ni se repone.
+        client.prefer_state(Some(("mini", "no-existe"))).unwrap();
+        wait_for(&client, "aviso", |snapshot| snapshot.missing.is_some());
+        let restarted = FakeVeadotube::start(&directory, "mini", 2, "mini", states());
+        let snapshot = wait_for(&client, "instancia nueva", |snapshot| {
+            snapshot.instance.as_deref() == Some(restarted.instance())
+                && current(snapshot) == Some("aaAAA!")
+        });
+        assert_eq!(snapshot.missing, None);
+        drop(fake);
+        // Sin expresión olvida la pendiente de otro perfil.
+        restarted.drop_connections();
+        wait_for(&client, "corte", |snapshot| {
+            matches!(snapshot.state, ClientState::Disconnected(_))
+        });
+        client.prefer_state(Some(("mini", "aaAAA! 2"))).unwrap();
+        client.prefer_state(None).unwrap();
+        wait_for(&client, "reconexión", |snapshot| {
+            restarted.connections() == 2 && current(snapshot) == Some("aaAAA!")
+        });
+        thread::sleep(Duration::from_millis(100));
+        assert!(restarted.requests("set").is_empty());
+        assert_eq!(client.snapshot().missing, None);
+    }
+
+    #[test]
     fn reconnects_to_the_newest_instance_and_after_a_drop() {
         let directory = TempDirectory::new();
         let first = FakeVeadotube::start(
@@ -1836,6 +2014,7 @@ mod tests {
             state,
             instance: Some("mini-0000000000000001-000003e9".into()),
             nodes,
+            missing: None,
         };
         for (client, expected) in [
             (ClientState::NotFound, "Abre veadotube"),
@@ -1920,7 +2099,7 @@ mod tests {
         let started = Instant::now();
         // La hora de cada aviso: sondear la instantánea añadiría su periodo.
         let (changes, changed) = mpsc::channel();
-        let client = VeadotubeClient::start(directory, move |snapshot| {
+        let client = VeadotubeClient::start(directory.clone(), move |snapshot| {
             let current = current(snapshot).map(String::from);
             let _ = changes.send((Instant::now(), current));
         })
@@ -1978,6 +2157,31 @@ mod tests {
         let node = &snapshot.nodes[0];
         let original = node.current.clone().unwrap();
         if let Some(other) = node.states.iter().find(|state| state.id != original) {
+            // Como al aplicar un perfil al abrir Maski: un cliente nuevo con
+            // la expresión pendiente desde antes de conectar.
+            let started = Instant::now();
+            let profile = VeadotubeClient::start(directory.clone(), |_| {}).unwrap();
+            profile.prefer_state(Some((&node.id, &other.id))).unwrap();
+            wait_for(&profile, "expresión del perfil", |snapshot| {
+                current(snapshot) == Some(other.id.as_str())
+            });
+            eprintln!(
+                "expresión del perfil puesta {} ms después de arrancar el cliente",
+                started.elapsed().as_millis()
+            );
+            profile
+                .prefer_state(Some((&node.id, "maski-no-existe")))
+                .unwrap();
+            let missing = wait_for(&profile, "expresión inexistente", |snapshot| {
+                snapshot.missing.is_some()
+            });
+            eprintln!("aviso: {}", expressions(Some(&missing)).message);
+            assert_eq!(current(&missing), Some(other.id.as_str()));
+            drop(profile);
+            client.set_state(&node.id, &original).unwrap();
+            wait_for(&client, "vuelta a la original", |snapshot| {
+                current(snapshot) == Some(original.as_str())
+            });
             let mut latencies = Vec::new();
             for target in [&other.id, &original].repeat(3) {
                 while changed.try_recv().is_ok() {}

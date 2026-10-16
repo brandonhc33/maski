@@ -1,3 +1,4 @@
+use crate::types::SourceKind;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -7,7 +8,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-const PREFERENCES_VERSION: u32 = 6;
+const PREFERENCES_VERSION: u32 = 7;
 
 fn default_tone() -> u8 {
     100
@@ -65,6 +66,17 @@ fn default_camera_brightness() -> u8 {
     50
 }
 
+/// Ids de veadotube: los mismos límites que acepta su cliente.
+const MAX_EXPRESSION_TEXT: usize = 256;
+
+/// Expresión preferida de veadotube: el estado `expression` del nodo
+/// `stateEvents` `group` (en mini, el nodo `mini`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferredExpression {
+    pub group: String,
+    pub expression: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraProfile {
@@ -111,6 +123,13 @@ pub struct CameraProfile {
     /// Porcentaje del rango de la cámara para el modo manual.
     #[serde(default = "default_camera_brightness")]
     pub camera_brightness: u8,
+    /// Los perfiles anteriores usan la cámara.
+    #[serde(default)]
+    pub source: SourceKind,
+    /// La última elegida en Maski; al aplicar el perfil se pone si existe en
+    /// el avatar.
+    #[serde(default)]
+    pub expression: Option<PreferredExpression>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +218,13 @@ fn validate(profile: &CameraProfile) -> Result<(), String> {
     if !(50..=150).contains(&profile.brightness) || !(50..=150).contains(&profile.contrast) {
         return Err("El brillo y el contraste deben estar entre 50% y 150%".into());
     }
+    if profile.expression.as_ref().is_some_and(|preferred| {
+        [&preferred.group, &preferred.expression]
+            .iter()
+            .any(|text| text.is_empty() || text.len() > MAX_EXPRESSION_TEXT)
+    }) {
+        return Err("La expresión guardada de veadotube no es válida".into());
+    }
     Ok(())
 }
 
@@ -260,17 +286,36 @@ pub fn delete(app: &AppHandle, profile_id: &str) -> Result<PreferencesStore, Str
     Ok(store)
 }
 
+impl PreferencesStore {
+    /// El perfil que usa la bandeja: el último guardado o, si no, el primero.
+    fn last_active_mut(&mut self) -> Option<&mut CameraProfile> {
+        let index = self
+            .last_profile_id
+            .as_deref()
+            .and_then(|id| self.profiles.iter().position(|profile| profile.id == id))
+            .unwrap_or(0);
+        self.profiles.get_mut(index)
+    }
+}
+
 pub fn last_active(app: &AppHandle) -> Result<CameraProfile, String> {
-    let store = load(app)?;
-    store
-        .last_profile_id
-        .as_deref()
-        .and_then(|id| store.profiles.iter().find(|profile| profile.id == id))
-        .or_else(|| store.profiles.first())
-        .cloned()
+    load(app)?
+        .last_active_mut()
+        .map(|profile| profile.clone())
         .ok_or_else(|| {
             "Abre Maski y guarda al menos un perfil antes de activarlo desde el tray".to_string()
         })
+}
+
+/// La fuente elegida en la bandeja se guarda en su perfil, como el
+/// autoguardado de la ventana.
+pub fn save_last_active_source(app: &AppHandle, source: SourceKind) -> Result<(), String> {
+    let mut store = load(app)?;
+    match store.last_active_mut() {
+        Some(profile) if profile.source != source => profile.source = source,
+        _ => return Ok(()),
+    }
+    write(app, &store)
 }
 
 #[cfg(test)]
@@ -285,13 +330,12 @@ mod tests {
         assert!(store.active_profile_ids.is_empty());
     }
 
-    #[test]
-    fn rejects_invalid_capture_formats() {
-        let profile = CameraProfile {
-            id: String::new(),
+    fn profile(id: &str) -> CameraProfile {
+        CameraProfile {
+            id: id.into(),
             name: "Reunión".into(),
             camera_path: "/dev/video0".into(),
-            width: 0,
+            width: 1280,
             height: 720,
             fps: 30,
             model_id: "model".into(),
@@ -315,8 +359,38 @@ mod tests {
             segmentation_quality: SegmentationQuality::Auto,
             camera_brightness_mode: CameraBrightnessMode::Camera,
             camera_brightness: 50,
-        };
+            source: SourceKind::Camera,
+            expression: None,
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_capture_formats() {
+        let mut profile = profile("");
+        assert!(validate(&profile).is_ok());
+        profile.width = 0;
         assert!(validate(&profile).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_or_oversized_expressions() {
+        let mut profile = profile("");
+        for (group, expression, valid) in [
+            ("mini", "aaAAA!", true),
+            ("", "aaAAA!", false),
+            ("mini", "", false),
+            ("mini", &"x".repeat(MAX_EXPRESSION_TEXT + 1), false),
+        ] {
+            profile.expression = Some(PreferredExpression {
+                group: group.into(),
+                expression: expression.into(),
+            });
+            assert_eq!(
+                validate(&profile).is_ok(),
+                valid,
+                "{group:?} {expression:?}"
+            );
+        }
     }
 
     #[test]
@@ -350,6 +424,8 @@ mod tests {
         assert_eq!(profile.segmentation_quality, SegmentationQuality::Auto);
         assert_eq!(profile.camera_brightness_mode, CameraBrightnessMode::Camera);
         assert_eq!(profile.camera_brightness, 50);
+        assert_eq!(profile.source, SourceKind::Camera);
+        assert_eq!(profile.expression, None);
 
         profile.mirror_standby_background = true;
         profile.mirror_composition = true;
@@ -363,6 +439,47 @@ mod tests {
         assert!(restored.mirror_composition);
         assert!(restored.mirror_camera);
         assert!(!restored.mirror_background);
+    }
+
+    #[test]
+    fn profiles_keep_their_source_and_preferred_expression() {
+        let mut profile = profile("profile-1");
+        profile.source = SourceKind::Veadotube;
+        profile.expression = Some(PreferredExpression {
+            group: "mini".into(),
+            expression: "aaAAA! 2".into(),
+        });
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert_eq!(saved["source"], "veadotube");
+        assert_eq!(
+            saved["expression"],
+            serde_json::json!({ "group": "mini", "expression": "aaAAA! 2" })
+        );
+        let restored: CameraProfile = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.source, SourceKind::Veadotube);
+        assert_eq!(restored.expression, profile.expression);
+        // Una fuente desconocida no se confunde con la cámara.
+        let mut unknown = serde_json::to_value(&profile).unwrap();
+        unknown["source"] = "ventana".into();
+        assert!(serde_json::from_value::<CameraProfile>(unknown).is_err());
+    }
+
+    #[test]
+    fn the_tray_uses_and_updates_the_last_saved_profile() {
+        let mut store = PreferencesStore {
+            profiles: vec![profile("profile-1"), profile("profile-2")],
+            last_profile_id: Some("profile-2".into()),
+            ..PreferencesStore::default()
+        };
+        store.last_active_mut().unwrap().source = SourceKind::Veadotube;
+        assert_eq!(store.profiles[0].source, SourceKind::Camera);
+        assert_eq!(store.profiles[1].source, SourceKind::Veadotube);
+        // Sin último perfil (o si se borró), el primero.
+        for last in [None, Some("borrado".to_string())] {
+            store.last_profile_id = last;
+            assert_eq!(store.last_active_mut().unwrap().id, "profile-1");
+        }
+        assert!(PreferencesStore::default().last_active_mut().is_none());
     }
 
     #[test]

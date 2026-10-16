@@ -1,0 +1,24 @@
+== ejecución 1 (17:38:41)
+
+Some("mini-08df2bc485021c8f-0005095b"): estados y miniaturas en 257 ms
+evento de expresiones: 55571 bytes
+nodo "mini" ("avatar state"), actual Some("aaAAA!")
+  "aaAAA!": 128×129, PNG de 6794 bytes
+  "aaAAA! 2": 139×126, PNG de 34692 bytes
+expresión del perfil puesta 197 ms después de arrancar el cliente
+aviso: La expresión «maski-no-existe» del perfil no está en este avatar de veadotube.
+set → peek (ms): [66.4, 99.8, 100.0, 100.0, 99.9, 99.9]
+test veadotube_client::tests::follows_a_running_veadotube ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 2.92s
+== ejecución 2 (17:38:44)
+
+Some("mini-08df2bc485021c8f-0005095b"): estados y miniaturas en 237 ms
+evento de expresiones: 55571 bytes
+nodo "mini" ("avatar state"), actual Some("aaAAA!")
+  "aaAAA!": 128×129, PNG de 6794 bytes
+  "aaAAA! 2": 139×126, PNG de 34692 bytes
+expresión del perfil puesta 197 ms después de arrancar el cliente
+aviso: La expresión «maski-no-existe» del perfil no está en este avatar de veadotube.
+set → peek (ms): [97.8, 100.0, 99.9, 99.9, 99.9, 99.9]
+test veadotube_client::tests::follows_a_running_veadotube ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 2.93s

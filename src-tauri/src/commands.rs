@@ -5,8 +5,8 @@ use crate::{
     models::{self, ModelDescriptor},
     pipeline::{BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings},
     preferences::{
-        self, CameraBrightnessMode, CameraProfile, PreferencesStore, SegmentationQuality,
-        VideoResolution,
+        self, CameraBrightnessMode, CameraProfile, PreferencesStore, PreferredExpression,
+        SegmentationQuality, VideoResolution,
     },
     service::{self, OutputConfig, ServiceConfig, SourceConfig},
     state::AppState,
@@ -693,6 +693,83 @@ fn set_source_impl(
         .engine_operation
         .lock()
         .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    set_source_locked(app, state, source, camera_path, model_id)
+}
+
+/// Aplica la fuente de un perfil y deja su expresión pendiente hasta la
+/// primera lista de estados de veadotube (ver `prefer_expression`).
+#[tauri::command]
+pub async fn apply_profile_source(
+    source: SourceKind,
+    camera_path: String,
+    model_id: Option<String>,
+    expression: Option<PreferredExpression>,
+    app: AppHandle,
+) -> Result<EngineStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .engine_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+        let status = set_source_locked(&app, &state, source, camera_path, model_id)
+            .inspect_err(|error| crate::diagnostics::record_error(error))?;
+        prefer_expression(&state, source, expression.as_ref());
+        Ok(status)
+    })
+    .await
+    .map_err(|error| format!("El cambio de fuente se interrumpió: {error}"))?
+}
+
+/// La bandeja sólo cambia la fuente: vuelve a la cámara con la cámara y el
+/// modelo del perfil activo y guarda la elección en él, como el autoguardado
+/// de la ventana.
+pub(crate) fn set_tray_source_impl(
+    app: &AppHandle,
+    state: &AppState,
+    source: SourceKind,
+) -> Result<EngineStatus, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    let profile = preferences::last_active(app).ok();
+    let selected_camera = state
+        .engine
+        .lock()
+        .map_err(|_| "No se pudo leer el estado del motor")?
+        .selected_camera
+        .clone();
+    let (camera_path, model_id) = tray_source_camera(profile.as_ref(), selected_camera);
+    let result = set_source_locked(app, state, source, camera_path, model_id);
+    if result.is_ok()
+        && profile.is_some()
+        && let Err(error) = preferences::save_last_active_source(app, source)
+    {
+        crate::diagnostics::record_error(&error);
+    }
+    result.inspect_err(|error| crate::diagnostics::record_error(error))
+}
+
+/// Cámara y modelo para volver a la cámara desde la bandeja: los del perfil
+/// activo o, sin perfil, la cámara en uso y el modelo activo.
+fn tray_source_camera(
+    profile: Option<&CameraProfile>,
+    selected_camera: Option<String>,
+) -> (String, Option<String>) {
+    match profile {
+        Some(profile) => (profile.camera_path.clone(), Some(profile.model_id.clone())),
+        None => (selected_camera.unwrap_or_default(), None),
+    }
+}
+
+fn set_source_locked(
+    app: &AppHandle,
+    state: &AppState,
+    source: SourceKind,
+    camera_path: String,
+    model_id: Option<String>,
+) -> Result<EngineStatus, String> {
     let current = *state
         .source
         .lock()
@@ -766,6 +843,32 @@ fn set_source_impl(
     };
     publish_engine_status(app, state, &status);
     Ok(status)
+}
+
+/// La expresión de un perfil con la fuente veadotube: el cliente la pone con
+/// la primera lista de estados si existe en el avatar y, si no, lo avisa.
+/// Sin expresión olvida la pendiente de otro perfil. Con la cámara no hay
+/// cliente.
+fn prefer_expression(
+    state: &AppState,
+    source: SourceKind,
+    expression: Option<&PreferredExpression>,
+) {
+    if source != SourceKind::Veadotube {
+        return;
+    }
+    let result = match state.veadotube.lock() {
+        Ok(client) => client.as_ref().map_or(Ok(()), |client| {
+            client.prefer_state(
+                expression
+                    .map(|preferred| (preferred.group.as_str(), preferred.expression.as_str())),
+            )
+        }),
+        Err(_) => Err("No se pudo acceder al cliente de veadotube".into()),
+    };
+    if let Err(error) = result {
+        crate::diagnostics::record_error(&error);
+    }
 }
 
 /// Arranca el cliente de la API de veadotube con esa fuente, con o sin el
@@ -1208,6 +1311,16 @@ fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<Engine
         state,
         revision,
     )?;
+    // Como al aplicar el perfil en la ventana: su fuente y su expresión.
+    // Con el motor detenido sólo se elige la fuente.
+    set_source_locked(
+        app,
+        state,
+        profile.source,
+        profile.camera_path.clone(),
+        Some(profile.model_id.clone()),
+    )?;
+    prefer_expression(state, profile.source, profile.expression.as_ref());
     start_engine_locked(
         app,
         state,
@@ -1366,6 +1479,39 @@ mod tests {
         assert_eq!(request.camera_brightness, 50);
         assert!(!request.mirror_composition);
         assert!(!request.mirror_camera);
+    }
+
+    #[test]
+    fn the_tray_returns_to_the_camera_of_the_active_profile() {
+        let profile: CameraProfile = serde_json::from_value(serde_json::json!({
+            "name": "Reunión",
+            "cameraPath": "/dev/video2",
+            "width": 1280,
+            "height": 720,
+            "fps": 30,
+            "modelId": "rvm-mobilenetv3-fp16",
+            "mode": "blur",
+            "color": "#000000",
+            "blurStrength": 40,
+            "detectionSensitivity": 60,
+            "edgeSoftness": 40,
+            "backgroundId": null,
+            "source": "veadotube"
+        }))
+        .unwrap();
+        assert_eq!(
+            tray_source_camera(Some(&profile), Some("/dev/video0".into())),
+            (
+                "/dev/video2".to_string(),
+                Some("rvm-mobilenetv3-fp16".to_string())
+            )
+        );
+        // Sin perfil: la cámara en uso y el modelo activo.
+        assert_eq!(
+            tray_source_camera(None, Some("/dev/video0".into())),
+            ("/dev/video0".to_string(), None)
+        );
+        assert_eq!(tray_source_camera(None, None), (String::new(), None));
     }
 
     #[test]

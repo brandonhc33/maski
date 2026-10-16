@@ -1,0 +1,33 @@
+veadotube mini 2.2, instancia aislada (HOME=/tmp/maski-v2/home), avatar con
+los estados «aaAAA!» (el primero) y «aaAAA! 2». Sondas en
+~/proyectos/maski-probes/v33 (peek_set.py, peek_loop.py, peek_slow.sh), fuera
+del repositorio. Cada reinicio: SIGTERM sólo al PID con ese HOME y relanzar
+con setsid desde /tmp/maski-v2.
+
+== reinicio 1
+peek_set.py <server> "aaAAA! 2"
+list: ['aaAAA!', 'aaAAA! 2']
+peek: aaAAA!
+(peek tras set, ~100 ms después, sigue en aaAAA!: el cambio llega en la vuelta siguiente)
+peek_set.py <server>
+peek: aaAAA! 2
+SIGTERM, relanzado; 3 s después:
+list: ['aaAAA!', 'aaAAA! 2']
+peek: aaAAA!
+
+== reinicio 2 (desde «aaAAA! 2», 17:32)
+peek_loop.py 12, cada 0,5 s desde el relanzamiento:
++0.0s … +2.0s sin server
++2.6s … +11.6s peek aaAAA!   (16 lecturas)
+peek_slow.sh, cada 5 s de 17:32:23 a 17:35:40:
+36 × peek aaAAA!
+
+Conclusión: al reiniciarse, mini 2.2 vuelve a su primer estado y no restaura
+el anterior más tarde. Por eso «sólo al aplicar el perfil» (decisión del
+16-10-2026) implica que, tras un reinicio, la expresión del perfil no vuelve
+hasta aplicar otra vez el perfil o elegirla en la cuadrícula.
+
+Nota: al empezar la primera ejecución real de la prueba del cliente (antes
+del reinicio 2) la instancia estaba en «aaAAA! 2» sin que Maski ni las sondas
+lo hubieran puesto desde el reinicio 1. No se reprodujo; su origen no está
+aclarado (la ventana de veadotube está en el escritorio del usuario).
