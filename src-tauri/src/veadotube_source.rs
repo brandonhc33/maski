@@ -8,7 +8,12 @@
 //! el nodo de video cuyo cliente tiene su PID y, si cambia, vuelve a
 //! conectar. Acepta DMA-BUF con sincronización explícita (veadotube) y
 //! memoria compartida (el emisor sintético de las pruebas).
-use crate::{frame_pool::FramePool, resize::RgbaResizer, veadotube};
+use crate::{
+    frame_pool::FramePool,
+    pipeline::{SharedStageMetrics, Stage, record_stage},
+    resize::RgbaResizer,
+    veadotube,
+};
 use fast_image_resize::FilterType;
 use maski_linux::{
     dmabuf::{
@@ -132,7 +137,6 @@ pub(crate) struct VeadotubeReport {
     /// El último frame no tiene transparencia: el fondo de veadotube no es
     /// «transparente».
     pub opaque: bool,
-    pub canvas: Option<(u32, u32)>,
 }
 
 struct SharedStatus {
@@ -142,7 +146,6 @@ struct SharedStatus {
     last_frame: Mutex<Instant>,
     frames: AtomicU64,
     opaque: AtomicBool,
-    canvas: Mutex<Option<(u32, u32)>>,
 }
 
 impl SharedStatus {
@@ -164,21 +167,26 @@ pub(crate) struct VeadotubeSource {
 }
 
 impl VeadotubeSource {
-    pub(crate) fn start(config: VeadotubeConfig, size: (u32, u32)) -> Self {
+    /// `metrics` recibe el intervalo entre frames (captura) y el coste de
+    /// importarlos y leerlos (decodificación).
+    pub(crate) fn start(
+        config: VeadotubeConfig,
+        size: (u32, u32),
+        metrics: Option<SharedStageMetrics>,
+    ) -> Self {
         let (frames_tx, frames) = mpsc::sync_channel(1);
         let status = Arc::new(SharedStatus {
             state: Mutex::new(VeadotubeState::NotFound),
             last_frame: Mutex::new(Instant::now()),
             frames: AtomicU64::new(0),
             opaque: AtomicBool::new(false),
-            canvas: Mutex::new(None),
         });
         let (quit, quit_rx) = pw::channel::channel();
         let thread_status = Arc::clone(&status);
         let thread = thread::Builder::new()
             .name("maski-veadotube".into())
             .spawn(move || {
-                if let Err(error) = run(config, size, frames_tx, &thread_status, quit_rx) {
+                if let Err(error) = run(config, size, frames_tx, &thread_status, metrics, quit_rx) {
                     crate::diagnostics::record_error(&format!("veadotube: {error}"));
                     thread_status.set_state(VeadotubeState::Unavailable(error));
                 }
@@ -195,15 +203,22 @@ impl VeadotubeSource {
         }
     }
 
-    /// Espera el siguiente frame como mucho `POLL_INTERVAL`.
-    pub(crate) fn poll(&mut self) -> VeadotubePoll {
-        match self.frames.recv_timeout(POLL_INTERVAL) {
+    /// Espera el siguiente frame como mucho `POLL_INTERVAL` y sin pasar de
+    /// `deadline`: sin señal, el servicio publica el fondo de espera a sus
+    /// FPS y no puede esperar más.
+    pub(crate) fn poll(&mut self, deadline: Option<Instant>) -> VeadotubePoll {
+        let timeout = deadline.map_or(POLL_INTERVAL, |deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(POLL_INTERVAL)
+        });
+        match self.frames.recv_timeout(timeout) {
             Ok(frame) => VeadotubePoll::Frame(frame),
             Err(error) => {
                 // Si el hilo terminó, recv no espera: se duerme igualmente
                 // para que el servicio no gire en vacío.
                 if error == RecvTimeoutError::Disconnected {
-                    thread::sleep(POLL_INTERVAL);
+                    thread::sleep(timeout);
                 }
                 let last_frame = self
                     .status
@@ -244,7 +259,6 @@ impl VeadotubeSource {
                 .unwrap_or(VeadotubeState::NotFound),
             fps,
             opaque: self.status.opaque.load(Ordering::Acquire),
-            canvas: self.status.canvas.lock().ok().and_then(|canvas| *canvas),
         }
     }
 }
@@ -329,6 +343,8 @@ struct Consumer {
     pool: FramePool,
     frames_tx: SyncSender<Arc<Vec<u8>>>,
     status: Arc<SharedStatus>,
+    metrics: Option<SharedStageMetrics>,
+    last_arrival: Option<Instant>,
     resizer: RgbaResizer,
     canvas: Vec<u8>,
     fitted: Vec<u8>,
@@ -340,6 +356,7 @@ fn run(
     size: (u32, u32),
     frames_tx: SyncSender<Arc<Vec<u8>>>,
     status: &Arc<SharedStatus>,
+    metrics: Option<SharedStageMetrics>,
     quit_rx: pw::channel::Receiver<()>,
 ) -> Result<(), String> {
     pw::init();
@@ -376,6 +393,8 @@ fn run(
         pool: FramePool::new(FRAME_SLOTS, size.0 as usize * size.1 as usize * 4),
         frames_tx,
         status: Arc::clone(status),
+        metrics,
+        last_arrival: None,
         resizer: RgbaResizer::default(),
         canvas: Vec::new(),
         fitted: Vec::new(),
@@ -674,9 +693,6 @@ impl Consumer {
         }
         self.syncs.clear();
         self.format = Some(format);
-        if let Ok(mut canvas) = self.status.canvas.lock() {
-            *canvas = Some((format.width, format.height));
-        }
     }
 
     fn forget(&mut self, key: u64) {
@@ -760,6 +776,11 @@ impl Consumer {
     /// Lee el buffer más reciente al siguiente slot y lo entrega al servicio.
     /// SAFETY: `buffer` debe ser un buffer vivo de este stream.
     unsafe fn read(&mut self, buffer: *mut pw::sys::pw_buffer) {
+        let arrived = Instant::now();
+        if let (Some(metrics), Some(previous)) = (&self.metrics, self.last_arrival) {
+            record_stage(metrics, Stage::Capture, arrived - previous);
+        }
+        self.last_arrival = Some(arrived);
         // SAFETY: lo garantiza quien llama.
         let timeline = unsafe { self.timeline(buffer) };
         if let Some((key, timeline)) = timeline {
@@ -867,6 +888,10 @@ impl Consumer {
         };
         match result {
             Ok(()) => {
+                if let (Some(metrics), Some(arrived)) = (&self.metrics, self.last_arrival) {
+                    // Espera de adquisición, importación y lectura.
+                    record_stage(metrics, Stage::Decode, arrived.elapsed());
+                }
                 let opaque = is_opaque(output, (format.width, format.height), size);
                 let frame = Arc::clone(slot);
                 self.status.opaque.store(opaque, Ordering::Release);
@@ -1133,7 +1158,7 @@ fn buffer_pods(dmabuf: bool) -> Vec<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         fs,
@@ -1142,9 +1167,9 @@ mod tests {
     };
 
     static NEXT_DIRECTORY: Counter = Counter::new(0);
-    struct TempDirectory(PathBuf);
+    pub(crate) struct TempDirectory(pub(crate) PathBuf);
     impl TempDirectory {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
                 "maski-veadotube-source-{}-{}",
                 std::process::id(),
@@ -1155,7 +1180,7 @@ mod tests {
         }
 
         /// Archivo de instancia vivo, como el que escribe veadotube.
-        fn write_instance(&self, launch: u64, pid: u32) {
+        pub(crate) fn write_instance(&self, launch: u64, pid: u32) {
             let id = format!("mini-{launch:016x}-{pid:08x}");
             let time = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1292,13 +1317,13 @@ mod tests {
 
     /// Emisor de video por memoria compartida que marca su ritmo, como
     /// libfunnel en modo asíncrono: color premultiplicado BGRA uniforme.
-    struct Producer {
+    pub(crate) struct Producer {
         quit: pw::channel::Sender<()>,
         thread: Option<JoinHandle<()>>,
     }
 
     impl Producer {
-        fn start(name: String, size: (u32, u32), bgra: [u8; 4]) -> Self {
+        pub(crate) fn start(name: String, size: (u32, u32), bgra: [u8; 4]) -> Self {
             let (quit, quit_rx) = pw::channel::channel::<()>();
             let (ready_tx, ready_rx) = mpsc::channel();
             let thread = thread::spawn(move || {
@@ -1439,7 +1464,7 @@ mod tests {
     fn wait_for(source: &mut VeadotubeSource, wanted: fn(&VeadotubePoll) -> bool) -> VeadotubePoll {
         let started = Instant::now();
         loop {
-            let poll = source.poll();
+            let poll = source.poll(None);
             if wanted(&poll) {
                 return poll;
             }
@@ -1465,6 +1490,7 @@ mod tests {
                 instances_directory: Some(directory.0.clone()),
             },
             (64, 36),
+            None,
         );
         let VeadotubePoll::Frame(frame) =
             wait_for(&mut source, |poll| matches!(poll, VeadotubePoll::Frame(_)))
@@ -1480,7 +1506,6 @@ mod tests {
         source.drain();
         let report = source.report();
         assert_eq!(report.state, VeadotubeState::Streaming);
-        assert_eq!(report.canvas, Some((32, 18)));
         assert!(!report.opaque);
         assert!(report.fps > 15.0, "{} FPS", report.fps);
 
@@ -1522,6 +1547,7 @@ mod tests {
                 ..VeadotubeConfig::default()
             },
             (1280, 720),
+            None,
         );
         let VeadotubePoll::Frame(frame) =
             wait_for(&mut source, |poll| matches!(poll, VeadotubePoll::Frame(_)))
@@ -1545,15 +1571,14 @@ mod tests {
         let started = Instant::now();
         let mut frames = 0;
         while started.elapsed() < Duration::from_secs(5) {
-            if let VeadotubePoll::Frame(_) = source.poll() {
+            if let VeadotubePoll::Frame(_) = source.poll(None) {
                 frames += 1;
             }
         }
         let report = source.report();
         eprintln!(
-            "veadotube: {:?}, lienzo {:?}, {:.1} FPS recibidos, {:.1} FPS entregados, opaco {}",
+            "veadotube: {:?}, {:.1} FPS recibidos, {:.1} FPS entregados, opaco {}",
             report.state,
-            report.canvas,
             report.fps,
             frames as f64 / started.elapsed().as_secs_f64(),
             report.opaque

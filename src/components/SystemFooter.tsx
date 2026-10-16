@@ -27,7 +27,9 @@ export function SystemFooter({ runtime }: { runtime: EngineController }) {
       <StatusPill active={system.cudaAvailable} activeLabel="CUDA" inactiveLabel="CPU" />
       <StatusPill active={!virtualCamera} activeLabel="Loopback" inactiveLabel={virtualCamera?.label ?? ""} />
       <StatusPill active={system.modelAvailable} activeLabel="Modelo" inactiveLabel="Sin modelo" />
-      <StatusPill active={engine.cameraConnected} activeLabel="Webcam" inactiveLabel={engine.state === "running" ? "Reconectando" : "Sin webcam"} />
+      {engine.source === "veadotube"
+        ? <StatusPill active={engine.cameraConnected} activeLabel="veadotube" inactiveLabel={engine.state === "running" ? "Sin señal" : "Sin veadotube"} />
+        : <StatusPill active={engine.cameraConnected} activeLabel="Webcam" inactiveLabel={engine.state === "running" ? "Reconectando" : "Sin webcam"} />}
       <StatusPill active={engine.consumerConnected} activeLabel="Consumidor" inactiveLabel="Sin consumidor" />
     </div>
     <details className="diagnostics" onToggle={(event) => { if (event.currentTarget.open) void runtime.refreshErrors(); }}>

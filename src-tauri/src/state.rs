@@ -1,4 +1,8 @@
-use crate::{pipeline::NativeEffectSettings, service::ServiceHandle, types::EngineStatus};
+use crate::{
+    pipeline::NativeEffectSettings,
+    service::ServiceHandle,
+    types::{EngineStatus, SourceKind},
+};
 use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, AtomicU64},
@@ -23,6 +27,8 @@ pub struct AppState {
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub service: Mutex<Option<ServiceHandle>>,
+    /// Fuente elegida en esta sesión; los perfiles la guardarán en V3.
+    pub source: Mutex<SourceKind>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub preview_enabled: Arc<AtomicBool>,
     pub standby: Arc<AtomicBool>,
@@ -40,6 +46,7 @@ impl Default for AppState {
             device_monitor: Mutex::new(None),
             engine: Arc::new(Mutex::new(EngineStatus::default())),
             service: Mutex::new(None),
+            source: Mutex::new(SourceKind::Camera),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
             preview_enabled: Arc::new(AtomicBool::new(true)),
             standby: Arc::new(AtomicBool::new(false)),

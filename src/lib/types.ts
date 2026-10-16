@@ -104,6 +104,9 @@ export type PreferencesStore = {
 
 export type EngineState = "idle" | "starting" | "running" | "stopping" | "error";
 
+/** Origen del primer plano: la webcam con el modelo o el avatar de veadotube. */
+export type SourceKind = "camera" | "veadotube";
+
 export type LatencySummary = { p50Ms: number; p95Ms: number };
 
 export type StageLatencies = {
@@ -119,6 +122,7 @@ export type StageLatencies = {
 
 export type EngineStatus = {
   state: EngineState;
+  source: SourceKind;
   standby: boolean;
   selectedCamera: string | null;
   virtualCamera: string | null;

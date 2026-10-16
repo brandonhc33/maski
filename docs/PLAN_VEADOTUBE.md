@@ -3,8 +3,9 @@
 Fecha: 14-10-2026. Rama `veadotube`, creada desde `dbd20b4` (punta de
 `mejoras/plan`). Estado: V0 hecha (el video se importará por EGL/GLES) y V1
 hecha (servicio de salida en `service.rs` y fuente de cámara en
-`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1–V2.3 hechas
-(composición del avatar, importación EGL/GLES y `VeadotubeSource`).
+`camera_source.rs`, sin regresiones medibles). V2 en curso: V2.1–V2.4 hechas
+(composición del avatar, importación EGL/GLES, `VeadotubeSource` y cambio de
+fuente en caliente).
 
 ## 1. Decisión
 
@@ -182,7 +183,7 @@ fuente cámara.
 | V2.1 | Composición del avatar: alfa premultiplicado, «Desenfoque» → fondo de espera, sin brillo ni contraste, espejos. | ✔ |
 | V2.2 | Importación DMA-BUF por EGL/GLES (cargados en ejecución) y syncobj timeline en `maski-linux`; encaje del lienzo completo en la GPU. | ✔ |
 | V2.3 | `VeadotubeSource`: instancia y nodo por PID, consumidor PipeWire (DMA-BUF y memoria compartida), 1 s sin señal, nodo en error y productor sintético para pruebas. | ✔ |
-| V2.4 | Cambio de fuente en caliente en el servicio y selector mínimo en la pestaña Cámara; con veadotube, ni webcam ni sesiones ONNX. | |
+| V2.4 | Cambio de fuente en caliente en el servicio y selector mínimo en la pestaña Cámara; con veadotube, ni webcam ni sesiones ONNX. | ✔ |
 | V2.5 | Validación con veadotube real (instancia aislada): 720p30, descriptores, bordes y cambio en caliente con un consumidor. | |
 
 **Resultado de V2.1** (15-10-2026): `OutputCompositor` compone el avatar
@@ -248,6 +249,59 @@ Dos errores encontrados al probar: el emisor sintético con `ALLOC_BUFFERS`
 entregaba buffers sin memoria compartida (se quitó), y «sin señal» se medía
 desde la última entrega a `poll`, de modo que tras una pausa habría saltado
 al instante (ahora se mide desde la llegada del frame).
+
+**Resultado de V2.4** (15-10-2026): el servicio guarda la fuente activa
+(`ActiveSource`, cámara o veadotube) y `ServiceHandle::set_source` la cambia
+en el bucle de salida: arranca la nueva antes de soltar la anterior, responde
+con el resultado y nunca cierra `/dev/video10` (descrito en ARCHITECTURE,
+«Pipeline recomendado»). Comando `set_source` y selector «Origen del video»
+en la pestaña Cámara con el mensaje de estado de veadotube; con el avatar se
+desactivan brillo de la webcam, brillo y contraste de imagen y Fluidez, y el
+pie muestra «veadotube» o «Sin señal». Con veadotube no se valida la webcam
+ni se carga un modelo, tampoco al elegir otro modelo (sólo se marca activo).
+Las métricas de veadotube usan «captura» (intervalo entre frames) y
+«decodificación» (espera, importación y lectura). El informe de la fuente ya
+no lleva el tamaño del lienzo, que nadie usaba. Pruebas:
+
+- UI: el selector cambia en vivo sin detener ni reiniciar el motor, muestra
+  el estado y desactiva los ajustes de la webcam (31 pruebas).
+- Con hardware (ignorada, `switches_sources_without_closing_the_virtual_camera`):
+  emisor sintético, webcam, v4l2loopback y un FFmpeg leyendo `/dev/video10`
+  durante todo el recorrido veadotube → cámara → veadotube → veadotube
+  cerrado. 30 FPS en cada fase; con veadotube ni descriptor de la webcam ni
+  hilo de inferencia; con la cámara, más de 30 máscaras en 4 s; al volver,
+  webcam cerrada e inferencia terminada; cerrado veadotube, fondo de espera
+  a 30 FPS con «veadotube no está abierto». El descriptor de salida es el
+  mismo al final y FFmpeg sigue leyendo. El bucle deja de publicar 360 ms al
+  pasar a la cámara (exposición y primer frame) y 127 ms al volver a
+  veadotube (detener captura e inferencia); quien lee conserva el último
+  frame.
+
+Tres errores encontrados al probar: (1) la prueba veía un hilo
+`maski-inference` tras soltar la cámara; con gdb resultó ser un hilo de
+`libcuda.so` creado en la primera inferencia, que hereda el nombre y vive
+lo que el proceso, no la inferencia (que sí termina y suelta la sesión): la
+prueba sigue ahora el TID del hilo propio, el menor. (2) Sin señal, la salida
+caía a 23 FPS porque `poll` esperaba 15 ms aunque tocara publicar el fondo
+de espera; ahora no espera más allá de ese frame. (3) Si la nueva fuente no
+arrancaba, el comando ya había guardado la elección y la interfaz quedaba
+con la fuente equivocada; ahora espera la respuesta del servicio (sin
+retener su mutex) y sólo guarda la elección si el cambio sale bien.
+
+Soaks ABBA de 40 s de la cámara frente a `73f1aca` en
+[validation/2026-10-15-source-switch](validation/2026-10-15-source-switch/):
+30/30,0/30 FPS y 29,9–30,0 máscaras/s en todas las ejecuciones de los dos
+árboles; CPU del proceso 133–137 % antes y 132–133 % después con
+desenfoque, y 101–116 % frente a 100–116 % con fondo de video y vista
+previa; variación de RSS de +12 a +80 KiB en ambos. Composición p50 con
+desenfoque 3,6–3,9 ms antes y 3,6–3,8 ms después; con video, 2,1–2,6 ms
+frente a 2,2–2,7 ms. Con video se repitió el par (rondas 3 y 4) porque la
+composición p95 de «después» salió en 3,7 ms: en las ocho ejecuciones va de
+2,3 a 3,0 ms antes y de 2,4 a 3,7 ms después, y las dos más altas (3,7 y
+3,5 ms) coinciden con conversión p95 de 1,1 y 1,0 ms, un código que V2.4 no
+toca; es carga del sistema sobre rayon, no el cambio. En las rondas 3 y 4 la
+GPU estaba en P8 en los dos árboles y la inferencia p50 fue ~12 ms en ambos
+(la bimodalidad de V1).
 
 ## 6. Criterios de aceptación
 

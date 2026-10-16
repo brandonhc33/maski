@@ -10,7 +10,8 @@ use crate::{
     },
     service::{self, OutputConfig, ServiceConfig, SourceConfig},
     state::AppState,
-    types::{BackgroundAsset, EngineState, EngineStatus, StageLatencies, SystemStatus},
+    types::{BackgroundAsset, EngineState, EngineStatus, SourceKind, StageLatencies, SystemStatus},
+    veadotube_source::VeadotubeConfig,
 };
 use serde::Deserialize;
 use std::{
@@ -350,6 +351,30 @@ pub(crate) fn start_engine_impl(
     start_engine_locked(app, state, camera_path, fps, width, height, model_id)
 }
 
+fn validate_camera(camera_path: &str) -> Result<(), String> {
+    if !Path::new(camera_path).exists() {
+        return Err(format!(
+            "La cámara {camera_path} no existe o no está disponible"
+        ));
+    }
+    if !maski_linux::is_capture_device(camera_path) {
+        return Err(format!(
+            "El dispositivo {camera_path} no entrega video de captura"
+        ));
+    }
+    Ok(())
+}
+
+/// Modelo pedido o activo, validado sin cargarlo.
+fn resolve_model(model_id: Option<String>) -> Result<(String, ModelDescriptor, PathBuf), String> {
+    let model_id = model_id
+        .or_else(models::active_model_id)
+        .unwrap_or_else(|| "rvm-mobilenetv3-fp32".to_string());
+    let descriptor = models::descriptor(&model_id)?;
+    let model_path = models::model_path(&model_id)?;
+    Ok((model_id, descriptor, model_path))
+}
+
 fn start_engine_locked(
     app: &AppHandle,
     state: &AppState,
@@ -359,28 +384,23 @@ fn start_engine_locked(
     height: u32,
     model_id: Option<String>,
 ) -> Result<EngineStatus, String> {
-    if !Path::new(&camera_path).exists() {
-        return Err(format!(
-            "La cámara {camera_path} no existe o no está disponible"
-        ));
+    let source_kind = *state
+        .source
+        .lock()
+        .map_err(|_| "No se pudo leer la fuente elegida")?;
+    // Con veadotube ni se abre la webcam ni se carga un modelo.
+    if source_kind == SourceKind::Camera {
+        validate_camera(&camera_path)?;
     }
-
-    if !maski_linux::is_capture_device(&camera_path) {
-        return Err(format!(
-            "El dispositivo {camera_path} no entrega video de captura"
-        ));
-    }
-
     if width == 0 || height == 0 || width > 3840 || height > 2160 {
         return Err(format!("Resolución inválida: {width}x{height}"));
     }
     let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(missing_virtual_camera)?;
     // Validar también el modelo antes de retirar una sesión que funciona.
-    let model_id = model_id
-        .or_else(models::active_model_id)
-        .unwrap_or_else(|| "rvm-mobilenetv3-fp32".to_string());
-    let descriptor = models::descriptor(&model_id)?;
-    let model_path = models::model_path(&model_id)?;
+    let model = match source_kind {
+        SourceKind::Camera => Some(resolve_model(model_id)?),
+        SourceKind::Veadotube => None,
+    };
     let previous = state
         .service
         .lock()
@@ -402,34 +422,53 @@ fn start_engine_locked(
         state.standby.store(false, Ordering::Release);
         engine.standby = false;
         engine.state = EngineState::Starting;
+        engine.source = source_kind;
         engine.selected_camera = Some(camera_path.clone());
         engine.virtual_camera = Some(virtual_camera.clone());
         engine.camera_connected = false;
         engine.consumer_connected = false;
         engine.fps = 0;
         engine.latency = StageLatencies::default();
-        engine.message = format!("Cargando {}…", descriptor.name);
+        engine.message = match &model {
+            Some((_, descriptor, _)) => format!("Cargando {}…", descriptor.name),
+            None => "Buscando veadotube…".to_string(),
+        };
         engine.clone()
     };
     publish_engine_status(app, state, &starting_status);
-    let loaded = match LoadedModel::load(
-        descriptor.clone(),
-        &model_path,
-        maski_linux::cuda_available(),
-    ) {
-        Ok(model) => model,
-        Err(error) => {
-            if let Ok(mut engine) = state.engine.lock() {
-                engine.state = EngineState::Error;
-                engine.message = error.clone();
-                let status = engine.clone();
-                drop(engine);
-                publish_engine_status(app, state, &status);
-            }
-            return Err(error);
+    let (source, backend) = match &model {
+        Some((_, descriptor, model_path)) => {
+            let loaded = match LoadedModel::load(
+                descriptor.clone(),
+                model_path,
+                maski_linux::cuda_available(),
+            ) {
+                Ok(model) => model,
+                Err(error) => {
+                    if let Ok(mut engine) = state.engine.lock() {
+                        engine.state = EngineState::Error;
+                        engine.message = error.clone();
+                        let status = engine.clone();
+                        drop(engine);
+                        publish_engine_status(app, state, &status);
+                    }
+                    return Err(error);
+                }
+            };
+            let backend = format!("{} · {}", descriptor.name, loaded.backend);
+            (
+                SourceConfig::Camera(Box::new(CameraConfig {
+                    camera_path: camera_path.clone(),
+                    model: loaded,
+                })),
+                backend,
+            )
         }
+        None => (
+            SourceConfig::Veadotube(VeadotubeConfig::default()),
+            VEADOTUBE_BACKEND.to_string(),
+        ),
     };
-    let backend = format!("{} · {}", descriptor.name, loaded.backend);
     let service = match service::start(ServiceConfig {
         output: OutputConfig {
             virtual_camera_path: virtual_camera.clone(),
@@ -442,10 +481,7 @@ fn start_engine_locked(
             standby: Arc::clone(&state.standby),
             app: Some(app.clone()),
         },
-        source: SourceConfig::Camera(CameraConfig {
-            camera_path: camera_path.clone(),
-            model: loaded,
-        }),
+        source,
     }) {
         Ok(service) => service,
         Err(error) => {
@@ -463,18 +499,22 @@ fn start_engine_locked(
         .service
         .lock()
         .map_err(|_| "No se pudo guardar el pipeline")? = Some(service);
-    let _ = models::activate(&model_id);
+    if let Some((model_id, _, _)) = &model {
+        let _ = models::activate(model_id);
+    }
     let mut engine = state
         .engine
         .lock()
         .map_err(|_| "No se pudo bloquear el estado del motor")?;
     engine.state = EngineState::Running;
     engine.backend = backend;
-    engine.message = if engine.consumer_connected {
-        format!("Cámara virtual en uso · {virtual_camera}")
-    } else {
-        format!("Efectos publicados en {virtual_camera} · esperando consumidor")
-    };
+    if source_kind == SourceKind::Camera {
+        engine.message = if engine.consumer_connected {
+            format!("Cámara virtual en uso · {virtual_camera}")
+        } else {
+            format!("Efectos publicados en {virtual_camera} · esperando consumidor")
+        };
+    }
     let status = engine.clone();
     drop(engine);
     publish_engine_status(app, state, &status);
@@ -616,6 +656,109 @@ fn write_diagnostic_report(directory: &Path, report: &str) -> Result<PathBuf, St
     Ok(path)
 }
 
+/// Nombre del backend en el estado cuando la fuente es veadotube.
+const VEADOTUBE_BACKEND: &str = "veadotube";
+
+/// Elige la fuente. Con el motor en marcha cambia en caliente sin cerrar la
+/// cámara virtual; si no, se usa al iniciar.
+#[tauri::command]
+pub async fn set_source(
+    source: SourceKind,
+    camera_path: String,
+    model_id: Option<String>,
+    app: AppHandle,
+) -> Result<EngineStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        set_source_impl(&app, &state, source, camera_path, model_id)
+            .inspect_err(|error| crate::diagnostics::record_error(error))
+    })
+    .await
+    .map_err(|error| format!("El cambio de fuente se interrumpió: {error}"))?
+}
+
+fn set_source_impl(
+    app: &AppHandle,
+    state: &AppState,
+    source: SourceKind,
+    camera_path: String,
+    model_id: Option<String>,
+) -> Result<EngineStatus, String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    let current = *state
+        .source
+        .lock()
+        .map_err(|_| "No se pudo leer la fuente elegida")?;
+    let running = state
+        .service
+        .lock()
+        .map_err(|_| "No se pudo acceder al pipeline")?
+        .is_some();
+    if running && current != source {
+        // El modelo se carga aquí, fuera del servicio, como al cambiar de modelo.
+        let (config, backend, model_id) = match source {
+            SourceKind::Camera => {
+                validate_camera(&camera_path)?;
+                let (model_id, descriptor, model_path) = resolve_model(model_id)?;
+                let loaded = LoadedModel::load(
+                    descriptor.clone(),
+                    &model_path,
+                    maski_linux::cuda_available(),
+                )?;
+                let backend = format!("{} · {}", descriptor.name, loaded.backend);
+                (
+                    SourceConfig::Camera(Box::new(CameraConfig {
+                        camera_path: camera_path.clone(),
+                        model: loaded,
+                    })),
+                    backend,
+                    Some(model_id),
+                )
+            }
+            SourceKind::Veadotube => (
+                SourceConfig::Veadotube(VeadotubeConfig::default()),
+                VEADOTUBE_BACKEND.to_string(),
+                None,
+            ),
+        };
+        let switch = state
+            .service
+            .lock()
+            .map_err(|_| "No se pudo acceder al pipeline")?
+            .as_ref()
+            .ok_or("El pipeline se detuvo durante el cambio de fuente")?
+            .set_source(config)?;
+        // Si la nueva no arranca sigue la actual y la elección no cambia.
+        switch.wait()?;
+        if let Some(model_id) = model_id {
+            let _ = models::activate(&model_id);
+        }
+        if let Ok(mut engine) = state.engine.lock() {
+            engine.backend = backend;
+            if source == SourceKind::Camera {
+                engine.selected_camera = Some(camera_path);
+            }
+        }
+    }
+    *state
+        .source
+        .lock()
+        .map_err(|_| "No se pudo guardar la fuente elegida")? = source;
+    let status = {
+        let mut engine = state
+            .engine
+            .lock()
+            .map_err(|_| "No se pudo bloquear el estado del motor")?;
+        engine.source = source;
+        engine.clone()
+    };
+    publish_engine_status(app, state, &status);
+    Ok(status)
+}
+
 #[tauri::command]
 pub async fn select_model(model_id: String, app: AppHandle) -> Result<ModelDescriptor, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -634,6 +777,16 @@ fn select_model_impl(state: &AppState, model_id: &str) -> Result<ModelDescriptor
         .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
     let descriptor = models::descriptor(model_id)?;
     let path = models::model_path(model_id)?;
+    // Con veadotube no se crea ninguna sesión ONNX: el modelo activo se carga
+    // al volver a la cámara.
+    if *state
+        .source
+        .lock()
+        .map_err(|_| "No se pudo leer la fuente elegida")?
+        == SourceKind::Veadotube
+    {
+        return models::activate(model_id);
+    }
     let loaded = LoadedModel::load(descriptor, &path, maski_linux::cuda_available())?;
     if let Some(service) = state
         .service

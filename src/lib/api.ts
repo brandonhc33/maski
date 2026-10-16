@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice, VideoFormat } from "./types";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SourceKind, SystemStatus, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -23,6 +23,7 @@ const mockStatus: SystemStatus = {
 
 const mockEngine: EngineStatus = {
   state: "idle",
+  source: "camera",
   standby: false,
   selectedCamera: null,
   virtualCamera: null,
@@ -58,6 +59,11 @@ export async function startEngine(cameraPath: string, width: number, height: num
 
 export async function stopEngine(): Promise<EngineStatus> {
   return isTauri ? invoke("stop_engine") : mockEngine;
+}
+
+/** Con el motor en marcha cambia en caliente; si no, se usa al iniciar. */
+export async function setSource(source: SourceKind, cameraPath: string, modelId: string | null): Promise<EngineStatus> {
+  return isTauri ? invoke("set_source", { source, cameraPath, modelId }) : { ...mockEngine, source };
 }
 
 export async function setStandby(enabled: boolean): Promise<EngineStatus> {

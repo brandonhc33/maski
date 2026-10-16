@@ -98,19 +98,40 @@ El frontend se limita a:
 
 ```text
 maski-output (servicio: reloj, compositor, /dev/video10, vista previa)
-  └─ fuente: CameraSource
-      ├─ captura V4L2 ── canal bounded(2) ──▶ maski-output
-      └─ maski-inference ◀── canal bounded(1) ── maski-output
-           └─ última máscara compartida ──▶ maski-output
+  └─ fuente activa, una a la vez e intercambiable en caliente
+      ├─ CameraSource
+      │   ├─ captura V4L2 ── canal bounded(2) ──▶ maski-output
+      │   └─ maski-inference ◀── canal bounded(1) ── maski-output
+      │        └─ última máscara compartida ──▶ maski-output
+      └─ VeadotubeSource
+          └─ maski-veadotube (PipeWire, EGL) ── canal bounded(1) ──▶ maski-output
 ```
 
 El servicio de salida (`service.rs`) es dueño de la cámara virtual, la
 detección de consumidores, el compositor, la vista previa, el reloj de la
-espera y las métricas publicadas. La fuente sólo entrega el primer plano y su
-máscara: `CameraSource` (`camera_source.rs`) posee la captura, la inferencia
-RVM y los controles de exposición y brillo de la webcam. Soltar la fuente
-restaura esos controles, detiene la captura y espera a la inferencia antes
-de que el servicio cierre la salida.
+espera y las métricas publicadas. La fuente sólo entrega el primer plano:
+`CameraSource` (`camera_source.rs`) posee la captura, la inferencia RVM y los
+controles de exposición y brillo de la webcam, y entrega el frame con la
+última máscara; `VeadotubeSource` entrega el avatar con alfa premultiplicado
+(ver «Fuente veadotube»). Soltar la cámara restaura esos controles, detiene
+la captura y espera a la inferencia, que posee la sesión ONNX.
+
+**Fuentes intercambiables**: `ActiveSource` envuelve la fuente activa y
+`SourceConfig` describe la siguiente. `ServiceHandle::set_source` la manda al
+bucle de salida, que arranca la nueva antes de soltar la anterior: si no
+arranca, sigue la actual y el servicio responde con el error. La cámara
+virtual nunca se cierra (con `exclusive_caps=1`, cerrarla haría desaparecer
+la cámara de la llamada). Mientras arranca una y se suelta la otra el bucle
+no publica y quien lee conserva el último frame: unos 360 ms al pasar a la
+cámara (exposición y primer frame de la captura) y 130 ms al volver a
+veadotube (detener la captura y unir la inferencia), medidos en la prueba
+ignorada `switches_sources_without_closing_the_virtual_camera`. Tras el
+cambio se vacían las métricas y el estado queda «sin señal» hasta el primer
+frame. Con veadotube no se abre la webcam ni se crea ninguna sesión ONNX: ni
+al iniciar ni al cambiar de modelo, que sólo se marca como activo y se carga
+al volver a la cámara. Los hilos que CUDA crea en la primera inferencia
+heredan el nombre `maski-inference` y siguen vivos tras soltar la cámara;
+son del controlador, no de una sesión.
 
 Las colas deben ser acotadas. Cuando el motor no alcance el FPS de entrada,
 Maski debe descartar frames viejos y procesar siempre el más reciente. Para una
@@ -302,11 +323,15 @@ importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
 - **Estado**: no encontrado, sin salida PipeWire (la instancia más reciente
   no publica video), conectando, recibiendo, nodo en error (sólo se recupera
   reiniciando veadotube) o no disponible (PipeWire o la GPU). Informa FPS
-  recibidos, tamaño del lienzo y si el video llega opaco (fondo «coloreado»
-  en veadotube), midiendo el alfa sólo dentro del lienzo encajado.
-- **Sin señal**: `poll` espera 15 ms; tras 1 s sin frames (contado desde su
-  llegada, no desde su entrega) devuelve `NoSignal` para que el servicio
-  muestre el fondo de espera.
+  recibidos y si el video llega opaco (fondo «coloreado» en veadotube),
+  midiendo el alfa sólo dentro del lienzo encajado.
+- **Sin señal**: `poll` espera 15 ms como mucho; tras 1 s sin frames
+  (contado desde su llegada, no desde su entrega) devuelve `NoSignal` y el
+  servicio publica la vista de espera con el reloj y el fundido de la pausa.
+  Sin señal, `poll` no espera más allá del siguiente frame de espera, para
+  sostener los FPS de salida.
+- **Métricas**: «captura» es el intervalo entre frames recibidos y
+  «decodificación», la espera de adquisición, la importación y la lectura.
 
 ## Estado y comunicación con React
 
@@ -316,8 +341,27 @@ React llama comandos de baja frecuencia:
 - `get_system_status`
 - `start_engine`
 - `stop_engine`
+- `set_source`: elige la fuente (Cámara o veadotube). Con el motor en marcha
+  cambia en caliente y responde cuando la nueva sustituye a la anterior; si
+  falla, la elección no cambia. Sin motor se usa al iniciar. Al volver a la
+  cámara valida la webcam y carga el modelo fuera del servicio, como al
+  cambiar de modelo. La elección vive en `AppState::source` durante la
+  sesión; los perfiles la guardarán en V3.
 - `set_processing_options`
 - `save_preset`
+
+`EngineStatus.source` indica la fuente activa y `camera_connected` significa
+que la fuente tiene señal (la webcam entrega frames o llega video de
+veadotube); el pie muestra «Webcam» o «veadotube» según la fuente. Con
+veadotube, el servicio traduce cada segundo el estado de la fuente a un
+mensaje con la causa y qué hacer: no abierto (fondo de espera), sin servidor
+PipeWire, conectando, nodo en error (reiniciar veadotube), no disponible,
+sin señal (fondo de espera), fondo «coloreado» en lugar de «transparente» y
+menos de 25 FPS (elegir «limitado a 30»). Con señal y sin esos problemas
+muestra el de la conexión: «Avatar publicado en … · esperando consumidor» o
+«Cámara virtual en uso». La pestaña Cámara muestra ese mensaje bajo el
+selector «Origen del video» y desactiva los ajustes que no se aplican al
+avatar (brillo de la webcam, brillo y contraste de imagen y Fluidez).
 
 Rust emite métricas agregadas mediante `engine-status-changed`. La vista previa
 recibe JPEG reducidos por `native-preview-frame`, sin enviar buffers RGBA

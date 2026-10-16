@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,10 +41,20 @@ pub struct SystemStatus {
     pub active_model_id: Option<String>,
 }
 
+/// Origen del primer plano: la webcam con RVM o el avatar de veadotube.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    #[default]
+    Camera,
+    Veadotube,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
     pub state: EngineState,
+    pub source: SourceKind,
     pub standby: bool,
     pub selected_camera: Option<String>,
     pub virtual_camera: Option<String>,
@@ -94,6 +104,7 @@ impl Default for EngineStatus {
     fn default() -> Self {
         Self {
             state: EngineState::Idle,
+            source: SourceKind::Camera,
             standby: false,
             selected_camera: None,
             virtual_camera: maski_linux::maski_virtual_camera(),

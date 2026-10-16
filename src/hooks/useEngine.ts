@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
-import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
+import { downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
+import type { BackgroundAsset, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VideoDevice, VideoFormat } from "../lib/types";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
 const initialEngine: EngineStatus = {
-  state: "idle", standby: false, selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
+  state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
   latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },
   backend: "NoopSegmenter", message: "Motor detenido",
 };
@@ -224,6 +224,16 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     } catch (error) { setPreviewError(errorMessage(error, "No se pudo cambiar el modo de espera.")); }
     finally { setOperationBusy(false); }
   }
+  async function changeSource(source: SourceKind) {
+    if (source === engine.source || operationBusy) return;
+    setOperationBusy(true);
+    setPreviewError("");
+    try {
+      // En marcha, Rust carga el modelo antes de volver a la cámara.
+      setEngine(await setSource(source, camera.cameraPath, camera.modelId || null));
+    } catch (error) { setPreviewError(errorMessage(error, "No se pudo cambiar de fuente.")); }
+    finally { setOperationBusy(false); }
+  }
   async function changeModel(modelId: string) {
     if (!modelId || modelId === camera.modelId) return;
     // Elegir un modelo sin descargar pide aceptar su licencia y lo descarga.
@@ -273,6 +283,6 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     ? undefined : models.find((model) => !model.available && model.compatible);
   return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
-    refresh, refreshDevices, togglePreview, toggleStandby, changeModel, downloadAvailableModel, downloadableModel };
+    refresh, refreshDevices, togglePreview, toggleStandby, changeSource, changeModel, downloadAvailableModel, downloadableModel };
 }
 export type EngineController = ReturnType<typeof useEngine>;

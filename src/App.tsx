@@ -65,7 +65,7 @@ function App() {
         <div id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tabs.indexOf(activeTab)}`} ref={panelRef} className={`panel-scroll ${activeTab === "Fondo" ? "background-panel" : ""}`} tabIndex={0}>
           {activeTab === "Fondo" && <BackgroundTab profiles={profiles} library={library} />}
           {activeTab === "Recorte" && <SegmentationTab profiles={profiles} runtime={runtime} />}
-          {activeTab === "Cámara" && <CameraTab profiles={profiles} />}
+          {activeTab === "Cámara" && <CameraTab profiles={profiles} runtime={runtime} />}
         </div>
       </aside>
     </div>

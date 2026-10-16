@@ -16,7 +16,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
     const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
-    let engine = { state: "idle", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
+    let engine = { state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
@@ -104,6 +104,8 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, syst
           }
           case "start_engine": engine = { ...engine, state: "running", selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
           case "stop_engine": engine = { ...engine, state: "idle", standby: false, cameraConnected: false, fps: 0, message: "Motor detenido" }; return engine;
+          case "set_source": engine = { ...engine, source: args.source, cameraConnected: false,
+            message: engine.state === "running" && args.source === "veadotube" ? "veadotube no está abierto · se muestra el fondo de espera" : engine.message }; return engine;
           case "set_standby": engine = { ...engine, standby: args.enabled, message: args.enabled ? "En espera · cámara virtual activa con el fondo de pausa" : "Cámara reanudada · efectos activos" }; return engine;
           case "select_model": system.activeModelId = args.modelId; return { ...model, id: args.modelId };
           default: throw new Error(`IPC inesperado: ${command}`);
@@ -367,6 +369,39 @@ test("el espejo de cámara se guarda y cambia en vivo independientemente de comp
   await expect(background).toHaveAttribute("aria-pressed", "true");
   await assertWindowFits(page);
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
+  expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
+});
+
+test("la fuente veadotube cambia en vivo y desactiva los ajustes de la webcam", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen del video" });
+  const fluidity = page.getByRole("button", { name: /^Fluidez/ });
+  await expect(source).toHaveValue("camera");
+  await expect(fluidity).toBeEnabled();
+  await source.selectOption("veadotube");
+  await expect(source).toHaveValue("veadotube");
+  await expect(page.getByRole("status").filter({ hasText: "veadotube no está abierto" })).toBeVisible();
+  await expect(fluidity).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "Brillo de la webcam" })).toBeDisabled();
+  await expect(page.getByRole("slider", { name: "Brillo de imagen" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /^Espejar cámara/ })).toBeEnabled();
+  await expect(page.getByText("Sin señal", { exact: true })).toBeVisible();
+  await source.selectOption("camera");
+  await expect(fluidity).toBeEnabled();
+  await assertWindowFits(page);
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "set_source").map((call) => call.args)).toEqual([
+    { source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32" },
+    { source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32" },
+  ]);
+  // En caliente: ni se detiene ni se vuelve a iniciar el motor.
   expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
   expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
 });

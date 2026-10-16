@@ -1,7 +1,8 @@
 //! Servicio de salida: dueño de la cámara virtual, la detección de
-//! consumidores, el compositor, la vista previa y el reloj. La fuente (por
-//! ahora la cámara con RVM) entrega el primer plano; el servicio lo compone
-//! sobre el fondo, lo convierte a YUYV y lo publica.
+//! consumidores, el compositor, la vista previa y el reloj. La fuente (la
+//! webcam con RVM o el avatar de veadotube) entrega el primer plano; el
+//! servicio lo compone sobre el fondo, lo convierte a YUYV y lo publica.
+//! Cambiar de fuente no cierra `/dev/video10`.
 use crate::{
     camera_source::{CameraConfig, CameraPoll, CameraSource},
     frame_pool::FramePool,
@@ -10,8 +11,10 @@ use crate::{
         ConsumerTracker, LoadedModel, NativeEffectSettings, OutputCompositor, PreviewEncoder,
         SharedStageMetrics, Stage, StageMetrics,
     },
-    types::{EngineState, EngineStatus, StageLatencies},
+    types::{EngineState, EngineStatus, SourceKind, StageLatencies},
+    veadotube_source::{VeadotubeConfig, VeadotubePoll, VeadotubeSource, VeadotubeState},
 };
+use maski_core::Mask;
 use std::{
     sync::{
         Arc, Mutex, RwLock,
@@ -25,9 +28,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const CONSUMER_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Fuente con que arranca el servicio.
+/// Fuente con que arranca el servicio o a la que cambia.
 pub(crate) enum SourceConfig {
-    Camera(CameraConfig),
+    Camera(Box<CameraConfig>),
+    Veadotube(VeadotubeConfig),
 }
 
 pub(crate) struct ServiceConfig {
@@ -86,7 +90,21 @@ impl Default for ServiceReport {
 }
 
 enum ServiceCommand {
-    SwapModel(LoadedModel),
+    SwapModel(Box<LoadedModel>),
+    SetSource(SourceConfig, SyncSender<Result<(), String>>),
+}
+
+/// Respuesta del servicio a un cambio de fuente.
+pub(crate) struct SourceSwitch(Receiver<Result<(), String>>);
+
+impl SourceSwitch {
+    /// Espera a que la nueva fuente sustituya a la anterior o al error que
+    /// dejó la actual.
+    pub(crate) fn wait(self) -> Result<(), String> {
+        self.0
+            .recv()
+            .map_err(|_| "El pipeline se detuvo durante el cambio de fuente".to_string())?
+    }
 }
 
 pub struct ServiceHandle {
@@ -100,8 +118,18 @@ pub struct ServiceHandle {
 impl ServiceHandle {
     pub fn swap_model(&self, model: LoadedModel) -> Result<(), String> {
         self.command_tx
-            .send(ServiceCommand::SwapModel(model))
+            .send(ServiceCommand::SwapModel(Box::new(model)))
             .map_err(|_| "El pipeline dejó de aceptar modelos".to_string())
+    }
+
+    /// Cambia de fuente en caliente; la cámara virtual sigue abierta. La
+    /// respuesta se espera aparte, sin retener el handle.
+    pub(crate) fn set_source(&self, source: SourceConfig) -> Result<SourceSwitch, String> {
+        let (reply_tx, reply) = mpsc::sync_channel(1);
+        self.command_tx
+            .send(ServiceCommand::SetSource(source, reply_tx))
+            .map_err(|_| "El pipeline dejó de aceptar fuentes".to_string())?;
+        Ok(SourceSwitch(reply))
     }
 
     #[cfg(test)]
@@ -194,6 +222,164 @@ pub(crate) fn start(config: ServiceConfig) -> Result<ServiceHandle, String> {
     }
 }
 
+/// Fuente activa del servicio.
+enum ActiveSource {
+    Camera(Box<CameraSource>),
+    Veadotube(VeadotubeSource),
+}
+
+/// Primer plano recibido de la fuente.
+enum SourceFrame {
+    /// Webcam: imagen opaca y la última máscara del modelo, si hay.
+    Camera(Arc<Vec<u8>>, Option<Mask>),
+    /// veadotube: RGBA premultiplicado, ya encajado al tamaño de salida.
+    Avatar(Arc<Vec<u8>>),
+}
+
+enum SourcePoll {
+    Frame(SourceFrame),
+    /// Sin frame nuevo: se conserva la última salida.
+    Pending,
+    /// La fuente perdió la señal: se publica el fondo de espera.
+    NoSignal,
+    /// La captura falló antes del primer frame publicado.
+    Failed(String),
+}
+
+impl ActiveSource {
+    fn start(
+        source: SourceConfig,
+        format: (u32, u32, u32),
+        context: SourceContext,
+    ) -> Result<Self, String> {
+        Ok(match source {
+            SourceConfig::Camera(camera) => {
+                Self::Camera(Box::new(CameraSource::start(*camera, format, context)?))
+            }
+            SourceConfig::Veadotube(veadotube) => Self::Veadotube(VeadotubeSource::start(
+                veadotube,
+                (format.0, format.1),
+                Some(context.metrics),
+            )),
+        })
+    }
+
+    fn kind(&self) -> SourceKind {
+        match self {
+            Self::Camera(_) => SourceKind::Camera,
+            Self::Veadotube(_) => SourceKind::Veadotube,
+        }
+    }
+
+    /// `deadline`: sin señal, cuándo toca publicar el siguiente frame del
+    /// fondo de espera.
+    fn poll(&mut self, startup_reported: bool, deadline: Option<Instant>) -> SourcePoll {
+        match self {
+            Self::Camera(camera) => match camera.poll(startup_reported) {
+                CameraPoll::Frame(frame) => {
+                    SourcePoll::Frame(SourceFrame::Camera(frame, camera.latest_mask()))
+                }
+                CameraPoll::Pending => SourcePoll::Pending,
+                CameraPoll::Failed(error) => SourcePoll::Failed(error),
+            },
+            Self::Veadotube(veadotube) => match veadotube.poll(deadline) {
+                VeadotubePoll::Frame(frame) => SourcePoll::Frame(SourceFrame::Avatar(frame)),
+                VeadotubePoll::Pending => SourcePoll::Pending,
+                VeadotubePoll::NoSignal => SourcePoll::NoSignal,
+            },
+        }
+    }
+
+    /// veadotube no usa modelo: el elegido se carga al volver a la cámara.
+    fn swap_model(&self, model: LoadedModel) -> Result<(), String> {
+        match self {
+            Self::Camera(camera) => camera.swap_model(model),
+            Self::Veadotube(_) => Ok(()),
+        }
+    }
+
+    fn standby_changed(&mut self) {
+        if let Self::Camera(camera) = self {
+            camera.standby_changed();
+        }
+    }
+
+    fn drain(&self) {
+        match self {
+            Self::Camera(camera) => camera.drain(),
+            Self::Veadotube(veadotube) => veadotube.drain(),
+        }
+    }
+
+    fn apply_controls(&mut self, settings: &NativeEffectSettings) {
+        if let Self::Camera(camera) = self {
+            camera.apply_controls(settings);
+        }
+    }
+
+    fn per_second(
+        &mut self,
+        standby: bool,
+        settings: &NativeEffectSettings,
+        no_signal: bool,
+        context: &SourceContext,
+    ) {
+        match self {
+            Self::Camera(camera) => camera.per_second(standby, settings),
+            Self::Veadotube(veadotube) => {
+                let report = veadotube.report();
+                if let Ok(mut engine) = context.engine.lock() {
+                    engine.camera_connected =
+                        report.state == VeadotubeState::Streaming && !no_signal;
+                    if engine.state == EngineState::Running && !engine.standby {
+                        engine.message = veadotube_message(
+                            &report,
+                            no_signal,
+                            engine.consumer_connected,
+                            &context.virtual_camera_path,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Estado de veadotube para el usuario, con la causa y qué hacer.
+fn veadotube_message(
+    report: &crate::veadotube_source::VeadotubeReport,
+    no_signal: bool,
+    consumer_connected: bool,
+    output: &str,
+) -> String {
+    match &report.state {
+        VeadotubeState::NotFound => {
+            "veadotube no está abierto · se muestra el fondo de espera".into()
+        }
+        VeadotubeState::NoPipeWireOutput => {
+            "veadotube no publica video: activa su servidor PipeWire en los ajustes del programa"
+                .into()
+        }
+        VeadotubeState::Connecting => "Conectando con veadotube…".into(),
+        VeadotubeState::NodeError => "El video de veadotube falló: reinicia veadotube".into(),
+        VeadotubeState::Unavailable(error) => format!("veadotube no disponible: {error}"),
+        VeadotubeState::Streaming if no_signal => {
+            "veadotube sin señal · se muestra el fondo de espera".into()
+        }
+        VeadotubeState::Streaming if report.opaque => {
+            "veadotube envía un fondo de color: elige el fondo «transparente» en su visualización"
+                .into()
+        }
+        VeadotubeState::Streaming if report.fps > 0.0 && report.fps < 25.0 => format!(
+            "veadotube envía {:.0} FPS: elige «limitado a 30» en sus ajustes",
+            report.fps
+        ),
+        VeadotubeState::Streaming => {
+            connection_message(SourceKind::Veadotube, true, consumer_connected, output)
+        }
+    }
+}
+
 fn run_service(
     config: ServiceConfig,
     stop: Arc<AtomicBool>,
@@ -203,7 +389,7 @@ fn run_service(
 ) -> Result<(), String> {
     let ServiceConfig {
         output: config,
-        source: SourceConfig::Camera(camera),
+        source: initial_source,
     } = config;
     let metrics: SharedStageMetrics = Arc::new(Mutex::new(StageMetrics::new()));
     let context = SourceContext {
@@ -215,8 +401,11 @@ fn run_service(
         metrics: Arc::clone(&metrics),
         report,
     };
-    let mut source =
-        CameraSource::start(camera, (config.width, config.height, config.fps), context)?;
+    let format = (config.width, config.height, config.fps);
+    let mut source = ActiveSource::start(initial_source, format, context.clone())?;
+    if let Ok(mut engine) = config.engine.lock() {
+        engine.source = source.kind();
+    }
     let mut output = VirtualCameraOutput::open(
         &config.virtual_camera_path,
         config.width,
@@ -275,13 +464,30 @@ fn run_service(
     let frame_interval = Duration::from_secs_f64(1.0 / config.fps.max(1) as f64);
     let mut next_standby_frame = Instant::now();
     let mut was_standby = false;
+    // La fuente perdió la señal (sólo veadotube): se muestra el fondo de espera.
+    let mut no_signal = false;
     while !stop.load(Ordering::Acquire) {
         while let Ok(command) = command_rx.try_recv() {
             match command {
                 ServiceCommand::SwapModel(model) => {
-                    if let Err(error) = source.swap_model(model) {
+                    if let Err(error) = source.swap_model(*model) {
                         crate::diagnostics::record_error(&error);
                     }
+                }
+                ServiceCommand::SetSource(next, reply) => {
+                    // La nueva arranca antes de soltar la anterior: si falla,
+                    // sigue la actual. La salida nunca se cierra.
+                    let result = ActiveSource::start(next, format, context.clone())
+                        .map(|started| {
+                            drop(std::mem::replace(&mut source, started));
+                            if let Ok(mut metrics) = metrics.lock() {
+                                metrics.clear_all();
+                            }
+                            no_signal = false;
+                            source_changed(&config, source.kind());
+                        })
+                        .map_err(|error| format!("No se pudo cambiar de fuente: {error}"));
+                    let _ = reply.send(result);
                 }
             }
         }
@@ -295,53 +501,78 @@ fn run_service(
             next_standby_frame = Instant::now();
             was_standby = standby;
         }
-        let (frame, mask, settings) = if standby {
-            // La salida sigue a sus FPS aunque la webcam se desconecte o deje
-            // de entregar frames. Nunca se reutiliza una imagen de la persona.
+        let foreground = if standby {
+            // La salida sigue a sus FPS aunque la fuente no entregue frames.
+            // Nunca se reutiliza una imagen de la persona.
             source.drain();
+            None
+        } else {
+            match source.poll(startup_reported, no_signal.then_some(next_standby_frame)) {
+                SourcePoll::Frame(frame) => {
+                    no_signal = false;
+                    Some(frame)
+                }
+                SourcePoll::Pending => continue,
+                SourcePoll::NoSignal => {
+                    no_signal = true;
+                    None
+                }
+                SourcePoll::Failed(error) => {
+                    let _ = startup_tx.try_send(Err(error.clone()));
+                    output_error = Some(error);
+                    break;
+                }
+            }
+        };
+        if foreground.is_none() {
             let now = Instant::now();
             if now < next_standby_frame {
                 thread::sleep((next_standby_frame - now).min(Duration::from_millis(10)));
                 continue;
             }
             next_standby_frame = now + frame_interval;
-            let settings = config
-                .settings
-                .read()
-                .map(|value| value.clone())
-                .unwrap_or_default();
-            (Arc::clone(&empty_foreground), None, settings)
-        } else {
-            let frame = match source.poll(startup_reported) {
-                CameraPoll::Frame(frame) => frame,
-                CameraPoll::Pending => continue,
-                CameraPoll::Failed(error) => {
-                    let _ = startup_tx.try_send(Err(error.clone()));
-                    output_error = Some(error);
-                    break;
-                }
-            };
-            let mask = source.latest_mask();
-            let settings = config
-                .settings
-                .read()
-                .map(|value| value.clone())
-                .unwrap_or_default();
+        }
+        let settings = config
+            .settings
+            .read()
+            .map(|value| value.clone())
+            .unwrap_or_default();
+        if let Some(SourceFrame::Camera(..)) = &foreground {
             source.apply_controls(&settings);
-            (frame, mask, settings)
-        };
+        }
         let compose_started = Instant::now();
         let Some(composed) = composed_frames.acquire() else {
             continue;
         };
-        compositor.compose_output_into(
-            &frame,
-            mask.as_ref(),
-            &settings,
-            config.standby.load(Ordering::Acquire),
-            Instant::now(),
-            Arc::get_mut(composed).expect("slot exclusivo de composición"),
-        );
+        let target = Arc::get_mut(composed).expect("slot exclusivo de composición");
+        // Comprobar la pausa justo antes de componer evita publicar la fuente
+        // si el usuario pausó mientras se esperaba el frame.
+        let standby_now = config.standby.load(Ordering::Acquire);
+        match &foreground {
+            Some(SourceFrame::Camera(frame, mask)) => compositor.compose_output_into(
+                frame,
+                mask.as_ref(),
+                &settings,
+                standby_now,
+                Instant::now(),
+                target,
+            ),
+            Some(SourceFrame::Avatar(frame)) => compositor.compose_avatar_output_into(
+                frame,
+                &settings,
+                standby_now,
+                Instant::now(),
+                target,
+            ),
+            None => compositor.compose_output_into(
+                &empty_foreground,
+                None,
+                &settings,
+                true,
+                Instant::now(),
+                target,
+            ),
+        }
         let convert_started = Instant::now();
         let published = output.convert(composed).and_then(|()| {
             let write_started = Instant::now();
@@ -369,7 +600,7 @@ fn run_service(
         }
         frames += 1;
         if fps_started.elapsed() >= Duration::from_secs(1) {
-            source.per_second(standby, &settings);
+            source.per_second(standby, &settings, no_signal, &context);
             let latency = metrics
                 .lock()
                 .map(|metrics| metrics.summary())
@@ -488,6 +719,7 @@ pub(crate) fn update_runtime_connections(
             engine.message = "En espera · cámara virtual activa con el fondo de pausa".into();
         } else if engine.state == EngineState::Running {
             engine.message = connection_message(
+                engine.source,
                 engine.camera_connected,
                 engine.consumer_connected,
                 virtual_camera_path,
@@ -498,14 +730,43 @@ pub(crate) fn update_runtime_connections(
     emit_engine_status(app, status);
 }
 
-fn connection_message(camera_connected: bool, consumer_connected: bool, output: &str) -> String {
-    if !camera_connected {
-        "Webcam desconectada · esperando reconexión…".to_string()
-    } else if consumer_connected {
-        format!("Cámara virtual en uso · {output}")
-    } else {
-        format!("Efectos publicados en {output} · esperando consumidor")
+/// `source_connected`: la webcam entrega frames o veadotube tiene señal.
+fn connection_message(
+    source: SourceKind,
+    source_connected: bool,
+    consumer_connected: bool,
+    output: &str,
+) -> String {
+    match (source, source_connected) {
+        (SourceKind::Camera, false) => "Webcam desconectada · esperando reconexión…".to_string(),
+        (SourceKind::Veadotube, false) => {
+            "veadotube sin señal · se muestra el fondo de espera".to_string()
+        }
+        (_, true) if consumer_connected => format!("Cámara virtual en uso · {output}"),
+        (SourceKind::Camera, true) => {
+            format!("Efectos publicados en {output} · esperando consumidor")
+        }
+        (SourceKind::Veadotube, true) => {
+            format!("Avatar publicado en {output} · esperando consumidor")
+        }
     }
+}
+
+/// Tras cambiar de fuente: hasta el primer frame no hay señal ni métricas.
+fn source_changed(config: &OutputConfig, kind: SourceKind) {
+    let status = config.engine.lock().ok().map(|mut engine| {
+        engine.source = kind;
+        engine.camera_connected = false;
+        engine.fps = 0;
+        engine.latency = StageLatencies::default();
+        engine.message = match kind {
+            SourceKind::Camera => "Abriendo la webcam…",
+            SourceKind::Veadotube => "Buscando veadotube…",
+        }
+        .into();
+        engine.clone()
+    });
+    emit_engine_status(config.app.as_ref(), status);
 }
 
 pub(crate) fn emit_engine_status(app: Option<&AppHandle>, status: Option<EngineStatus>) {
@@ -535,6 +796,202 @@ mod tests {
                     .parse()
                     .ok()
             })
+    }
+
+    /// `(descriptor, destino)` de los descriptores abiertos del proceso.
+    fn open_descriptors() -> Vec<(String, std::path::PathBuf)> {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let target = std::fs::read_link(entry.path()).ok()?;
+                Some((entry.file_name().to_string_lossy().into_owned(), target))
+            })
+            .collect()
+    }
+
+    /// Proceso hijo que se termina al soltarlo, también si la prueba falla:
+    /// un FFmpeg huérfano dejaría ocupada la cámara virtual.
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// TID de los hilos del proceso con ese nombre, de menor a mayor. Los
+    /// hilos que crean las bibliotecas (CUDA) heredan el nombre del hilo
+    /// donde se crean: el propio es el de menor TID, el más antiguo.
+    fn threads_named(name: &str) -> Vec<u32> {
+        let mut threads = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                std::fs::read_to_string(entry.path().join("comm"))
+                    .is_ok_and(|comm| comm.trim() == name)
+            })
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect::<Vec<u32>>();
+        threads.sort_unstable();
+        threads
+    }
+
+    #[test]
+    #[ignore = "requiere webcam, v4l2loopback, PipeWire y FFmpeg; lee la cámara virtual"]
+    fn switches_sources_without_closing_the_virtual_camera() {
+        use crate::veadotube_source::{
+            VeadotubeConfig,
+            tests::{Producer, TempDirectory},
+        };
+        let physical = maski_linux::list_video_devices()
+            .into_iter()
+            .find(|device| !device.is_virtual)
+            .unwrap();
+        let virtual_camera = maski_linux::maski_virtual_camera().unwrap();
+        let descriptor = models::descriptor("rvm-mobilenetv3-fp32").unwrap();
+        let model_path = models::model_path("rvm-mobilenetv3-fp32").unwrap();
+        let load = || {
+            LoadedModel::load(
+                descriptor.clone(),
+                &model_path,
+                maski_linux::cuda_available(),
+            )
+            .unwrap()
+        };
+        // Emisor sintético enlazado por el PID de un archivo de instancia.
+        let directory = TempDirectory::new();
+        directory.write_instance(0x10, std::process::id());
+        let name = format!("maski-test-servicio-{}", std::process::id());
+        let producer = Producer::start(name.clone(), (320, 180), [0, 64, 128, 128]);
+        let veadotube = || {
+            directory.write_instance(0x10, std::process::id());
+            SourceConfig::Veadotube(VeadotubeConfig {
+                node_prefix: name.clone(),
+                instances_directory: Some(directory.0.clone()),
+            })
+        };
+        let engine = Arc::new(Mutex::new(EngineStatus {
+            state: EngineState::Running,
+            ..EngineStatus::default()
+        }));
+        let handle = start(ServiceConfig {
+            output: OutputConfig {
+                virtual_camera_path: virtual_camera.clone(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                settings: Arc::new(RwLock::new(NativeEffectSettings {
+                    background: BackgroundSource::Color([10, 20, 30]),
+                    prioritize_frame_rate: true,
+                    ..NativeEffectSettings::default()
+                })),
+                engine: Arc::clone(&engine),
+                preview_enabled: Arc::new(AtomicBool::new(false)),
+                standby: Arc::new(AtomicBool::new(false)),
+                app: None,
+            },
+            source: veadotube(),
+        })
+        .unwrap();
+        // Una «videollamada»: lee la cámara virtual durante todos los cambios.
+        let mut consumer = ChildGuard(
+            std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-f", "v4l2", "-i"])
+                .arg(&virtual_camera)
+                .args(["-f", "null", "-"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let output_descriptor = || {
+            open_descriptors()
+                .into_iter()
+                .filter(|(_, target)| target.to_str() == Some(virtual_camera.as_str()))
+                .map(|(fd, _)| fd)
+                .collect::<Vec<_>>()
+        };
+        let webcam_open = || {
+            open_descriptors()
+                .iter()
+                .any(|(_, target)| target.to_str() == Some(physical.path.as_str()))
+        };
+        let settle = |label: &str| {
+            thread::sleep(Duration::from_secs(4));
+            let engine = engine.lock().unwrap().clone();
+            eprintln!(
+                "{label}: {:?}, {} FPS, señal {}, «{}»",
+                engine.source, engine.fps, engine.camera_connected, engine.message
+            );
+            engine
+        };
+        // El servicio responde cuando la nueva fuente sustituye a la
+        // anterior; mientras arranca una y se suelta la otra no publica.
+        let switch = |source: SourceConfig, label: &str| {
+            let started = Instant::now();
+            handle.set_source(source).unwrap().wait().unwrap();
+            eprintln!("cambio a {label}: {} ms", started.elapsed().as_millis());
+        };
+        let output = output_descriptor();
+        assert_eq!(output.len(), 1);
+
+        let status = settle("veadotube");
+        assert_eq!(status.source, SourceKind::Veadotube);
+        assert!(status.camera_connected && status.fps >= 27);
+        assert!(!webcam_open() && threads_named("maski-inference").is_empty());
+
+        let masks = handle.published_masks();
+        switch(
+            SourceConfig::Camera(Box::new(CameraConfig {
+                camera_path: physical.path.clone(),
+                model: load(),
+            })),
+            "la cámara",
+        );
+        let status = settle("cámara");
+        assert_eq!(status.source, SourceKind::Camera);
+        assert!(status.camera_connected && status.fps >= 27);
+        assert!(handle.published_masks() > masks + 30);
+        assert!(webcam_open());
+        let inference = *threads_named("maski-inference")
+            .first()
+            .expect("hilo de inferencia");
+
+        switch(veadotube(), "veadotube");
+        let status = settle("veadotube otra vez");
+        assert!(status.camera_connected && status.fps >= 27);
+        // Soltar la cámara cierra la webcam y termina la inferencia, que
+        // posee la sesión ONNX. CUDA conserva sus hilos de trabajo, creados
+        // en la primera inferencia con el nombre de ese hilo.
+        assert!(!webcam_open());
+        assert!(!threads_named("maski-inference").contains(&inference));
+
+        // veadotube se cierra (sin emisor ni archivo de instancia): fondo de
+        // espera a los mismos FPS.
+        drop(producer);
+        for entry in std::fs::read_dir(&directory.0).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let status = settle("sin veadotube");
+        assert!(!status.camera_connected && status.fps >= 27);
+        assert!(
+            status.message.contains("fondo de espera"),
+            "{}",
+            status.message
+        );
+
+        // Ni un cierre de la salida ni un corte para quien la lee.
+        assert_eq!(output_descriptor(), output);
+        assert!(
+            consumer.0.try_wait().unwrap().is_none(),
+            "FFmpeg perdió la cámara virtual"
+        );
+        drop(consumer);
+        engine.lock().unwrap().state = EngineState::Stopping;
+        handle.stop();
     }
 
     #[test]
@@ -624,6 +1081,7 @@ mod tests {
         let mut next_fluidity_toggle = Duration::from_secs(10);
         let engine = Arc::new(Mutex::new(EngineStatus {
             state: EngineState::Running,
+            source: crate::types::SourceKind::Camera,
             standby: false,
             selected_camera: Some(physical.path.clone()),
             virtual_camera: Some(virtual_camera.clone()),
@@ -649,10 +1107,10 @@ mod tests {
                 standby: Arc::new(AtomicBool::new(false)),
                 app: None,
             },
-            source: SourceConfig::Camera(CameraConfig {
+            source: SourceConfig::Camera(Box::new(CameraConfig {
                 camera_path: physical.path.clone(),
                 model: loaded,
-            }),
+            })),
         })
         .unwrap();
         thread::sleep(Duration::from_secs(2));
