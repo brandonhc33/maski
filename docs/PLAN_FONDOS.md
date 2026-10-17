@@ -2,10 +2,11 @@
 
 Fecha: 17-10-2026. Rama `fondos-separados`, creada desde `main` (`0149bb0`).
 Estado: decisiones tomadas (sección 3) y los cuatro puntos hechos
-(17-10-2026). Plan cerrado en la rama `fondos-separados`, sin fusionar ni
-subir. Quedan dos cosas que no hago yo: la migración real, que ocurre la
-primera vez que abras un build de esta rama, y ejecutar el arnés nativo
-(punto 3) cuando lo autorices.
+(17-10-2026). Plan cerrado y la rama `fondos-separados` fusionada en `main`
+por avance rápido el mismo día, sin subir. Quedan dos cosas que no hago yo:
+la migración real, que ocurre la primera vez que abras un build de `main` o
+de una rama posterior, y ejecutar el arnés nativo (punto 3) cuando lo
+autorices.
 
 Objetivo: lo que se importa en **Fondo → Habitual** sólo aparece ahí y lo que
 se importa en **Fondo → En espera** sólo aparece ahí. Sin cambios en el bucle

@@ -1,0 +1,194 @@
+# Plan: perfiles en la bandeja, cámara virtual en reposo y abrir al iniciar sesión
+
+Fecha: 17-10-2026. Rama `bandeja-salida`, creada desde `main` (`2961aa6`, que
+ya incluye `fondos-separados`).
+Estado: decisiones tomadas (sección 3); ningún punto empezado.
+
+Objetivo:
+
+- Cambiar de perfil desde la bandeja, con el origen guardado en él.
+- Que «Maski Virtual Camera» aparezca en Chrome, Zen, Discord o Zoom desde que
+  se abre Maski, sin cerrarlos.
+- Una opción para abrir Maski al iniciar sesión, oculto en la bandeja.
+
+## 1. Cómo está hoy (verificado)
+
+Bandeja y perfiles:
+
+- Menú de `tray.rs`: Abrir Maski · Iniciar · Pausar · Detener · Fuente (Cámara
+  / veadotube) · Salir. «Iniciar» arranca el último perfil con sus ajustes, su
+  origen y su expresión (`start_last_profile_locked`). «Fuente» cambia el
+  origen en caliente y lo guarda en ese perfil (`set_tray_source_impl`); la
+  ventana lo adopta por `engine-status-changed`. No se puede elegir perfil.
+- En la ventana, el selector lista los perfiles de la cámara en uso. Elegir
+  uno aplica ajustes, fondos, origen y expresión, en caliente con el motor en
+  marcha; modelo, resolución y FPS cuentan al siguiente Iniciar. El
+  autoguardado deja el perfil en `lastProfileId` y `activeProfileIds`.
+- Cerrar la ventana sólo la oculta y la WebView sigue viva; Maski es de
+  instancia única.
+- Tus perfiles: Reunión, Zoom y Meet, los tres de `/dev/video0` a 1280×720 y
+  30 FPS; Zoom con veadotube y los otros dos con la cámara.
+
+Cámara virtual:
+
+- `v4l2loopback` 0.15.4 con `exclusive_caps=1` (`/etc/modprobe.d/maski.conf`):
+  `/dev/video10` sólo se anuncia como cámara mientras alguien escribe en ella.
+  Sin emisor es «Video Output» y ningún navegador la lista.
+- Maski abre la salida en `run_service` al Iniciar, con el formato del perfil,
+  y la cierra al Detener. Por eso no basta con tener Maski abierto.
+- Experimento del 17-10-2026 (`/tmp/maski-camara-prueba/`: tu Chrome 155 y el
+  Firefox de Playwright, sin ventana y con perfiles temporales; emisor de
+  prueba con FFmpeg):
+  - Empezar o dejar de emitir no genera eventos udev.
+  - Chrome la ve en caliente: aparece en la misma página (con `devicechange`,
+    que Meet escucha), al recargar y en pestañas nuevas; al parar el emisor
+    desaparece.
+  - Firefox (base de Zen) guarda la lista por pestaña: ni a los 15 s ni al
+    recargar; sí en una pestaña nueva.
+  - Sin comprobar: Discord (usa su propio motor de video), Zoom y los
+    navegadores con ventana.
+- El arnés nativo exige los nodos libres tras detener (`nodesFree` en
+  `engine`, `cycles`, `library`, `browsers` y `video`), y `browsers` ya
+  comprueba que los navegadores listan Maski con el motor en marcha.
+
+Inicio de sesión y configuración:
+
+- No hay autoarranque. `install-local.sh` instala `~/.local/share/maski/maski`,
+  el enlace `~/.local/bin/maski` y `maski.desktop`; el `.deb` y el AppImage se
+  publican en GitHub Releases.
+- No hay sección de configuración: la cabecera tiene el selector de perfil,
+  «Actualizar todo» y los controles de la ventana.
+
+## 2. Diseño
+
+### Perfil en la bandeja
+
+- Submenú «Perfil» entre «Detener» y «Origen», con un elemento marcable por
+  cada perfil de la cámara del último perfil (la misma lista que el selector
+  de la ventana) y la marca en el activo. Sin perfiles, un elemento
+  desactivado: «Sin perfiles guardados».
+- Elegir uno lo aplica en Rust (`select_tray_profile`): ajustes y fondos,
+  origen y expresión, como «Iniciar» pero sin arrancar. Guarda `lastProfileId`
+  y `activeProfileIds` sin reescribir el perfil y emite `profile-selected`; la
+  ventana lo aplica sin volver a cambiar el origen (como al abrirse) y su
+  selector lo marca.
+  - Con el motor en marcha, en caliente y sin cerrar la cámara virtual;
+    modelo, resolución y FPS cuentan al siguiente Iniciar, como en la ventana.
+  - Detenido, queda elegido y «Iniciar» arranca con él.
+  - Durante un inicio o una detención se desactiva, como el submenú de origen.
+- El submenú se reconstruye al abrir y cuando cambian la lista, los nombres o
+  el perfil activo (tras `save_profile` y `delete_profile`); el autoguardado
+  sin cambios de lista no lo toca.
+- «Fuente» pasa a llamarse «Origen», como en la ventana desde `5ad7bd5`.
+
+### Cámara virtual en reposo
+
+- Al abrir Maski (en `setup`, tras la migración de fondos) y cada vez que el
+  motor se detiene, la salida queda abierta en reposo. Un hilo
+  `maski-reposo` publica la vista de espera del último perfil: su fondo de
+  espera con sus espejos o, sin fondo, el oscuro `#171923`, con el formato de
+  ese perfil (1280×720 a 30 FPS con los tuyos; sin perfiles, ése mismo).
+  Reutiliza `OutputCompositor` en espera: un fondo de video sólo avanza si hay
+  un consumidor (como en Pausa) y una imagen se convierte una vez y después
+  sólo se reescribe.
+- Al Iniciar, el servicio recibe la salida ya abierta, sin cerrarla: Maski no
+  desaparece de las llamadas. Al Detener, o si el inicio falla, vuelve al
+  reposo.
+- Otro formato al Iniciar: sin consumidor, la salida se cierra y se reabre con
+  el nuevo; con una llamada leyendo, el inicio se rechaza con un mensaje que
+  pide cerrarla o usar un perfil con el formato en curso. Con tus perfiles no
+  ocurre.
+- Con el motor detenido, cambiar el perfil, el fondo de espera o sus espejos
+  actualiza la imagen en reposo.
+- Sin cámara virtual (módulo sin cargar o sin «Maski Virtual Camera») no hay
+  reposo; se reintenta cuando la vigilancia de dispositivos avisa de cambios,
+  por ejemplo al cargar el módulo.
+- La detección de consumidores también funciona en reposo: el estado del motor
+  y el tooltip de la bandeja dicen si una llamada está viendo la imagen de
+  espera.
+- **Cambio visible:** «Detener» apaga la webcam y el modelo, pero Maski sigue
+  en las llamadas con la imagen de espera; sólo «Salir» cierra la cámara
+  virtual.
+
+### Abrir al iniciar sesión (opcional)
+
+- Botón «Configuración» (engranaje) en la cabecera, junto a «Actualizar
+  todo», que abre un diálogo con la casilla «Abrir Maski al iniciar sesión, en
+  la bandeja», desactivada por defecto. Ayuda: así la cámara virtual está
+  disponible antes de abrir Chrome, Zen, Discord o Zoom.
+- Activarla escribe `$XDG_CONFIG_HOME/autostart/maski.desktop` (por defecto
+  `~/.config/autostart`) con el ejecutable en uso (`$APPIMAGE` en un AppImage)
+  y `--bandeja`; desactivarla lo borra. El archivo es el estado, sin una
+  preferencia aparte. Si apunta a otro ejecutable (por ejemplo, el de `tauri
+  dev`), el diálogo lo indica y volver a activarla lo actualiza.
+- La ventana se crea oculta y `setup` la muestra, salvo con `--bandeja`: el
+  icono queda en la bandeja y la cámara virtual en reposo. Abrir Maski otra
+  vez muestra la ventana (instancia única).
+- `uninstall-local.sh` borra también el autoarranque.
+
+## 3. Decisiones (17-10-2026)
+
+1. **Cámara virtual en reposo:** sí, con el fondo de espera del perfil.
+2. **Abrir al iniciar sesión:** sí, opcional y desactivado por defecto, en la
+   configuración.
+3. **Encender la webcam sola cuando una llamada elige Maski:** no por ahora
+   (sección 5).
+4. **Bandeja:** submenú «Perfil» como en la sección 2 y «Fuente» → «Origen».
+5. **Git:** `fondos-separados` fusionado en `main` por avance rápido (sin
+   subir) y esta rama creada desde ahí. Un commit por punto y, al cerrar, la
+   fusión en `main`, sin subir.
+
+## 4. Puntos
+
+Cada punto es un commit y se marca como hecho con lo que se comprobó. Sin
+soaks: el bucle de la cámara no cambia, sólo quién abre el descriptor de la
+salida.
+
+1. **Perfil en la bandeja.** Submenú «Perfil», `select_tray_profile`, guardado
+   del perfil activo, evento `profile-selected` y la ventana que lo sigue;
+   «Fuente» → «Origen» (también en el arnés si lo nombra). Pruebas: unitarias
+   en Rust (perfiles listados y marca; elegir guarda `lastProfileId` y
+   `activeProfileIds` sin tocar el perfil; con el motor detenido no arranca
+   nada), `npm run test:ui` (la ventana sigue a `profile-selected` sin volver
+   a aplicar el origen) y la elección por dbusmenu en el arnés, sin ejecutar.
+2. **Cámara virtual en reposo.** Módulo `idle_output.rs`, entrega de la salida
+   al servicio y vuelta, reglas de formato, reintento, estado y tooltip.
+   Pruebas: unitarias (imagen en reposo con fondo, espejos y sin fondo;
+   reutilizar, reabrir o rechazar según formato y consumidor); ignoradas con
+   v4l2loopback (`/dev/video10` se anuncia como captura en reposo, lo sigue
+   haciendo con el mismo descriptor durante Iniciar y Detener, un lector
+   recibe la imagen de espera y deja de anunciarse al cerrar); el experimento
+   de navegadores contra esa prueba (Chrome sin recargar, Firefox en pestaña
+   nueva) y la CPU del reposo 20 s con y sin consumidor. Arnés: `nodesFree`
+   distingue la webcam libre de la salida en manos de Maski y `browsers` abre
+   los navegadores antes de Iniciar; no se ejecuta sin avisarte.
+3. **Abrir al iniciar sesión.** `--bandeja`, ventana creada oculta, comandos
+   `get_autostart` y `set_autostart`, diálogo «Configuración» y
+   `uninstall-local.sh`. Pruebas: unitarias en carpetas temporales (contenido
+   del `.desktop`, `Exec` con espacios, `$APPIMAGE`, `XDG_CONFIG_HOME`,
+   activar y desactivar dos veces), `npm run test:ui` (diálogo, casilla y
+   error) y capturas del diálogo a 1280×720 y 960×640. Las pruebas no
+   escriben en tu `~/.config/autostart`.
+4. **Documentación y cierre.** ARCHITECTURE («Captura y salida» y la bandeja
+   en «Estado y comunicación con React»), README (bandeja, Detener y Salir,
+   reposo, autoarranque y «Fondo / Recorte / Cámara» → «Origen» en la línea
+   de las pestañas) y TEST_PLAN (pruebas ignoradas nuevas, arnés, «Fondo,
+   Recorte y Cámara» → «Origen» y el submenú «Fuente» → «Origen»). Marcar el
+   plan como cerrado y fusionar en `main`, sin subir.
+
+## 5. Ideas aparte (fuera de este plan)
+
+- Encender la webcam y el modelo cuando una llamada abre Maski y apagarlos
+  cuando la suelta; la detección de consumidores ya existe.
+
+## 6. Pruebas tuyas al terminar
+
+- Con Maski abierto y detenido: Chrome o Meet ven «Maski Virtual Camera» sin
+  reiniciar (la lista se actualiza sola o al recargar); en Zen, en una pestaña
+  nueva; probar Discord y Zoom.
+- En una llamada, Iniciar, Pausar y Detener: la cámara no se corta; detenido
+  se ve la imagen de espera.
+- Elegir perfiles desde la bandeja con la cámara detenida y en marcha (Zoom
+  pasa a veadotube; Reunión y Meet, a la cámara).
+- Activar «Abrir Maski al iniciar sesión» desde la versión instalada y cerrar
+  e iniciar sesión.
