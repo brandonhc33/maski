@@ -1,0 +1,79 @@
+01:31:56.203 micrófono virtual maski-sin-microfono (pw-loopback 692067); predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback"
+01:31:58.270 veadotube aislado 692083: {"name":"veadotube mini - veadotube de PRUEBA de Maski (no usar)","id":"mini-08df2c07939772b2-000a8f73","version":"2.2","language":"en","server":"127.0.0.1:44693","time":1792211518}
+01:31:58.829 SDL abrió «maski-sin-microfono»; captura de veadotube (nodo serial fuentes): 195 18156 maski-sin-microfono
+01:31:58.835 orden: env MASKI_VEADOTUBE_INSTANCES=/tmp/maski-v2/home/.veadotube/instances cargo test --release -p maski-app --lib service::tests::sustains_the_veadotube_avatar_for_thirty_minutes -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.22s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-11df98a49804e0c5)
+
+running 1 test
+soak veadotube: 30 s, 30 FPS, señal true, RSS 167028 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+test service::tests::sustains_the_veadotube_avatar_for_thirty_minutes has been running for over 60 seconds
+soak veadotube: 60 s, 30 FPS, señal true, RSS 167192 KiB, CPU 49 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 90 s, 30 FPS, señal true, RSS 167240 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 120 s, 30 FPS, señal true, RSS 167384 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 150 s, 30 FPS, señal true, RSS 167416 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 180 s, 30 FPS, señal true, RSS 167424 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 210 s, 30 FPS, señal true, RSS 167428 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 240 s, 30 FPS, señal true, RSS 167428 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 270 s, 30 FPS, señal true, RSS 167600 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 300 s, 30 FPS, señal true, RSS 167636 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 330 s, 30 FPS, señal true, RSS 167664 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 360 s, 30 FPS, señal true, RSS 167708 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 390 s, 30 FPS, señal true, RSS 167736 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 420 s, 30 FPS, señal true, RSS 167936 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 450 s, 30 FPS, señal true, RSS 167952 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 480 s, 30 FPS, señal true, RSS 167968 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 510 s, 30 FPS, señal true, RSS 167984 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 540 s, 30 FPS, señal true, RSS 168000 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 570 s, 30 FPS, señal true, RSS 168016 KiB, CPU 50 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 600 s, 30 FPS, señal true, RSS 168024 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 630 s, 30 FPS, señal true, RSS 168328 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 660 s, 30 FPS, señal true, RSS 168336 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 690 s, 30 FPS, señal true, RSS 168352 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 720 s, 30 FPS, señal true, RSS 168368 KiB, CPU 51 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 750 s, 30 FPS, señal true, RSS 168380 KiB, CPU 49 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 780 s, 30 FPS, señal true, RSS 168396 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 810 s, 30 FPS, señal true, RSS 168412 KiB, CPU 49 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 840 s, 30 FPS, señal true, RSS 168424 KiB, CPU 49 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 870 s, 30 FPS, señal true, RSS 168440 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 900 s, 30 FPS, señal true, RSS 168452 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 930 s, 30 FPS, señal true, RSS 169340 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 960 s, 30 FPS, señal true, RSS 169372 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 990 s, 30 FPS, señal true, RSS 169392 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1020 s, 30 FPS, señal true, RSS 169424 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1050 s, 30 FPS, señal true, RSS 169456 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1080 s, 30 FPS, señal true, RSS 169476 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1110 s, 30 FPS, señal true, RSS 169508 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1140 s, 30 FPS, señal true, RSS 169544 KiB, CPU 49 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1170 s, 30 FPS, señal true, RSS 169568 KiB, CPU 49 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1200 s, 30 FPS, señal true, RSS 169600 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1230 s, 30 FPS, señal true, RSS 169632 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1260 s, 30 FPS, señal true, RSS 169652 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1290 s, 30 FPS, señal true, RSS 169684 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1320 s, 30 FPS, señal true, RSS 169708 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1350 s, 30 FPS, señal true, RSS 169744 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1380 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1410 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1440 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1470 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1500 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1530 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1560 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1590 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1620 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1650 s, 30 FPS, señal true, RSS 169752 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1680 s, 30 FPS, señal true, RSS 169756 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1710 s, 30 FPS, señal true, RSS 169756 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1740 s, 30 FPS, señal true, RSS 169756 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1770 s, 30 FPS, señal true, RSS 169756 KiB, CPU 47 %, «Cámara virtual en uso · /dev/video10»
+soak veadotube: 1800 s, 30 FPS, señal true, RSS 169756 KiB, CPU 48 %, «Cámara virtual en uso · /dev/video10»
+resultado soak veadotube: 1800 s; FPS min/prom/max 30/30.0/30; sin señal en 0 de 60 muestras; variación RSS +2728 KiB; CPU del proceso 49 %; hilos: maski-consumer 4.8 %, maski-output 3.3 %, maski-rayon-0 3.1 %, maski-rayon-1 3.0 %, maski-rayon-10 3.0 %, maski-rayon-11 2.9 %, maski-rayon-2 2.9 %, maski-rayon-3 2.9 %, maski-rayon-4 2.8 %, maski-rayon-5 2.7 %, maski-rayon-6 2.8 %, maski-rayon-7 2.9 %, maski-rayon-8 2.9 %, maski-rayon-9 3.0 %, maski-veadotube 5.8 %
+lector: 54295 frames, 30.0 FPS · Stream #0:0: Video: rawvideo (YUY2 / 0x32595559), yuyv422, 1280x720, 442368 kb/s, 30 fps, 30 tbr, 1000k tbn, start 52652.761144
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 33.3, p95_ms: 33.5 }), decode: Some(LatencySummary { p50_ms: 2.0, p95_ms: 4.0 }), preprocess: None, inference: None, postprocess: None, compose: Some(LatencySummary { p50_ms: 1.6, p95_ms: 2.2 }), convert: Some(LatencySummary { p50_ms: 0.4, p95_ms: 0.9 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.4 }) }
+test service::tests::sustains_the_veadotube_avatar_for_thirty_minutes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1811.12s
+
+02:02:10.394 código de salida: 0
+02:02:10.840 limpieza: veadotube aislado 692083, micrófono virtual quitado, fuente predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback" (antes "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback")
+02:02:10 fin del lanzador: 0

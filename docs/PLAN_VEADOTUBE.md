@@ -7,7 +7,8 @@ hecha (servicio de salida en `service.rs` y fuente de cámara en
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
 y validación con veadotube mini real). V3 hecha: V3.1 (`VeadotubeClient`),
 V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). En V4,
-V4.1 (iniciar sin webcam) hecha. Siguiente: V4.2.
+V4.1 (iniciar sin webcam) y V4.2 (soak de 30 min con veadotube) hechas.
+Siguiente: V4.3.
 
 ## 1. Decisión
 
@@ -497,7 +498,7 @@ una fuente virtual silenciosa que se quita al terminar.
 | Punto | Contenido | Estado |
 | --- | --- | --- |
 | V4.1 | Iniciar con la fuente veadotube sin webcam conectada. Pruebas UI. | ✔ |
-| V4.2 | Soak de 30 min con veadotube real (instancia aislada): 720p30 en un lector de la cámara virtual, sin descriptor de la webcam ni hilo de inferencia, RSS y CPU estables y latencias por etapa. | |
+| V4.2 | Soak de 30 min con veadotube real (instancia aislada): 720p30 en un lector de la cámara virtual, sin descriptor de la webcam ni hilo de inferencia, RSS y CPU estables y latencias por etapa. | ✔ |
 | V4.3 | Latencia voz → frame de extremo a extremo (ráfaga en una fuente virtual → lector de `/dev/video10`), sin sonido por los altavoces. | |
 | V4.4 | Fuente cámara frente a `dbd20b4`: soaks ABBA de 40 s en las variantes de V1. | |
 | V4.5 | Documentación: README, ARCHITECTURE, TEST_PLAN (todas las pruebas ignoradas con sus variables) y DEPENDENCIES; criterios de aceptación cerrados. | |
@@ -513,6 +514,43 @@ activa con veadotube, arranca con `cameraPath` vacío y no guarda ningún
 perfil) y Rust (el mensaje sin webcam). Con la fuente veadotube no se abre
 la webcam ni se carga ningún modelo, así que no toca el bucle de la cámara:
 sin soak.
+
+**Resultado de V4.2** (17-10-2026): prueba ignorada
+`sustains_the_veadotube_avatar_for_thirty_minutes` en `service.rs`
+(`MASKI_SOAK_SECONDS`, 1800 por defecto; `MASKI_VEADOTUBE_INSTANCES`;
+`MASKI_SOAK_BACKGROUND` y `MASKI_SOAK_PREVIEW`, como en el soak de la cámara,
+que ahora comparte con ella el fondo; `MASKI_SOAK_MIN_FPS`, 27). Arranca el
+servicio con la fuente veadotube a 1280×720/30 y desenfoque (con el avatar,
+el fondo de espera); un FFmpeg lee la cámara virtual todo el soak y cada 30 s
+se anotan FPS, señal, RSS y CPU y se comprueba que no hay descriptor hacia
+la webcam ni hilo `maski-inference` y que FFmpeg sigue leyendo. veadotube
+mini sigue en 2.2; corrió en la instancia aislada con el envoltorio que le da
+un micrófono virtual silencioso y la cierra al terminar. Salidas en
+[validation/2026-10-17-veadotube-soak](validation/2026-10-17-veadotube-soak/):
+
+- 1800 s: 30/30,0/30 FPS y señal en las 60 muestras; el lector recibe
+  `yuyv422 1280x720`, 54 295 frames a 30,0 FPS. Ningún descriptor de la
+  webcam ni hilo de inferencia en ninguna muestra.
+- CPU del proceso 49 % (47–51 % en cada muestra): `maski-veadotube` 5,8 %,
+  `maski-consumer` 4,8 % (recorre los descriptores de `/proc` cada 500 ms
+  para detectar al consumidor), `maski-output` 3,3 % y los 12 hilos de rayon
+  2,7–3,1 % cada uno (composición y conversión). GPU en P5 o P8, con un uso
+  de toda la GPU del 25–47 %.
+- RSS +2,7 MiB (167 028 → 169 756 KiB), casi todo en los primeros 15 min
+  (+2,3 MiB, con escalones de 0,3 y 0,9 MiB) y +156 KiB en los últimos 10. En
+  los últimos 8 min la memoria anónima sube 12 KiB y la de archivos no
+  cambia: se estabiliza, sin crecimiento sostenido.
+- Latencias por etapa (p50/p95): captura (intervalo entre frames) 33,3/33,5,
+  decodificación (espera, importación y lectura) 2,0/4,0, composición
+  1,6/2,2, conversión 0,4/0,9 y escritura 0,2/0,4 ms.
+
+La primera pasada de 30 min (16-10-2026, en `descartadas/`) no vale: a los
+~1330 s, durante una llamada, el usuario usó por error la ventana de la
+instancia aislada y la cerró. Hasta entonces dio lo mismo (30 FPS en todas
+las muestras, CPU ~50 %, lector a 30,0 FPS) y después Maski mostró el fondo
+de espera a 30 FPS con «veadotube no está abierto». Desde entonces la ventana
+de la aislada se titula «veadotube de PRUEBA de Maski (no usar)». No toca el
+bucle de la cámara (el soak de la cámara sólo comparte el fondo): sin soak.
 
 ## 6. Criterios de aceptación
 

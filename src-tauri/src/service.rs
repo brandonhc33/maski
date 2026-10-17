@@ -1131,6 +1131,213 @@ mod tests {
         handle.stop();
     }
 
+    /// Fondo de los soaks: `MASKI_SOAK_BACKGROUND` con una imagen o una
+    /// carpeta `.video` de la biblioteca; sin ella, desenfoque.
+    fn soak_background() -> BackgroundSource {
+        match std::env::var_os("MASKI_SOAK_BACKGROUND").map(std::path::PathBuf::from) {
+            Some(path)
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "video") =>
+            {
+                BackgroundSource::Video(Arc::new(VideoSource::load(&path).unwrap()))
+            }
+            Some(path) => BackgroundSource::Image(Arc::new(
+                crate::background_cache::decode_background(&path).unwrap(),
+            )),
+            None => BackgroundSource::Blur,
+        }
+    }
+
+    /// Ticks de CPU (usuario y sistema) de un `stat` de `/proc`.
+    fn cpu_ticks(stat: &std::path::Path) -> Option<u64> {
+        let text = std::fs::read_to_string(stat).ok()?;
+        // El nombre va entre paréntesis y puede llevar espacios.
+        let fields: Vec<&str> = text.rsplit_once(')')?.1.split_whitespace().collect();
+        Some(fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?)
+    }
+
+    /// Ticks de CPU por nombre de hilo, sumando los que lo comparten.
+    fn thread_ticks() -> std::collections::BTreeMap<String, u64> {
+        let mut ticks = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+            let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) else {
+                continue;
+            };
+            if let Some(used) = cpu_ticks(&entry.path().join("stat")) {
+                *ticks.entry(name.trim().to_string()).or_default() += used;
+            }
+        }
+        ticks
+    }
+
+    #[test]
+    #[ignore = "requiere veadotube abierto (instancia aislada), v4l2loopback y FFmpeg; lee la cámara virtual 30 minutos"]
+    fn sustains_the_veadotube_avatar_for_thirty_minutes() {
+        use crate::veadotube_source::VeadotubeConfig;
+        let duration = Duration::from_secs(
+            std::env::var("MASKI_SOAK_SECONDS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1800),
+        );
+        // MASKI_VEADOTUBE_INSTANCES apunta a la carpeta de una instancia
+        // aislada (HOME=/tmp/... veadotube-mini) para no usar la del usuario.
+        let instances = std::env::var_os("MASKI_VEADOTUBE_INSTANCES")
+            .map(std::path::PathBuf::from)
+            .or_else(crate::veadotube::instances_directory);
+        let virtual_camera = maski_linux::maski_virtual_camera().unwrap();
+        let webcams: Vec<String> = maski_linux::list_video_devices()
+            .into_iter()
+            .filter(|device| !device.is_virtual)
+            .map(|device| device.path)
+            .collect();
+        let webcam_open = || {
+            open_descriptors().iter().any(|(_, target)| {
+                webcams
+                    .iter()
+                    .any(|webcam| target.to_str() == Some(webcam.as_str()))
+            })
+        };
+        let engine = Arc::new(Mutex::new(EngineStatus {
+            state: EngineState::Running,
+            source: SourceKind::Veadotube,
+            ..EngineStatus::default()
+        }));
+        let handle = start(ServiceConfig {
+            output: OutputConfig {
+                virtual_camera_path: virtual_camera.clone(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                settings: Arc::new(RwLock::new(NativeEffectSettings {
+                    background: soak_background(),
+                    ..NativeEffectSettings::default()
+                })),
+                engine: Arc::clone(&engine),
+                preview_enabled: Arc::new(AtomicBool::new(
+                    std::env::var_os("MASKI_SOAK_PREVIEW").is_some(),
+                )),
+                standby: Arc::new(AtomicBool::new(false)),
+                app: None,
+            },
+            source: SourceConfig::Veadotube(VeadotubeConfig {
+                instances_directory: instances,
+                ..VeadotubeConfig::default()
+            }),
+        })
+        .unwrap();
+        let started = Instant::now();
+        while !engine.lock().unwrap().camera_connected {
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "sin señal de veadotube: «{}»",
+                engine.lock().unwrap().message
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        // Una videollamada que lee la cámara virtual durante todo el soak.
+        let mut consumer = Reader::start(&virtual_camera, None);
+        thread::sleep(Duration::from_secs(10));
+        let clock_ticks = std::process::Command::new("getconf")
+            .arg("CLK_TCK")
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok()?.trim().parse().ok())
+            .unwrap_or(100.0_f64);
+        let process_stat = std::path::Path::new("/proc/self/stat");
+        let window_start = (
+            Instant::now(),
+            cpu_ticks(process_stat).unwrap(),
+            thread_ticks(),
+        );
+        let mut previous = (window_start.0, window_start.1);
+        let mut fps_samples = Vec::new();
+        let mut rss_samples = Vec::new();
+        let mut without_signal = 0;
+        let measured_until = window_start.0 + duration;
+        while Instant::now() < measured_until {
+            thread::sleep(
+                measured_until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(30)),
+            );
+            let status = engine.lock().unwrap().clone();
+            let now = (Instant::now(), cpu_ticks(process_stat).unwrap());
+            let cpu = 100.0 * (now.1 - previous.1) as f64
+                / clock_ticks
+                / (now.0 - previous.0).as_secs_f64();
+            previous = now;
+            let rss = current_rss_kib().unwrap_or_default();
+            fps_samples.push(status.fps);
+            rss_samples.push(rss);
+            without_signal += usize::from(!status.camera_connected);
+            eprintln!(
+                "soak veadotube: {} s, {} FPS, señal {}, RSS {rss} KiB, CPU {cpu:.0} %, «{}»",
+                (now.0 - window_start.0).as_secs(),
+                status.fps,
+                status.camera_connected,
+                status.message
+            );
+            // Con veadotube nunca se abre la webcam ni se crea la inferencia.
+            assert!(!webcam_open(), "se abrió una webcam");
+            assert!(threads_named("maski-inference").is_empty());
+            assert!(consumer.running(), "FFmpeg perdió la cámara virtual");
+        }
+        let window = window_start.0.elapsed().as_secs_f64();
+        let process_cpu = 100.0 * (cpu_ticks(process_stat).unwrap() - window_start.1) as f64
+            / clock_ticks
+            / window;
+        let threads_after = thread_ticks();
+        let threads: Vec<String> = threads_after
+            .iter()
+            .filter_map(|(name, after)| {
+                let cpu = 100.0 * after.saturating_sub(*window_start.2.get(name)?) as f64
+                    / clock_ticks
+                    / window;
+                (cpu >= 0.5).then(|| format!("{name} {cpu:.1} %"))
+            })
+            .collect();
+        let latency = engine.lock().unwrap().latency.clone();
+        engine.lock().unwrap().state = EngineState::Stopping;
+        handle.stop();
+        let (stream, frames, consumer_fps) = consumer.finish();
+        let min_fps = fps_samples.iter().copied().min().unwrap_or_default();
+        let max_fps = fps_samples.iter().copied().max().unwrap_or_default();
+        let average_fps = fps_samples.iter().map(|&fps| f64::from(fps)).sum::<f64>()
+            / fps_samples.len().max(1) as f64;
+        let rss_delta_kib = rss_samples
+            .last()
+            .zip(rss_samples.first())
+            .map(|(last, first)| *last as i64 - *first as i64)
+            .unwrap_or_default();
+        eprintln!(
+            "resultado soak veadotube: {:.0} s; FPS min/prom/max {min_fps}/{average_fps:.1}/{max_fps}; sin señal en {without_signal} de {} muestras; variación RSS {rss_delta_kib:+} KiB; CPU del proceso {process_cpu:.0} %; hilos: {}",
+            window,
+            fps_samples.len(),
+            threads.join(", ")
+        );
+        eprintln!("lector: {frames} frames, {consumer_fps:.1} FPS · {stream}");
+        eprintln!("latencias por etapa (ms): {latency:?}");
+        let required_fps = std::env::var("MASKI_SOAK_MIN_FPS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(27);
+        assert!(
+            min_fps >= required_fps,
+            "la salida no sostuvo {required_fps} FPS"
+        );
+        assert_eq!(without_signal, 0, "veadotube dejó de llegar");
+        assert!(
+            stream.contains("1280x720") && consumer_fps >= f64::from(required_fps),
+            "{stream}"
+        );
+        assert!(
+            rss_delta_kib <= 64 * 1024,
+            "el RSS creció más de 64 MiB durante la prueba"
+        );
+    }
+
     #[test]
     #[ignore = "requiere una webcam, v4l2loopback y 10 minutos"]
     fn sustains_processed_frames_for_ten_minutes() {
@@ -1191,23 +1398,8 @@ mod tests {
             other => panic!("control inesperado: {other:?}"),
         };
         let original_controls = (camera_control(0x0098_0900), camera_control(0x009a_0901));
-        // Fondo de la biblioteca: una imagen o una carpeta `.video`.
-        let background =
-            match std::env::var_os("MASKI_SOAK_BACKGROUND").map(std::path::PathBuf::from) {
-                Some(path)
-                    if path
-                        .extension()
-                        .is_some_and(|extension| extension == "video") =>
-                {
-                    BackgroundSource::Video(Arc::new(VideoSource::load(&path).unwrap()))
-                }
-                Some(path) => BackgroundSource::Image(Arc::new(
-                    crate::background_cache::decode_background(&path).unwrap(),
-                )),
-                None => BackgroundSource::Blur,
-            };
         let settings = Arc::new(RwLock::new(NativeEffectSettings {
-            background,
+            background: soak_background(),
             prioritize_frame_rate: std::env::var_os("MASKI_SOAK_PRIORITIZE_FPS").is_some(),
             quality,
             camera_brightness,
