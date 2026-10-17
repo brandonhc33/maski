@@ -128,7 +128,15 @@ MASKI_BINARY=target/debug/maski-app node scripts/native-validation/run.mjs hmr
 
 `MASKI_NATIVE_LIBRARY` (200), `MASKI_NATIVE_SWITCHES` (60),
 `MASKI_NATIVE_CYCLES` (20), `MASKI_NATIVE_RATE` y `MASKI_NATIVE_CUT_BYTES`
-ajustan tamaños; `MASKI_NATIVE_KEEP_LIBRARY=1` reutiliza los fondos generados.
+ajustan tamaños; `MASKI_NATIVE_KEEP_LIBRARY=1` reutiliza los fondos generados
+(los devuelve a la raíz para repetir la migración). El escenario `library`
+genera la biblioteca con el formato anterior, en la raíz de `backgrounds/`, y
+comprueba que la primera apertura la lleva entera a `habitual/` con su
+resumen en `migracion.log`, sin tocar los originales, y que la segunda no
+vuelve a migrar. Importa además en la de espera por IPC (el botón abriría el
+selector de archivos del sistema): su miniatura carga por el protocolo de
+assets, la habitual no puede borrarla y se borra en la suya. `video` y `csp`
+usan `habitual/`.
 Los fotogramas capturados de la salida se borran al terminar. Siguen siendo
 manuales la reconexión física, el respaldo FFmpeg con una cámara que lo
 necesite y las revisiones visuales.
@@ -167,10 +175,14 @@ del respaldo del 7.
 
 Acreditado en Tauri/WebKitGTK nativo el 08-10-2026 con los escenarios
 `library`, `csp` y `hmr`; las pruebas Chromium con IPC simulado comprueban el
-frontend y la política sobre el build, no el protocolo nativo.
+frontend y la política sobre el build, no el protocolo nativo. Con las dos
+bibliotecas ([`PLAN_FONDOS.md`](PLAN_FONDOS.md)) el arnés está adaptado pero
+aún no se ha ejecutado en nativo.
 
 1. Abrir una biblioteca existente: comprobar miniaturas sin perder ids,
-   originales ni fondos seleccionados. La siguiente apertura no debe volver
+   originales ni fondos seleccionados. Una biblioteca con el formato anterior
+   se reparte entre `habitual/` y `espera/` según los perfiles, con su
+   registro en `migracion.log`. La siguiente apertura no debe volver
    a decodificar originales que ya tengan miniatura.
 2. Importar PNG, JPEG y WebP, incluidos nombres con espacios/acentos. Probar
    una imagen corrupta y otra de más de 12 MiB: deben mostrar un error sin
@@ -182,8 +194,10 @@ frontend y la política sobre el build, no el protocolo nativo.
    siguientes, respuesta de navegación y RSS durante cambios de fondo. El
    límite LRU no limita todo el RSS ni los lectores retenidos.
 5. En el build de producción comprobar que preview, miniaturas, IPC y exportación
-   funcionan sin infracciones CSP. Comprobar que el protocolo de assets rechaza
-   archivos fuera de `backgrounds/thumbnails` y recursos remotos. Repetir en
+   funcionan sin infracciones CSP. Comprobar que el protocolo de assets carga
+   miniaturas de `backgrounds/habitual/thumbnails` y
+   `backgrounds/espera/thumbnails` y rechaza el resto de archivos (también los
+   originales) y los recursos remotos. Repetir en
    desarrollo para verificar HMR con su política separada: en escritorio la
    envía Vite como cabecera. Si WebKit conserva una respuesta HTML anterior,
    vaciar su caché para que se aplique.
@@ -237,6 +251,7 @@ los soaks y las de veadotube). Entre paréntesis, el valor por defecto.
 | `pipeline::tests::fp16_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP16, CUDA, cuBLAS y cuDNN | — |
 | `pipeline::tests::exports_refiner_comparison` | Una webcam; guarda imágenes de la cámara | `MASKI_REFINER_COMPARISON_DIR` (carpeta de salida, obligatoria), `MASKI_REFINER_COMPARISON_FRAMES` (90), `MASKI_SOAK_MODEL`, `MASKI_SOAK_CPU` |
 | `background_video::tests::decodes_with_nvdec_without_software_fallback` | NVIDIA con NVDEC y FFmpeg con CUDA | — |
+| `background_migration::tests::migrates_a_copy_of_a_real_library` | Una **copia** de una biblioteca real y de su `profiles.json` (mueve los archivos de la copia) | `MASKI_MIGRATION_LIBRARY` (la copia de `backgrounds/`, obligatoria), `MASKI_MIGRATION_PROFILES` (la copia de `profiles.json`, obligatoria) |
 | `service::tests::sustains_processed_frames_for_ten_minutes` | Una webcam y v4l2loopback | `MASKI_SOAK_SECONDS` (600), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_MODEL` (`rvm-mobilenetv3-fp32`), `MASKI_SOAK_CPU` (sin CUDA), `MASKI_SOAK_REFINER` (`1` Detalle, `0` Rendimiento; Automática), `MASKI_SOAK_BRIGHTNESS` (`auto` o un porcentaje; sin cambios), `MASKI_SOAK_PRIORITIZE_FPS` (Fluidez), `MASKI_SOAK_TOGGLE_FLUIDITY` (la alterna cada 10 s), `MASKI_SOAK_PREVIEW`, `MASKI_SOAK_BACKGROUND` (imagen o carpeta `.video`; desenfoque), y a los 2 s `MASKI_SOAK_SWAP_MODEL`, `MASKI_SOAK_SWAP_BACKEND` (`cpu` o `cuda`) y `MASKI_SOAK_SWAP_REFINER` |
 | `veadotube_source::tests::receives_a_shared_memory_producer_and_survives_its_restart` | PipeWire; crea un emisor sintético de memoria compartida en el proceso | — |
 | `veadotube_source::tests::receives_a_running_veadotube_through_the_gpu` | veadotube con su servidor PipeWire (instancia aislada) y la GPU | `MASKI_VEADOTUBE_INSTANCES` (`~/.veadotube/instances`), `MASKI_VEADOTUBE_DUMP` (PNG del frame, premultiplicado) |

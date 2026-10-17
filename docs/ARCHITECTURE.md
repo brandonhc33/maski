@@ -516,16 +516,23 @@ la ventana escucha el catálogo y conserva la consulta manual asíncrona.
 
 ## Fondos de imagen
 
-La caché LRU en AppState conserva 16 fuentes decodificadas / 128 MiB por id y
-presta el mismo Arc para ajustes sucesivos. La eliminación invalida la entrada
-sin modificar lectores activos. La preparación de efectos se ejecuta en un
+La caché LRU en AppState conserva 16 fuentes decodificadas / 128 MiB por ruta
+(cada biblioteca tiene sus ids) y presta el mismo Arc para ajustes sucesivos.
+La eliminación invalida la entrada sin modificar lectores activos. La preparación de efectos se ejecuta en un
 worker; una revisión impide que una carga antigua sobrescriba ajustes nuevos.
 El compositor prepara una vez por fuente un recorte centrado cover con
 Lanczos3 F32; el scratch se libera después. Su coste inicial sigue en el hilo
 de composición. La memoria de lectores/scratch no pertenece al límite LRU.
 
-La biblioteca guarda originales y miniaturas PNG 320×180 en
-`backgrounds/thumbnails`. Importación, listado y eliminación se serializan
+Hay dos bibliotecas con la misma estructura: `backgrounds/habitual/` para el
+fondo habitual y `backgrounds/espera/` para el de espera, cada una con sus
+originales y sus miniaturas PNG 320×180 en `thumbnails/`. Listar, guardar,
+importar video y borrar reciben `library` (`background` o `standby`; la
+importación de imágenes la lleva en la cabecera `x-maski-library`) y sólo
+tocan esa carpeta. `backgroundId` se busca sólo en la habitual y
+`standbyBackgroundId` sólo en la de espera: un id de la otra da el mismo error
+que uno inexistente. Importar el mismo archivo en las dos guarda dos copias
+independientes. Importación, listado y eliminación se serializan
 en otro mutex fuera de la WebView. La importación usa cuerpo IPC binario
 (`Uint8Array` / `Request::Raw`), nombre UTF-8 escapado en una cabecera,
 límite de 12 MiB y validación del decoder antes de persistir. Un fallo al
@@ -534,6 +541,25 @@ generan miniatura al primer listado sin cambiar sus ids. El id conserva letras
 y números Unicode del nombre (también diacríticos combinantes NFD), hasta 80
 caracteres y 160 bytes para respetar NAME_MAX; el resto pasa a `_`.
 
+La biblioteca única anterior (originales en la raíz de `backgrounds/` y
+miniaturas en `backgrounds/thumbnails`) se reparte en `setup`, antes de
+atender comandos (`background_migration.rs`). Según `profiles.json`, un id de
+`backgroundId` va a la habitual aunque el perfil no esté en modo Imagen, uno
+de `standbyBackgroundId` a la de espera y los que no usa nadie a la habitual;
+los ids no cambian y los perfiles no se tocan. Con un destino, el fondo y su
+miniatura se mueven con `rename`; con dos, se enlazan en duro en la habitual
+(una carpeta `.video` se completa en `<id>.migrando` y se publica con un
+`rename`) y se mueven a la de espera. Nunca copia ni borra un fondo, ni
+reemplaza uno que ya esté en la biblioteca. El `rename` desde la raíz es el
+último paso de cada fondo: si algo falla, se queda en la raíz y el siguiente
+arranque repite sólo lo que falta. Si `profiles.json` no se puede leer, no
+reparte nada; si no existe, cuenta como sin perfiles. Cada acción, los errores
+y un resumen («Fin: N fondos movidos, M enlazados y K en la raíz por
+errores») se añaden con fecha UTC a `backgrounds/migracion.log`, y los errores
+también al diagnóstico; sin fondos en la raíz no escribe nada. La carpeta
+`thumbnails/` antigua se retira si queda vacía. Una versión anterior de Maski
+no ve los fondos migrados: habría que devolverlos a mano a la raíz.
+
 El listado devuelve rutas de miniaturas y, en los videos, las dimensiones de
 cada variante para rotular la calidad; React usa `convertFileSrc`, carga
 diferida y `crossOrigin="anonymous"`. El panel Fondo no reproduce originales
@@ -541,11 +567,16 @@ ni videos: sólo muestra miniaturas. WebKitGTK exige la petición CORS explícit
 para cargar `asset://` desde el origen HTTP de Vite; Tauri ya devuelve
 `Access-Control-Allow-Origin` para el origen de la ventana. La comprobación está
 en `validation/2026-10-08-thumbnail-loading.md`.
-La primera consulta se lanza junto al refresco inicial, pero cámaras,
-modelos y perfiles no la esperan: una migración larga sólo mantiene la
-biblioteca en «Cargando» e impide importar hasta terminar. Sin perfil, el
-primer fondo se elige al recibir el listado. El protocolo de assets sólo
-expone `backgrounds/thumbnails`, no los originales ni las variantes de video. La CSP de producción
+React guarda una lista por biblioteca (`useBackgrounds`) y cada subpestaña de
+Fondo muestra, importa y borra sólo en la suya. Borrar sólo cambia la
+selección de esa pestaña: en Habitual pasa al primer fondo que quede (o a
+Desenfoque si no queda ninguno) y en En espera, a «Fondo oscuro». La primera
+consulta de las dos bibliotecas se lanza junto al refresco inicial, pero
+cámaras, modelos y perfiles no la esperan: generar muchas miniaturas sólo
+mantiene la biblioteca en «Cargando» e impide importar hasta terminar. Sin
+perfil, el primer fondo habitual se elige al recibir el listado. El protocolo
+de assets sólo expone `backgrounds/habitual/thumbnails` y
+`backgrounds/espera/thumbnails`, no los originales ni las variantes de video. La CSP de producción
 permite recursos locales, IPC e imágenes asset/data/blob, sin scripts inline
 ni eval; desarrollo tiene una política separada para Vite/HMR. En escritorio
 la WebView carga Vite directamente y Tauri no puede inyectar `devCsp` (sólo
@@ -554,8 +585,9 @@ leyendo `tauri.conf.json`. La vista previa conserva sus JPEG por evento.
 
 ## Fondos de video
 
-Un video de la biblioteca es una carpeta `<id>.video` con `video.json`
-(FPS, duración y variantes por resolución) y sus archivos normalizados.
+Un video de una biblioteca es una carpeta `<id>.video` (en `habitual/` o
+`espera/`) con `video.json` (FPS, duración y variantes por resolución) y sus
+archivos normalizados.
 `BackgroundSource::Video` comparte un `VideoSource` por valor: los ajustes se
 reconstruyen con cada slider sin reiniciar el reproductor. `videoResolution`
 por perfil (`auto`, `720`, `1080`, `original`; predeterminado `auto` en perfiles
@@ -594,12 +626,13 @@ siguiente frame y mata FFmpeg para desbloquear cualquier lectura pendiente.
 La importación de MP4, WebM, MOV, MKV, GIF y WebP animado se hace por cuerpos IPC binarios de
 8 MiB: `begin_video_upload` reserva un id seguro para JavaScript y elimina
 `.part` de más de 24 horas; `append_video_upload` comprueba el offset exacto y
-el máximo acumulado de 200 MiB antes de escribir en `backgrounds/uploads`.
+el máximo acumulado de 200 MiB antes de escribir en `backgrounds/uploads`,
+común a las dos bibliotecas: una subida no tiene destino hasta importarla.
 `cancel_video_upload` retira la subida si el frontend falla. Al importar se
 renombra a `.processing` bajo el mutex de biblioteca, para rechazar nuevos
 fragmentos y una segunda importación del mismo id.
 
-`import_background_video` ejecuta `ffprobe`, valida hasta 60 s (medio segundo
+`import_background_video` recibe la biblioteca, ejecuta `ffprobe`, valida hasta 60 s (medio segundo
 de margen en los metadatos) y codifica con FFmpeg fuera del mutex: una sola
 decodificación y un filtro `fps` / `split` para todas las variantes. Salida
 H.264 YUV420P, CRF 18, preset veryfast, escalado Lanczos, sin audio, máximo
@@ -607,8 +640,8 @@ H.264 YUV420P, CRF 18, preset veryfast, escalado Lanczos, sin audio, máximo
 1920×1080 cuando el original supera la primera y `original.mp4` en la
 resolución de origen cuando supera Full HD. Conserva la proporción, sin
 ampliar ni recortar, y redondea a dimensiones pares para H.264. Genera `video.json` y la miniatura
-320×180 con el primer frame; sólo el renombrado `<id>.video.tmp` → `<id>.video`
-se publica bajo el mutex. Un error retira variantes temporales, miniatura y
+320×180 con el primer frame en la biblioteca elegida; sólo el renombrado
+`<id>.video.tmp` → `<id>.video` se publica bajo el mutex. Un error retira variantes temporales, miniatura y
 subida. El proceso FFmpeg drena stderr y espera su terminación natural.
 
 `background-import-progress` lleva el id de subida, `stage: normalizing` y la
@@ -639,7 +672,8 @@ ajustan durante la pausa.
 
 `OutputCompositor` mantiene dos `Compositor`, el habitual y el de espera, con
 sus fondos precargados; cada video sólo avanza cuando su vista es la activa.
-El de espera usa `standby_background` (sin fondo elegido, el color `#171923`),
+El de espera usa `standby_background`, cargado de `backgrounds/espera/` (sin
+fondo elegido, el color `#171923`),
 brillo y contraste neutros y nunca muestra la persona. El cambio funde 300 ms
 (smoothstep) desde la última salida publicada, también si se invierte a mitad
 de un fundido. La salida anterior permanece visible hasta que el destino tiene

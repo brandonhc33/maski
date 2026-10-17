@@ -1,7 +1,11 @@
 # Plan: bibliotecas de fondos separadas
 
 Fecha: 17-10-2026. Rama `fondos-separados`, creada desde `main` (`0149bb0`).
-Estado: decisiones tomadas (sección 3); puntos 1 a 3 hechos; punto 4 en curso.
+Estado: decisiones tomadas (sección 3) y los cuatro puntos hechos
+(17-10-2026). Plan cerrado en la rama `fondos-separados`, sin fusionar ni
+subir. Quedan dos cosas que no hago yo: la migración real, que ocurre la
+primera vez que abras un build de esta rama, y ejecutar el arnés nativo
+(punto 3) cuando lo autorices.
 
 Objetivo: lo que se importa en **Fondo → Habitual** sólo aparece ahí y lo que
 se importa en **Fondo → En espera** sólo aparece ahí. Sin cambios en el bucle
@@ -147,6 +151,20 @@ Cada punto es un commit y se marca como hecho con lo que se comprobó.
    perfiles vacíos, la cabecera `x-maski-library`, los argumentos de
    `delete_background_image` (un id ausente da error) y las etiquetas de la
    interfaz. **No se ejecutó**: necesita tu permiso y la cámara libre.
-4. **Documentación.** ARCHITECTURE («Fondos de imagen», «Fondos de video»,
-   «Espera y espejos»), README y TEST_PLAN. Después te aviso para que abras
-   Maski y se haga la migración real.
+4. **Documentación** (hecho). ARCHITECTURE: en «Fondos de imagen», las dos
+   bibliotecas, cada id buscado sólo en la suya, la migración y su registro,
+   la caché por ruta, una lista por biblioteca en React y el ámbito de assets
+   con las dos carpetas de miniaturas; en «Fondos de video», las subidas
+   comunes en `backgrounds/uploads` y la normalización en la biblioteca
+   elegida; en «Espera y espejos», el fondo de espera cargado de `espera/`.
+   README: la línea de la biblioteca. TEST_PLAN: lo que comprueba ahora
+   `library` en «Validación nativa»; en «Biblioteca y CSP», la migración en el
+   paso 1, las dos carpetas de miniaturas en el paso 5 y el aviso de que el
+   arnés adaptado no se ha ejecutado; y
+   `background_migration::tests::migrates_a_copy_of_a_real_library` con
+   `MASKI_MIGRATION_LIBRARY` y `MASKI_MIGRATION_PROFILES` en «Pruebas
+   ignoradas».
+   Comprobado el 17-10-2026 contrastando cada afirmación con el código
+   (`background_migration.rs`, `background_library.rs`, `commands.rs`,
+   `useBackgrounds`, `useEngine` y `tauri.conf.json`). Después te aviso para
+   que abras Maski y se haga la migración real.

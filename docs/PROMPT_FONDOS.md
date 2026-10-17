@@ -1,5 +1,11 @@
 # Prompt para continuar: bibliotecas de fondos separadas
 
+> Plan cerrado el 17-10-2026: los cuatro puntos hechos en la rama
+> `fondos-separados` (ver [`PLAN_FONDOS.md`](PLAN_FONDOS.md)), sin fusionar ni
+> subir. Quedan la migración real al abrir un build de la rama y ejecutar el
+> arnés nativo. El texto de abajo es el prompt con el que empezó el trabajo y
+> queda como historia.
+
 Copiar en una sesión nueva desde la raíz de Maski:
 
 ```text

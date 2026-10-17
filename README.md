@@ -51,10 +51,14 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Brillo de la webcam por perfil: sin cambios, manual o automático según la
   persona; se restaura al detener.
 - Biblioteca de imágenes, videos, GIF y WebP animados, con copia persistente
-  en los datos de Maski. Videos H.264 sin audio, hasta 60 s/200 MiB, variantes
-  720/1080 y resolución de origen para videos mayores, con compresión CRF 18
-  y escalado Lanczos; calidad independiente por fondo y por perfil, decodificación NVDEC/VAAPI con respaldo CPU y pausa cuando
-  no hay consumidor ni vista previa.
+  en los datos de Maski: una para el fondo habitual y otra para el de espera,
+  y lo que se importa en una pestaña sólo aparece en ella. Al abrir, Maski
+  reparte la biblioteca única de versiones anteriores sin copiar ni borrar
+  nada (registro en `backgrounds/migracion.log`). Videos H.264 sin audio,
+  hasta 60 s/200 MiB, variantes 720/1080 y resolución de origen para videos
+  mayores, con compresión CRF 18 y escalado Lanczos; calidad independiente por
+  fondo y por perfil, decodificación NVDEC/VAAPI con respaldo CPU y pausa
+  cuando no hay consumidor ni vista previa.
 - Detección de NVIDIA/CUDA mediante `nvidia-smi`.
 - Detección de `v4l2loopback` y cámara virtual Maski.
 - Contrato `SegmentationEngine` para intercambiar modelos.
