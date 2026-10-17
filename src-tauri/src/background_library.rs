@@ -18,6 +18,35 @@ use tauri::{AppHandle, Manager};
 pub(crate) const MAX_BACKGROUND_BYTES: usize = 12 * 1024 * 1024;
 const THUMBNAIL_SIZE: (u32, u32) = (320, 180);
 
+/// Biblioteca de cada uso: la del fondo habitual y la del fondo de espera no
+/// comparten archivos, y cada id de un perfil se busca sólo en la suya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BackgroundLibrary {
+    Background,
+    Standby,
+}
+
+impl BackgroundLibrary {
+    /// Carpeta dentro de `backgrounds/`, con sus propias miniaturas.
+    pub(crate) fn folder(self) -> &'static str {
+        match self {
+            Self::Background => "habitual",
+            Self::Standby => "espera",
+        }
+    }
+}
+
+/// Fondos que lista una carpeta: imágenes y carpetas `.video`.
+pub(crate) fn is_background(path: &Path) -> bool {
+    (path.is_dir() && path.extension().is_some_and(|ext| ext == "video"))
+        || (path.is_file()
+            && matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("png" | "jpg" | "jpeg" | "webp")
+            ))
+}
+
 pub(crate) fn directory(app: &AppHandle) -> Result<PathBuf, String> {
     let directory = app
         .path()
@@ -132,14 +161,7 @@ pub(crate) fn list(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
         .map_err(|error| format!("No se pudo abrir la biblioteca de fondos: {error}"))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            (path.is_dir() && path.extension().is_some_and(|ext| ext == "video"))
-                || (path.is_file()
-                    && matches!(
-                        path.extension().and_then(|ext| ext.to_str()),
-                        Some("png" | "jpg" | "jpeg" | "webp")
-                    ))
-        })
+        .filter(|path| is_background(path))
         .collect();
     paths.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
     let mut assets = Vec::new();

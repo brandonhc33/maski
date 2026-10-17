@@ -1,5 +1,8 @@
 mod background_cache;
 mod background_library;
+// Se llama al abrir Maski cuando los comandos usen las dos bibliotecas.
+#[cfg_attr(not(test), expect(dead_code))]
+mod background_migration;
 mod background_video;
 mod camera_source;
 mod capture;
