@@ -1,0 +1,112 @@
+## Prueba (envoltorio y cargo test)
+02:26:08.220 micrófono virtual maski-sin-microfono (pw-loopback 756279); predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback"
+02:26:09.966 veadotube aislado 756300: {"name":"veadotube mini - veadotube de PRUEBA de Maski (no usar)","id":"mini-08df2c0f25ed1cf8-000b8a4c","version":"2.2","language":"en","server":"127.0.0.1:40183","time":1792214769}
+02:26:10.510 SDL abrió «maski-sin-microfono»; captura de veadotube (nodo serial fuentes): 152 19886 maski-sin-microfono
+02:26:10.516 orden: env MASKI_VEADOTUBE_INSTANCES=/tmp/maski-v2/home/.veadotube/instances MASKI_VOICE_QUANTUM=256 cargo test --release -p maski-app --lib service::tests::measures_voice_to_virtual_camera_latency -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-11df98a49804e0c5)
+
+running 1 test
+reproduce las ráfagas ahora
+test service::tests::measures_voice_to_virtual_camera_latency has been running for over 60 seconds
+2132 frames leídos, 54 cambios de imagen, 0 ráfagas
+
+thread 'service::tests::measures_voice_to_virtual_camera_latency' (756635) panicked at src-tauri/src/service.rs:1584:9:
+pocas ráfagas medidas: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test service::tests::measures_voice_to_virtual_camera_latency ... FAILED
+
+failures:
+
+failures:
+    service::tests::measures_voice_to_virtual_camera_latency
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 135 filtered out; finished in 72.13s
+
+error: test failed, to rerun pass `-p maski-app --lib`
+02:27:22.947 código de salida: 101
+02:27:23.290 limpieza: veadotube aislado 756300, micrófono virtual quitado, fuente predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback" (antes "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback")
+02:27:23 fin del lanzador: 101
+
+## rafagas.sh
+/tmp/tmp.nGyDY674V4.wav: 18 ráfagas, 47.9 s
+02:26:13.003 pw-play 756778 enlazado sólo a maski-voz-entrada; 18 ráfagas
+02:27:00.912 ráfagas reproducidas
+
+## Grafo durante la reproducción (pw-link -l y pw-top)
+== 02:26:13 pw-link -l
+maski-sin-microfono:capture_MONO
+  |-> SDL Application:input_MONO
+  |-> maski_lib-11df98a49804e0c5:input_MONO
+maski-voz-entrada:playback_MONO
+  |<- pw-play:output_MONO
+veadotube-mini:output_1
+  |-> maski-veadotube:input_1
+SDL Application:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+maski-veadotube:input_1
+  |<- veadotube-mini:output_1
+maski_lib-11df98a49804e0c5:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+pw-play:output_MONO
+  |-> maski-voz-entrada:playback_MONO
+== 02:26:13 pw-top
+R  152   1024  44100  29,2us   7,7us  0,01  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  10,2us   3,7us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  179   4800  48000   7,4us   3,9us  0,00  0,00    0    S16LE 1 48000  = pw-play
+S   45      0      0    ---     ---   ---   ---     0                  alsa_output.usb-DisplayLink_Dell_Universal_Dock_D6000_1903224133-02.analog-stereo
+S   64      0      0    ---     ---   ---   ---     0                  alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo
+S   67      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_00.4.analog-stereo
+S  172      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_06_00.1.hdmi-stereo
+R  104      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:26:21 pw-top
+R  152   1024  44100   9,0us  16,9us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  93,2us  10,9us  0,02  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  179   4800  48000  10,9us   7,5us  0,00  0,00    0    S16LE 1 48000  = pw-play
+S   45      0      0    ---     ---   ---   ---     0                  alsa_output.usb-DisplayLink_Dell_Universal_Dock_D6000_1903224133-02.analog-stereo
+S   64      0      0    ---     ---   ---   ---     0                  alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo
+S   67      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_00.4.analog-stereo
+S  172      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_06_00.1.hdmi-stereo
+R  104      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:26:29 pw-top
+R  152   1024  44100   8,6us  13,1us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  10,2us   5,7us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  179   4800  48000  10,1us   5,8us  0,00  0,00    0    S16LE 1 48000  = pw-play
+S   45      0      0    ---     ---   ---   ---     0                  alsa_output.usb-DisplayLink_Dell_Universal_Dock_D6000_1903224133-02.analog-stereo
+S   64      0      0    ---     ---   ---   ---     0                  alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo
+S   67      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_00.4.analog-stereo
+S  172      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_06_00.1.hdmi-stereo
+R  104      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:26:37 pw-top
+R  152   1024  44100   8,1us   8,3us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  18,0us   3,7us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  179   4800  48000   8,8us   4,1us  0,00  0,00    0    S16LE 1 48000  = pw-play
+S   45      0      0    ---     ---   ---   ---     0                  alsa_output.usb-DisplayLink_Dell_Universal_Dock_D6000_1903224133-02.analog-stereo
+S   64      0      0    ---     ---   ---   ---     0                  alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo
+S   67      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_00.4.analog-stereo
+S  172      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_06_00.1.hdmi-stereo
+R  104      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:26:45 pw-top
+S   67      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_00.4.analog-stereo
+S  172      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_06_00.1.hdmi-stereo
+R   95      0      0   0,0us   0,0us  ???   ???     0         F32P 1 0 maski-sin-microfono
+R  195      0      0   0,0us   0,0us  ???   ???     0         F32P 1 0 maski-voz-entrada
+R  104   1024  48000   6,6us   1,9us  0,00  0,00    0     BGRA 960x540 veadotube-mini
+R  184      0      0   9,9us   3,3ms  0,00  0,16    0     BGRA 960x540  = maski-veadotube
+R  152      0      0   0,0us   0,0us  ???   ???     0    F32LE 2 44100 SDL Application
+R  122      0      0   0,0us   0,0us  ???   ???     0    F32LE 1 48000 maski_lib-11df98a49804e0c5
+R  179      0      0   0,0us   0,0us  ???   ???     0    S16LE 1 48000 pw-play
+== 02:26:53 pw-top
+R  152   1024  44100   9,3us   7,8us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  16,0us   4,2us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  179   4800  48000   9,3us   4,2us  0,00  0,00    0    S16LE 1 48000  = pw-play
+S   45      0      0    ---     ---   ---   ---     0                  alsa_output.usb-DisplayLink_Dell_Universal_Dock_D6000_1903224133-02.analog-stereo
+S   64      0      0    ---     ---   ---   ---     0                  alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo
+S   67      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_00.4.analog-stereo
+S  172      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_06_00.1.hdmi-stereo
+R  104      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube

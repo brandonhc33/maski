@@ -7,8 +7,8 @@ hecha (servicio de salida en `service.rs` y fuente de cámara en
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
 y validación con veadotube mini real). V3 hecha: V3.1 (`VeadotubeClient`),
 V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). En V4,
-V4.1 (iniciar sin webcam) y V4.2 (soak de 30 min con veadotube) hechas.
-Siguiente: V4.3.
+V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube) y V4.3
+(latencia voz → frame) hechas. Siguiente: V4.4.
 
 ## 1. Decisión
 
@@ -499,7 +499,7 @@ una fuente virtual silenciosa que se quita al terminar.
 | --- | --- | --- |
 | V4.1 | Iniciar con la fuente veadotube sin webcam conectada. Pruebas UI. | ✔ |
 | V4.2 | Soak de 30 min con veadotube real (instancia aislada): 720p30 en un lector de la cámara virtual, sin descriptor de la webcam ni hilo de inferencia, RSS y CPU estables y latencias por etapa. | ✔ |
-| V4.3 | Latencia voz → frame de extremo a extremo (ráfaga en una fuente virtual → lector de `/dev/video10`), sin sonido por los altavoces. | |
+| V4.3 | Latencia voz → frame de extremo a extremo (ráfaga en una fuente virtual → lector de `/dev/video10`), sin sonido por los altavoces. | ✔ |
 | V4.4 | Fuente cámara frente a `dbd20b4`: soaks ABBA de 40 s en las variantes de V1. | |
 | V4.5 | Documentación: README, ARCHITECTURE, TEST_PLAN (todas las pruebas ignoradas con sus variables) y DEPENDENCIES; criterios de aceptación cerrados. | |
 
@@ -551,6 +551,35 @@ las muestras, CPU ~50 %, lector a 30,0 FPS) y después Maski mostró el fondo
 de espera a 30 FPS con «veadotube no está abierto». Desde entonces la ventana
 de la aislada se titula «veadotube de PRUEBA de Maski (no usar)». No toca el
 bucle de la cámara (el soak de la cámara sólo comparte el fondo): sin soak.
+
+**Resultado de V4.3** (17-10-2026): prueba ignorada
+`measures_voice_to_virtual_camera_latency` en `service.rs`
+(`MASKI_VOICE_SOURCE`, `MASKI_VOICE_SECONDS`, `MASKI_VOICE_QUANTUM` y
+`MASKI_VEADOTUBE_INSTANCES`): ráfagas en la fuente virtual que oye veadotube
+→ primer cambio de imagen en un lector V4L2 de `/dev/video10`, con las
+ráfagas y la captura de V0. Detalle en
+[validation/2026-10-17-veadotube-voice.md](validation/2026-10-17-veadotube-voice.md).
+
+- Cuanto 256 (como en V0), 4 ejecuciones: p50 56,5 ms, p95 71,5 ms,
+  42,2–74,3 ms (64 ráfagas). Con el habitual de 1024, 3 ejecuciones: p50
+  63,2 ms, p95 84,9 ms, 40,1–90,5 ms (44 ráfagas).
+- Frente a V0 hasta PipeWire (p50 57 ms, 39–71) lo que añade Maski no se
+  distingue: publica cada frame de veadotube al llegar y sus etapas suman
+  ~4 ms, menos que la dispersión entre ejecuciones (p50 de 52,0 a 59,4 ms),
+  que viene de la fase con los frames de veadotube y de su captura por SDL en
+  bloques de 1024 muestras a 44,1 kHz.
+- Ningún sonido por los altavoces: tres pasadas en silencio antes de las
+  audibles y, en cada ejecución, `pw-play` enlazado sólo a la entrada del
+  loopback (`pw-link -l` guardado durante la reproducción).
+
+Hallazgo: sin un driver propio, la cadena de audio virtual seguía al nodo de
+video de veadotube cuando Maski lo leía, que avanza 1024 muestras por frame
+(30 720 muestras/s, el 64 % del tiempo real): el WAV de 47,9 s duraba ~75 s.
+El loopback de las pruebas va ahora en el grupo del Dummy-Driver
+(`pw-loopback -g pipewire.dummy`) y la prueba falla si la fuente no va a
+48 kHz (±2 %); se comprobó que salta sin el grupo. No afecta al uso normal:
+un micrófono real es su propio driver. No toca el bucle de la cámara: sin
+soak.
 
 ## 6. Criterios de aceptación
 

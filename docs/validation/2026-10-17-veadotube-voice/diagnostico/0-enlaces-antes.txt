@@ -1,0 +1,8 @@
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+  |<- Zen:output_FL
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+  |<- Zen:output_FR
+Zen:output_FL
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+Zen:output_FR
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR

@@ -1,0 +1,146 @@
+## Prueba (envoltorio y cargo test)
+02:08:52.815 micrófono virtual maski-sin-microfono (pw-loopback 725412); predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback"
+02:08:55.463 veadotube aislado 725432: {"name":"veadotube mini - veadotube de PRUEBA de Maski (no usar)","id":"mini-08df2c0cbccd6f99-000b11b8","version":"2.2","language":"en","server":"127.0.0.1:34199","time":1792213735}
+02:08:56.020 SDL abrió «maski-sin-microfono»; captura de veadotube (nodo serial fuentes): 176 18639 maski-sin-microfono
+02:08:56.027 orden: env MASKI_VEADOTUBE_INSTANCES=/tmp/maski-v2/home/.veadotube/instances MASKI_VOICE_QUANTUM=256 cargo test --release -p maski-app --lib service::tests::measures_voice_to_virtual_camera_latency -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-11df98a49804e0c5)
+
+running 1 test
+reproduce las ráfagas ahora
+1682 frames leídos, 44 cambios de imagen, 0 ráfagas
+
+thread 'service::tests::measures_voice_to_virtual_camera_latency' (725910) panicked at src-tauri/src/service.rs:1584:9:
+pocas ráfagas medidas: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test service::tests::measures_voice_to_virtual_camera_latency ... FAILED
+
+failures:
+
+failures:
+    service::tests::measures_voice_to_virtual_camera_latency
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 135 filtered out; finished in 57.10s
+
+error: test failed, to rerun pass `-p maski-app --lib`
+02:09:53.540 código de salida: 101
+02:09:53.984 limpieza: veadotube aislado 725432, micrófono virtual quitado, fuente predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback" (antes "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback")
+02:09:53 fin del lanzador: 101
+
+## rafagas.sh
+/tmp/tmp.FimmHqLmmV.wav: 18 ráfagas, 47.9 s
+02:08:58.603 pw-play 726053 enlazado sólo a maski-voz-entrada; 18 ráfagas
+la prueba terminó durante la reproducción: reproducción cortada
+
+## Grafo durante la reproducción (pw-link -l y pw-top)
+== 02:09:02 pw-link -l
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+  |<- Zen:output_FL
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+  |<- Zen:output_FR
+maski-sin-microfono:capture_MONO
+  |-> SDL Application:input_MONO
+  |-> maski_lib-11df98a49804e0c5:input_MONO
+maski-voz-entrada:playback_MONO
+  |<- pw-play:output_MONO
+Zen:output_FL
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+Zen:output_FR
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+veadotube-mini:output_1
+  |-> maski-veadotube:input_1
+SDL Application:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+maski-veadotube:input_1
+  |<- veadotube-mini:output_1
+maski_lib-11df98a49804e0c5:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+pw-play:output_MONO
+  |-> maski-voz-entrada:playback_MONO
+== pw-top
+C  122      0      0    ---     ---   ---   ---     0                  pw-play
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+I   29      0      0   0,0us   0,0us  ???   ???     0                  Dummy-Driver
+R   67    256  48000  37,9us  17,6us  0,01  0,00    5    S32LE 2 48000 alsa_output.pci-0000_08_00.4.analog-stereo
+R   96      0      0   3,6us   4,1us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  172      0      0  13,9us  11,0us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  112   3600  48000  10,6us  11,1us  0,00  0,00    0    F32LE 2 48000  + Zen
+R  176   1024  44100  18,0us  69,4us  0,00  0,01    0    F32LE 2 44100  = SDL Application
+R  134    256  48000  43,3us  27,1us  0,01  0,01    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  122   4800  48000  34,9us  24,7us  0,01  0,00    0    S16LE 1 48000  = pw-play
+R  195      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  179      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:09:06 pw-link -l
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+  |<- Zen:output_FL
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+  |<- Zen:output_FR
+maski-sin-microfono:capture_MONO
+  |-> SDL Application:input_MONO
+  |-> maski_lib-11df98a49804e0c5:input_MONO
+maski-voz-entrada:playback_MONO
+  |<- pw-play:output_MONO
+Zen:output_FL
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+Zen:output_FR
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+veadotube-mini:output_1
+  |-> maski-veadotube:input_1
+SDL Application:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+maski-veadotube:input_1
+  |<- veadotube-mini:output_1
+maski_lib-11df98a49804e0c5:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+pw-play:output_MONO
+  |-> maski-voz-entrada:playback_MONO
+== pw-top
+C  122      0      0    ---     ---   ---   ---     0                  pw-play
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+I   29      0      0   0,0us   0,0us  ???   ???     0                  Dummy-Driver
+R   67    256  48000  34,8us  17,5us  0,01  0,00    5    S32LE 2 48000 alsa_output.pci-0000_08_00.4.analog-stereo
+R   96      0      0   3,6us   4,2us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  172      0      0  12,3us   8,8us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  112   3600  48000  12,2us  13,0us  0,00  0,00    0    F32LE 2 48000  + Zen
+R  176   1024  44100   8,6us  19,6us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  134    256  48000  12,5us   7,7us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  122   4800  48000  11,1us   9,7us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  195      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  179      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:09:10 pw-link -l
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+  |<- Zen:output_FL
+alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+  |<- Zen:output_FR
+maski-sin-microfono:capture_MONO
+  |-> SDL Application:input_MONO
+  |-> maski_lib-11df98a49804e0c5:input_MONO
+maski-voz-entrada:playback_MONO
+  |<- pw-play:output_MONO
+Zen:output_FL
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FL
+Zen:output_FR
+  |-> alsa_output.pci-0000_08_00.4.analog-stereo:playback_FR
+veadotube-mini:output_1
+  |-> maski-veadotube:input_1
+SDL Application:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+maski-veadotube:input_1
+  |<- veadotube-mini:output_1
+maski_lib-11df98a49804e0c5:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+pw-play:output_MONO
+  |-> maski-voz-entrada:playback_MONO
+== pw-top
+C  122      0      0    ---     ---   ---   ---     0                  pw-play
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+I   29      0      0   0,0us   0,0us  ???   ???     0                  Dummy-Driver
+R   67    256  48000  24,1us  10,6us  0,00  0,00    5    S32LE 2 48000 alsa_output.pci-0000_08_00.4.analog-stereo
+R   96      0      0   2,8us   3,2us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  172      0      0   7,3us   4,9us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  112   3600  48000   6,5us   5,3us  0,00  0,00    0    F32LE 2 48000  + Zen
+R  176   1024  44100   6,5us   9,4us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  134    256  48000  12,4us   5,0us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  122   4800  48000   8,6us   5,0us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  195      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  179      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube

@@ -1,0 +1,13 @@
+## Prueba (envoltorio y cargo test)
+02:23:06.240 micrófono virtual maski-sin-microfono (pw-loopback 748984); predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback"
+02:23:07.977 veadotube aislado 749003: {"name":"veadotube mini - veadotube de PRUEBA de Maski (no usar)","id":"mini-08df2c0eb97510dc-000b6dcb","version":"2.2","language":"en","server":"127.0.0.1:45673","time":1792214587}
+02:23:08.519 SDL abrió «maski-sin-microfono»; captura de veadotube (nodo serial fuentes): 106 19636 maski-sin-microfono
+02:23:08.524 orden: bash -c sleep 1; echo "reproduce las ráfagas ahora"; sleep 65
+reproduce las ráfagas ahora
+02:24:14.528 código de salida: 0
+02:24:14.768 limpieza: veadotube aislado 749003, micrófono virtual quitado, fuente predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback" (antes "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback")
+
+## rafagas.sh
+/tmp/tmp.QQwIC5P54X.wav: 18 ráfagas, 47.9 s
+02:23:08.744 pw-play 749284 enlazado sólo a maski-voz-entrada; 18 ráfagas
+02:23:56.881 ráfagas reproducidas

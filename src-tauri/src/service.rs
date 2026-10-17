@@ -1338,6 +1338,292 @@ mod tests {
         );
     }
 
+    /// Lo que capta `BurstOnsets`: los inicios de ráfaga y, para saber si la
+    /// fuente va a tiempo real, las muestras llegadas tras el primer buffer y
+    /// la hora del primero y del último.
+    #[derive(Clone, Default)]
+    struct Captured {
+        onsets: Vec<Instant>,
+        samples: u64,
+        first: Option<Instant>,
+        last: Option<Instant>,
+    }
+
+    impl Captured {
+        /// Muestras por segundo según el reloj del sistema.
+        fn rate(&self) -> Option<f64> {
+            let seconds = (self.last? - self.first?).as_secs_f64();
+            (seconds > 1.0).then(|| self.samples as f64 / seconds)
+        }
+    }
+
+    /// Inicios de ráfaga en una fuente de audio: capta con el cuanto pedido
+    /// (256 muestras, como en V0) y fecha cada inicio por su muestra.
+    struct BurstOnsets {
+        quit: pipewire::channel::Sender<()>,
+        captured: Arc<Mutex<Captured>>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+
+    impl BurstOnsets {
+        fn start(target: String, quantum: u32) -> Self {
+            use pipewire as pw;
+            use pw::{properties::properties, spa};
+            let (quit, quit_rx) = pw::channel::channel::<()>();
+            let captured = Arc::new(Mutex::new(Captured::default()));
+            let found = Arc::clone(&captured);
+            let thread = thread::spawn(move || {
+                pw::init();
+                let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
+                let context = pw::context::ContextRc::new(&mainloop, None).unwrap();
+                let core = context.connect_rc(None).unwrap();
+                let latency = format!("{quantum}/48000");
+                let stream = pw::stream::StreamRc::new(
+                    core,
+                    "maski-prueba-voz",
+                    properties! {
+                        *pw::keys::MEDIA_TYPE => "Audio",
+                        *pw::keys::MEDIA_CATEGORY => "Capture",
+                        "target.object" => target.as_str(),
+                        // Sin la fuente no capta nada, ni el micrófono real.
+                        "node.dont-fallback" => "true",
+                        "node.latency" => latency.as_str(),
+                    },
+                )
+                .unwrap();
+                const RATE: f64 = 48_000.0;
+                let mut loud = false;
+                // Una ráfaga empieza tras 300 ms de silencio y acaba tras 50 ms.
+                let mut quiet = 14_400_u64;
+                let listener = stream
+                    .add_local_listener_with_user_data(())
+                    .process(move |stream, _| {
+                        let Some(mut buffer) = stream.dequeue_buffer() else {
+                            return;
+                        };
+                        let now = Instant::now();
+                        let data = &mut buffer.datas_mut()[0];
+                        let size = data.chunk().size() as usize;
+                        let Some(bytes) = data.data() else {
+                            return;
+                        };
+                        let samples: Vec<f32> = bytes[..size.min(bytes.len())]
+                            .chunks_exact(4)
+                            .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+                            .collect();
+                        let mut captured = found.lock().unwrap();
+                        if captured.first.is_none() {
+                            captured.first = Some(now);
+                        } else {
+                            captured.samples += samples.len() as u64;
+                        }
+                        captured.last = Some(now);
+                        for (index, sample) in samples.iter().enumerate() {
+                            if sample.abs() > 0.2 {
+                                if !loud && quiet >= 14_400 {
+                                    let ago = (samples.len() - index) as f64 / RATE;
+                                    captured.onsets.push(now - Duration::from_secs_f64(ago));
+                                }
+                                loud = true;
+                                quiet = 0;
+                            } else {
+                                quiet += 1;
+                                loud &= quiet < 2_400;
+                            }
+                        }
+                    })
+                    .register()
+                    .unwrap();
+                let mut info = spa::param::audio::AudioInfoRaw::new();
+                info.set_format(spa::param::audio::AudioFormat::F32LE);
+                info.set_rate(48_000);
+                info.set_channels(1);
+                let format = spa::pod::serialize::PodSerializer::serialize(
+                    std::io::Cursor::new(Vec::new()),
+                    &spa::pod::Value::Object(spa::pod::Object {
+                        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+                        id: spa::param::ParamType::EnumFormat.as_raw(),
+                        properties: info.into(),
+                    }),
+                )
+                .unwrap()
+                .0
+                .into_inner();
+                let mut params = [spa::pod::Pod::from_bytes(&format).unwrap()];
+                stream
+                    .connect(
+                        spa::utils::Direction::Input,
+                        None,
+                        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+                        &mut params,
+                    )
+                    .unwrap();
+                let quit_loop = mainloop.clone();
+                let _quit = quit_rx.attach(mainloop.loop_(), move |()| quit_loop.quit());
+                mainloop.run();
+                drop(listener);
+            });
+            Self {
+                quit,
+                captured,
+                thread: Some(thread),
+            }
+        }
+
+        fn finish(mut self) -> Captured {
+            let _ = self.quit.send(());
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+            self.captured.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    #[ignore = "requiere veadotube abierto (instancia aislada) con un micrófono virtual, v4l2loopback y ráfagas de audio en él"]
+    fn measures_voice_to_virtual_camera_latency() {
+        use crate::veadotube_source::VeadotubeConfig;
+        use v4l::{io::traits::CaptureStream, video::Capture};
+        // La fuente que oye veadotube; las ráfagas las reproduce otro proceso
+        // en su entrada al ver «reproduce las ráfagas ahora». Una fuente
+        // virtual necesita un reloj (p. ej. un pw-loopback con -g
+        // pipewire.dummy): sin él, PipeWire la asigna al nodo de video de
+        // veadotube, que avanza 1024 muestras por frame.
+        let source =
+            std::env::var("MASKI_VOICE_SOURCE").unwrap_or_else(|_| "maski-sin-microfono".into());
+        // Las 18 ráfagas de la prueba duran 47,9 s: la ventana las cubre
+        // enteras, también si enlazar el reproductor tarda un poco.
+        let seconds = std::env::var("MASKI_VOICE_SECONDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(55);
+        // 256 como en V0; el habitual del sistema es 1024.
+        let quantum = std::env::var("MASKI_VOICE_QUANTUM")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(256);
+        let instances = std::env::var_os("MASKI_VEADOTUBE_INSTANCES")
+            .map(std::path::PathBuf::from)
+            .or_else(crate::veadotube::instances_directory);
+        let virtual_camera = maski_linux::maski_virtual_camera().unwrap();
+        let engine = Arc::new(Mutex::new(EngineStatus {
+            state: EngineState::Running,
+            source: SourceKind::Veadotube,
+            ..EngineStatus::default()
+        }));
+        let handle = start(ServiceConfig {
+            output: OutputConfig {
+                virtual_camera_path: virtual_camera.clone(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
+                engine: Arc::clone(&engine),
+                preview_enabled: Arc::new(AtomicBool::new(false)),
+                standby: Arc::new(AtomicBool::new(false)),
+                app: None,
+            },
+            source: SourceConfig::Veadotube(VeadotubeConfig {
+                instances_directory: instances,
+                ..VeadotubeConfig::default()
+            }),
+        })
+        .unwrap();
+        let started = Instant::now();
+        while !engine.lock().unwrap().camera_connected {
+            assert!(started.elapsed() < Duration::from_secs(15), "sin señal");
+            thread::sleep(Duration::from_millis(100));
+        }
+        // Quien lee la cámara virtual: la hora de llegada de cada frame y una
+        // firma de su luma (una muestra cada 8 píxeles de cada 4 filas).
+        let reading = Arc::new(AtomicBool::new(true));
+        let reader = {
+            let reading = Arc::clone(&reading);
+            let path = virtual_camera.clone();
+            thread::spawn(move || {
+                let device = v4l::Device::with_path(&path).unwrap();
+                let format = device.format().unwrap();
+                assert_eq!((format.width, format.height), (1280, 720));
+                let stride = format.stride as usize;
+                let mut stream = v4l::io::mmap::Stream::with_buffers(
+                    &device,
+                    v4l::buffer::Type::VideoCapture,
+                    4,
+                )
+                .unwrap();
+                let mut frames = Vec::new();
+                while reading.load(Ordering::Acquire) {
+                    let (data, _) = stream.next().unwrap();
+                    let arrived = Instant::now();
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    for row in data.chunks(stride).step_by(4) {
+                        // YUYV: la luma va en los bytes pares.
+                        for luma in row.iter().step_by(16) {
+                            std::hash::Hasher::write_u8(&mut hasher, *luma);
+                        }
+                    }
+                    frames.push((arrived, std::hash::Hasher::finish(&hasher)));
+                }
+                frames
+            })
+        };
+        let capture = BurstOnsets::start(source, quantum);
+        thread::sleep(Duration::from_secs(1));
+        eprintln!("reproduce las ráfagas ahora");
+        thread::sleep(Duration::from_secs(seconds));
+        let captured = capture.finish();
+        reading.store(false, Ordering::Release);
+        let frames = reader.join().unwrap();
+        engine.lock().unwrap().state = EngineState::Stopping;
+        handle.stop();
+        // Con otro ritmo, la hora de cada inicio no sería la de su muestra.
+        let rate = captured.rate().expect("la fuente no entregó audio");
+        assert!(
+            (rate / 48_000.0 - 1.0).abs() < 0.02,
+            "la fuente va a {rate:.0} muestras/s y no a 48 000: ¿tiene reloj propio?"
+        );
+        let onsets = captured.onsets;
+        // Cambios de imagen que ve quien lee la cámara virtual.
+        let changes: Vec<Instant> = frames
+            .windows(2)
+            .filter(|pair| pair[0].1 != pair[1].1)
+            .map(|pair| pair[1].0)
+            .collect();
+        eprintln!(
+            "{} frames leídos, {} cambios de imagen, {} ráfagas, fuente a {rate:.0} muestras/s",
+            frames.len(),
+            changes.len(),
+            onsets.len()
+        );
+        let mut latencies = Vec::new();
+        let mut moving = 0;
+        for onset in &onsets {
+            // Un parpadeo o la animación de la ráfaga anterior en curso haría
+            // pasar su cambio por la respuesta a la voz.
+            if changes
+                .iter()
+                .any(|change| *change <= *onset && *onset - *change < Duration::from_millis(300))
+            {
+                moving += 1;
+                continue;
+            }
+            if let Some(change) = changes.iter().find(|change| **change > *onset) {
+                let latency = (*change - *onset).as_secs_f64() * 1000.0;
+                eprintln!("ráfaga → primer cambio en la cámara virtual: {latency:.1} ms");
+                latencies.push(latency);
+            }
+        }
+        latencies.sort_by(f64::total_cmp);
+        assert!(latencies.len() >= 5, "pocas ráfagas medidas: {latencies:?}");
+        eprintln!(
+            "voz → cámara virtual con cuanto {quantum}: n={} p50={:.1} mín={:.1} máx={:.1} ms ({moving} descartadas con la imagen en movimiento)",
+            latencies.len(),
+            latencies[latencies.len() / 2],
+            latencies[0],
+            latencies[latencies.len() - 1]
+        );
+    }
+
     #[test]
     #[ignore = "requiere una webcam, v4l2loopback y 10 minutos"]
     fn sustains_processed_frames_for_ten_minutes() {

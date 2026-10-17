@@ -1,0 +1,114 @@
+## Prueba (envoltorio y cargo test)
+02:31:47.873 micrófono virtual maski-sin-microfono (pw-loopback 778056); predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback"
+02:31:49.625 veadotube aislado 778077: {"name":"veadotube mini - veadotube de PRUEBA de Maski (no usar)","id":"mini-08df2c0ff0600185-000bdf5d","version":"2.2","language":"en","server":"127.0.0.1:46351","time":1792215109}
+02:31:50.168 SDL abrió «maski-sin-microfono»; captura de veadotube (nodo serial fuentes): 104 20897 maski-sin-microfono
+02:31:50.174 orden: env MASKI_VEADOTUBE_INSTANCES=/tmp/maski-v2/home/.veadotube/instances MASKI_VOICE_QUANTUM=256 cargo test --release -p maski-app --lib service::tests::measures_voice_to_virtual_camera_latency -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running unittests src/lib.rs (target/release/deps/maski_lib-11df98a49804e0c5)
+
+running 1 test
+reproduce las ráfagas ahora
+1682 frames leídos, 405 cambios de imagen, 18 ráfagas
+ráfaga → primer cambio en la cámara virtual: 59.4 ms
+ráfaga → primer cambio en la cámara virtual: 73.5 ms
+ráfaga → primer cambio en la cámara virtual: 58.2 ms
+ráfaga → primer cambio en la cámara virtual: 57.6 ms
+ráfaga → primer cambio en la cámara virtual: 63.6 ms
+ráfaga → primer cambio en la cámara virtual: 61.8 ms
+ráfaga → primer cambio en la cámara virtual: 54.3 ms
+ráfaga → primer cambio en la cámara virtual: 62.0 ms
+ráfaga → primer cambio en la cámara virtual: 62.7 ms
+ráfaga → primer cambio en la cámara virtual: 57.3 ms
+ráfaga → primer cambio en la cámara virtual: 56.7 ms
+ráfaga → primer cambio en la cámara virtual: 74.3 ms
+ráfaga → primer cambio en la cámara virtual: 54.1 ms
+ráfaga → primer cambio en la cámara virtual: 42.5 ms
+ráfaga → primer cambio en la cámara virtual: 47.4 ms
+ráfaga → primer cambio en la cámara virtual: 56.7 ms
+ráfaga → primer cambio en la cámara virtual: 68.0 ms
+ráfaga → primer cambio en la cámara virtual: 50.0 ms
+voz → cámara virtual con cuanto 256: n=18 p50=58.2 mín=42.5 máx=74.3 ms (0 descartadas con la imagen en movimiento)
+test service::tests::measures_voice_to_virtual_camera_latency ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 57.22s
+
+02:32:47.684 código de salida: 0
+02:32:48.128 limpieza: veadotube aislado 778077, micrófono virtual quitado, fuente predeterminada "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback" (antes "name":"alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback")
+02:32:48 fin del lanzador: 0
+
+## rafagas.sh
+/tmp/tmp.EdkgSJTE3U.wav: 18 ráfagas, 47.9 s
+02:31:52.779 pw-play 778551 enlazado sólo a maski-voz-entrada; 18 ráfagas
+02:32:40.753 ráfagas reproducidas
+
+## Grafo durante la reproducción (pw-link -l y pw-top)
+== 02:31:52 pw-link -l
+maski-sin-microfono:capture_MONO
+  |-> SDL Application:input_MONO
+  |-> maski_lib-11df98a49804e0c5:input_MONO
+maski-voz-entrada:playback_MONO
+  |<- pw-play:output_MONO
+veadotube-mini:output_1
+  |-> maski-veadotube:input_1
+SDL Application:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+maski-veadotube:input_1
+  |<- veadotube-mini:output_1
+maski_lib-11df98a49804e0c5:input_MONO
+  |<- maski-sin-microfono:capture_MONO
+pw-play:output_MONO
+  |-> maski-voz-entrada:playback_MONO
+== 02:31:52 pw-top
+R   29    256  48000  20,3us   0,8us  0,00  0,00    0                  Dummy-Driver
+R  171      0      0   2,4us   2,5us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  106      0      0   7,8us   4,3us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  104   1024  44100   9,6us   8,8us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  22,4us   4,6us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  137   4800  48000   8,0us   4,8us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  115      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:32:00 pw-top
+R   29    256  48000  19,5us   0,8us  0,00  0,00    0                  Dummy-Driver
+R  171      0      0   2,5us   2,8us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  106      0      0   6,6us   4,8us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  104   1024  44100 873,4us  33,5us  0,16  0,01    0    F32LE 2 44100  = SDL Application
+R  122    256  48000 157,4us   9,6us  0,03  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  137   4800  48000   1,0ms  12,6us  0,19  0,00    0    S16LE 1 48000  = pw-play
+R  115      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:32:08 pw-top
+R   29    256  48000  17,2us   0,8us  0,00  0,00    0                  Dummy-Driver
+R  171      0      0   2,1us   1,7us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  106      0      0   5,7us   3,4us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  104   1024  44100   7,7us   9,6us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000   7,3us   3,5us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  137   4800  48000   7,7us   5,0us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  115      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:32:16 pw-top
+R   29    256  48000  17,4us   5,8us  0,00  0,00    0                  Dummy-Driver
+R  171      0      0   2,0us   2,2us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  106      0      0   5,9us   4,0us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  104   1024  44100   6,5us   7,9us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000   8,8us   3,3us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  137   4800  48000   8,2us   4,0us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  115      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:32:24 pw-top
+R   29    256  48000  32,8us   1,4us  0,01  0,00    0                  Dummy-Driver
+R  171      0      0   4,6us   5,1us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  106      0      0  10,3us  10,8us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  104   1024  44100   8,1us  17,7us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000   8,9us   4,5us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  137   4800  48000  17,8us   6,2us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  115      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
+== 02:32:32 pw-top
+R   29    256  48000  18,0us   0,9us  0,00  0,00    0                  Dummy-Driver
+R  171      0      0   2,0us   2,1us  0,00  0,00    0         F32P 1 0  + maski-sin-microfono
+R  106      0      0   7,0us   4,3us  0,00  0,00    0         F32P 1 0  + maski-voz-entrada
+R  104   1024  44100   7,6us  15,6us  0,00  0,00    0    F32LE 2 44100  = SDL Application
+R  122    256  48000  11,3us   4,3us  0,00  0,00    0    F32LE 1 48000  = maski_lib-11df98a49804e0c5
+R  137   4800  48000  10,0us   6,9us  0,00  0,00    0    S16LE 1 48000  = pw-play
+R  115      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 veadotube-mini
+R  184      0      0   0,0us   0,0us  ???   ???     0     BGRA 960x540 maski-veadotube
