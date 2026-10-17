@@ -1,0 +1,37 @@
+# 2026-10-17T02:49:39-03:00
+# env: MASKI_SOAK_SECONDS=40
+# comando: MASKI_SOAK_SECONDS=40 cargo test --release -p maski-app sustains_processed_frames_for_ten_minutes -- --ignored --nocapture
+# commit: dbd20b4
+# directorio: /tmp/maski-dbd20b4
+# /dev/video10 en uso por: nadie
+# /dev/video0 en uso por: nadie
+# cargo/rustc ajenos antes: 0 cargo, 0 rustc
+# GPU antes: P8, 210 MHz, 12 %, 2142 MiB
+    Finished `release` profile [optimized] target(s) in 0.19s
+     Running unittests src/lib.rs (/home/brandonhc/proyectos/maski-probes/v4/target-dbd20b4/release/deps/maski_lib-456b6620124d70a9)
+
+running 1 test
+soak: 32 s, 15 FPS, RSS 1187340 KiB, brillo None, luminancia None, modo de exposición 3
+soak: 40 s, 15 FPS, RSS 1187348 KiB, brillo None, luminancia None, modo de exposición 3
+resultado soak: RVM MobileNetV3 FP32 · ONNX Runtime · CUDA; calidad Auto → Auto, ancho final 640; FPS min/prom/max 15/15.0/15; máscaras/s 15.0; variación RSS +72 KiB
+latencias por etapa (ms): StageLatencies { capture: Some(LatencySummary { p50_ms: 68.0, p95_ms: 68.0 }), decode: Some(LatencySummary { p50_ms: 2.5, p95_ms: 2.7 }), preprocess: Some(LatencySummary { p50_ms: 1.1, p95_ms: 1.3 }), inference: Some(LatencySummary { p50_ms: 12.1, p95_ms: 27.5 }), postprocess: Some(LatencySummary { p50_ms: 1.2, p95_ms: 1.3 }), compose: Some(LatencySummary { p50_ms: 3.3, p95_ms: 3.7 }), convert: Some(LatencySummary { p50_ms: 0.3, p95_ms: 0.4 }), write: Some(LatencySummary { p50_ms: 0.2, p95_ms: 0.3 }) }
+
+thread 'pipeline::tests::sustains_processed_frames_for_ten_minutes' (830860) panicked at src-tauri/src/pipeline.rs:2920:9:
+el pipeline no sostuvo 27 FPS
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test pipeline::tests::sustains_processed_frames_for_ten_minutes ... FAILED
+
+failures:
+
+failures:
+    pipeline::tests::sustains_processed_frames_for_ten_minutes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 105 filtered out; finished in 41.50s
+
+error: test failed, to rerun pass `-p maski-app --lib`
+# código de salida: 101
+# duración: 42.6 s
+# CPU del sistema durante la ejecución (incluye la prueba): 10.6 % de 12 hilos = 1.27 núcleos
+# GPU cada 2 s (P-state,MHz,uso %): P8,210,12 P8,210,12 P8,345,37 P5,435,30 P5,480,17 P8,390,37 P8,330,64 P8,465,18 P5,435,19 P5,435,19 P5,450,23 P5,435,22 P5,495,19 P5,450,19 P5,465,17 P5,465,18 P5,405,29 P8,315,43 P5,435,19 P5,465,18 P5,450,17 P5,480,17 
+# CPU del proceso 830852 entre 10 s y 39 s: 80 % de un núcleo
+# hilos (tid nombre %): 830887 maski-pipeline 26.7, 830886 maski-pipeline 4.6, 830898 maski-pipeline 4.0, 830897 maski-pipeline 3.9, 830896 maski-pipeline 3.8, 830888 maski-pipeline 3.8, 830899 maski-pipeline 3.7, 830895 maski-pipeline 3.7, 830890 maski-pipeline 3.7, 830889 maski-pipeline 3.7, 830885 maski-pipeline 3.7, 830894 maski-pipeline 3.6, 830891 maski-pipeline 3.6, 830893 maski-pipeline 3.4, 830892 maski-pipeline 3.3, 830883 maski-pipeline 1.6, 830870 cuda-EvtHandlr 0.1, 830908 maski-pipeline 0.0, 830882 pipeline::tests 0.0, 830881 pipeline::tests 0.0, 830880 pipeline::tests 0.0, 830871 pipeline::tests 0.0, 830869 cuda00001400006 0.0, 830860 pipeline::tests 0.0, 830852 maski_lib-456b6 0.0

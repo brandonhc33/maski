@@ -7,8 +7,9 @@ hecha (servicio de salida en `service.rs` y fuente de cámara en
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
 y validación con veadotube mini real). V3 hecha: V3.1 (`VeadotubeClient`),
 V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). En V4,
-V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube) y V4.3
-(latencia voz → frame) hechas. Siguiente: V4.4.
+V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube), V4.3
+(latencia voz → frame) y V4.4 (cámara frente a `dbd20b4`) hechas.
+Siguiente: V4.5.
 
 ## 1. Decisión
 
@@ -500,7 +501,7 @@ una fuente virtual silenciosa que se quita al terminar.
 | V4.1 | Iniciar con la fuente veadotube sin webcam conectada. Pruebas UI. | ✔ |
 | V4.2 | Soak de 30 min con veadotube real (instancia aislada): 720p30 en un lector de la cámara virtual, sin descriptor de la webcam ni hilo de inferencia, RSS y CPU estables y latencias por etapa. | ✔ |
 | V4.3 | Latencia voz → frame de extremo a extremo (ráfaga en una fuente virtual → lector de `/dev/video10`), sin sonido por los altavoces. | ✔ |
-| V4.4 | Fuente cámara frente a `dbd20b4`: soaks ABBA de 40 s en las variantes de V1. | |
+| V4.4 | Fuente cámara frente a `dbd20b4`: soaks ABBA de 40 s en las variantes de V1. | ✔ |
 | V4.5 | Documentación: README, ARCHITECTURE, TEST_PLAN (todas las pruebas ignoradas con sus variables) y DEPENDENCIES; criterios de aceptación cerrados. | |
 
 **Resultado de V4.1** (16-10-2026): con la fuente veadotube, «Iniciar cámara»
@@ -580,6 +581,33 @@ El loopback de las pruebas va ahora en el grupo del Dummy-Driver
 48 kHz (±2 %); se comprobó que salta sin el grupo. No afecta al uso normal:
 un micrófono real es su propio driver. No toca el bucle de la cámara: sin
 soak.
+
+**Resultado de V4.4** (17-10-2026): la fuente cámara de `eb40557` frente a
+`dbd20b4` (worktree en `/tmp` con el `target` en disco, porque `/tmp` es
+tmpfs), soaks de 40 s en orden ABBA en las tres variantes de V1, entre las
+02:49 y las 02:58, con poca luz y sin otras cargas (ningún `cargo` ni
+`rustc` ajeno, las dos cámaras libres antes de cada ejecución). Salidas en
+[validation/2026-10-17-camera-vs-dbd20b4](validation/2026-10-17-camera-vs-dbd20b4/):
+
+- Sin Fluidez: 15/15,0/15 FPS y 15,0–15,1 máscaras/s en los dos árboles (la
+  exposición automática alarga la captura a 68 ms con poca luz; la prueba
+  falla su umbral de 27 FPS en ambos y la CPU por hilo no vale). Inferencia
+  p50 12,1–12,4 ms antes y 12,1–12,8 después; composición 3,3–3,4 y 3,3 ms.
+- Con Fluidez: 30/30,0/30 FPS y 30,0–30,1 máscaras/s en todas. CPU del
+  proceso 147 y 147 % antes y 144 y 143 % después; hilo de inferencia
+  42,8–42,9 % frente a 41,6–42,7 %; bucle de salida 7,9–8,0 % frente a
+  7,7–7,8 %. Inferencia p50 11,2–11,3 frente a 10,8–11,1 ms; composición
+  p50/p95 3,4/3,9 frente a 3,4/3,8–3,9 ms.
+- Con Fluidez, fondo de video y vista previa: 30 FPS y 29,9–30,1 máscaras/s;
+  CPU 115 y 115 % frente a 111 y 111 %; composición p50 2,2–2,3 frente a
+  2,1 ms (p95 2,5–3,3 frente a 2,4; la de 3,3 coincide con la conversión p95
+  más alta, 0,8 ms, carga del sistema).
+- RSS: variación de +64 a +80 KiB en todas. GPU en P5 o P8 en 18–21 de cada
+  20–21 muestras en los dos árboles.
+
+Sin regresiones medibles de la fuente cámara frente a `dbd20b4`; con Fluidez
+la CPU del proceso sale 3–4 puntos más baja en el árbol nuevo, en las dos
+rondas.
 
 ## 6. Criterios de aceptación
 
