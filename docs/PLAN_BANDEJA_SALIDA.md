@@ -2,7 +2,7 @@
 
 Fecha: 17-10-2026. Rama `bandeja-salida`, creada desde `main` (`2961aa6`, que
 ya incluye `fondos-separados`).
-Estado: decisiones tomadas (sección 3); ningún punto empezado.
+Estado: decisiones tomadas (sección 3); punto 1 hecho (17-10-2026).
 
 Objetivo:
 
@@ -144,13 +144,42 @@ Cada punto es un commit y se marca como hecho con lo que se comprobó. Sin
 soaks: el bucle de la cámara no cambia, sólo quién abre el descriptor de la
 salida.
 
-1. **Perfil en la bandeja.** Submenú «Perfil», `select_tray_profile`, guardado
-   del perfil activo, evento `profile-selected` y la ventana que lo sigue;
-   «Fuente» → «Origen» (también en el arnés si lo nombra). Pruebas: unitarias
-   en Rust (perfiles listados y marca; elegir guarda `lastProfileId` y
-   `activeProfileIds` sin tocar el perfil; con el motor detenido no arranca
-   nada), `npm run test:ui` (la ventana sigue a `profile-selected` sin volver
-   a aplicar el origen) y la elección por dbusmenu en el arnés, sin ejecutar.
+1. **Perfil en la bandeja** (hecho). Submenú «Perfil» entre «Detener» y
+   «Origen» (antes «Fuente»), con un icono de persona; cada perfil es un
+   `CheckMenuItem` con id `profile:<id>` y el nombre con `&` escapado (el
+   menú nativo lo usa para los atajos). `select_tray_profile_impl` (bajo
+   `engine_operation`) guarda la elección con `preferences::select`, aplica
+   ajustes y fondos, la fuente con `set_source_locked` y la expresión, y
+   emite `profile-selected` con el `PreferencesStore`; queda elegido aunque
+   falle un fondo o la fuente, como en la ventana, y el fallo abre la
+   ventana como los demás de la bandeja. `save_profile` y `delete_profile`
+   releen los perfiles en un hilo aparte (en el principal se bloquearía con
+   `sync_tray`) y el submenú sólo se rehace si cambian la lista o los
+   nombres; la marca y el desactivado durante un inicio o una detención los
+   pone `sync_tray`. `profiles.json` tiene ahora un candado de proceso: la
+   bandeja guarda desde otro hilo que la ventana y antes podía perderse una
+   escritura. En la ventana, `followTrayProfile` aplica el perfil como al
+   abrirse pero sin `apply_profile_source`, y un autoguardado que termina
+   después de una elección en la bandeja ya no vuelve a marcar el perfil
+   anterior (ni le guarda los ajustes del nuevo).
+   Comprobado el 17-10-2026: unitarias de la lista y la marca (la cámara del
+   activo, sin último perfil el primero, sin perfiles vacía), de elegir sobre
+   un `profiles.json` temporal (cambian `lastProfileId` y `activeProfileIds`,
+   los perfiles quedan idénticos y un id borrado no cambia nada) y del `&`;
+   `npm run test:ui` con 40 pruebas, una nueva: detenida y en marcha la
+   ventana sigue a `profile-selected` (selector, origen, FPS, fondo de color
+   y autoguardado con la fuente y la expresión del perfil) sin
+   `apply_profile_source`, `set_source`, `start_engine` ni `stop_engine`, y
+   la carrera con un autoguardado retenido (sin el guardia, la prueba falla).
+   «Con el motor detenido no arranca nada» no tiene prueba unitaria: las
+   funciones necesitan un `AppHandle` real; lo cubren la prueba de interfaz
+   (sólo el lado de la ventana) y el nuevo escenario `tray` del arnés: los
+   dos submenús, que el submenú se rehace al guardar un perfil y marca el
+   último, elegir detenido (la ventana lo sigue, `lastProfileId`, la marca,
+   el motor sigue detenido y sin `apply_profile_source`), Iniciar desde la
+   bandeja y elegir en marcha (la salida publica el fondo del perfil, la
+   cámara virtual sigue con un solo descriptor y sin reiniciar el motor).
+   **No se ejecutó**: necesita tu permiso y la cámara libre.
 2. **Cámara virtual en reposo.** Módulo `idle_output.rs`, entrega de la salida
    al servicio y vuelta, reglas de formato, reintento, estado y tooltip.
    Pruebas: unitarias (imagen en reposo con fondo, espejos y sin fondo;

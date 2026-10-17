@@ -29,6 +29,21 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
       expressions = payload;
       window.__MASKI_TEST__.emit("veadotube-expressions-changed", payload);
     };
+    // Como el submenú «Perfil» de la bandeja: Rust guarda la elección sin
+    // reescribir el perfil, cambia su fuente (y lo avisa con el estado) y
+    // emite `profile-selected`.
+    window.__MASKI_TEST__.selectTrayProfile = (id) => {
+      const chosen = store.profiles.find((item) => item.id === id);
+      store = { ...store, lastProfileId: id, activeProfileIds: { ...store.activeProfileIds, [chosen.cameraPath]: id } };
+      const source = chosen.source ?? "camera";
+      if (source !== engine.source) {
+        window.__MASKI_TEST__.veadotube(source === "veadotube" ? { connected: false, message: "Conectando con veadotube…", groups: [] } : { connected: false, message: "", groups: [] });
+      }
+      engine = { ...engine, source };
+      window.__MASKI_TEST__.emit("engine-status-changed", engine);
+      window.__MASKI_TEST__.emit("profile-selected", store);
+      return store;
+    };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
       transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
@@ -639,6 +654,57 @@ test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja l
   await page.getByRole("button", { name: "Iniciar cámara" }).click();
   await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
   expect(await appliedSources(page)).toHaveLength(1);
+});
+
+test("la ventana sigue al perfil elegido en la bandeja sin volver a aplicar su origen", async ({ page }) => {
+  const zoom = { id: "profile-zoom", name: "Zoom", source: "veadotube", expression: { group: "mini", expression: "aaAAA! 2" }, mode: "color", color: "#20c040", fps: 15 };
+  await mockTauri(page, { profiles: [zoom] });
+  await page.goto("/");
+  const profile = page.getByRole("combobox", { name: "Perfil" });
+  const origin = page.getByRole("combobox", { name: "Origen", exact: true });
+  const fps = page.getByRole("combobox", { name: "FPS" });
+  await expect(profile).toHaveValue("profile-1");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1" });
+  // Detenido: la ventana aplica ajustes, fondos y formato del perfil y su selector lo marca.
+  await page.evaluate(() => window.__MASKI_TEST__.selectTrayProfile("profile-zoom"));
+  await expect(profile).toHaveValue("profile-zoom");
+  await expect(origin).toHaveValue("veadotube");
+  await expect(fps).toHaveValue("15");
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_processing_options").at(-1)?.args.options))
+    .toMatchObject({ mode: "color", color: "#20c040", source: "veadotube", expression: zoom.expression });
+  // El autoguardado deja el perfil como estaba, con su fuente y su expresión.
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-zoom", mode: "color", color: "#20c040", fps: 15, source: "veadotube", expression: zoom.expression });
+  // Rust ya cambió la fuente y puso la expresión: la ventana no vuelve a hacerlo ni arranca nada.
+  expect(await appliedSources(page)).toHaveLength(1);
+  let calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => ["set_source", "start_engine", "stop_engine"].includes(call.command))).toHaveLength(0);
+
+  // En marcha cambia en caliente; el formato cuenta al siguiente Iniciar.
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.evaluate(() => window.__MASKI_TEST__.selectTrayProfile("profile-1"));
+  await expect(profile).toHaveValue("profile-1");
+  await expect(origin).toHaveValue("/dev/video0");
+  await expect(fps).toHaveValue("30");
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter((call) => call.command === "start_engine").map((call) => call.args.fps)).toEqual([15]);
+  expect(calls.filter((call) => ["set_source", "stop_engine"].includes(call.command))).toHaveLength(0);
+  expect(await appliedSources(page)).toHaveLength(1);
+
+  // Un autoguardado que termina después de elegir en la bandeja no vuelve a
+  // marcar el perfil anterior ni le pone los ajustes del nuevo.
+  await page.evaluate(() => { window.__MASKI_TEST__.holdNextSave = true; });
+  await page.getByRole("button", { name: /^Espejar composición/ }).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseSave)).toBe("function");
+  await page.evaluate(() => window.__MASKI_TEST__.selectTrayProfile("profile-zoom"));
+  await expect(profile).toHaveValue("profile-zoom");
+  await page.evaluate(() => window.__MASKI_TEST__.releaseSave());
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-zoom", mode: "color", mirrorComposition: false });
+  await page.waitForTimeout(600);
+  await expect(profile).toHaveValue("profile-zoom");
+  const saves = (await page.evaluate(() => window.__MASKI_TEST__.calls)).filter((call) => call.command === "save_profile").map((call) => call.args.profile);
+  expect(saves.filter((saved) => saved.id === "profile-1").every((saved) => saved.mode === "image")).toBe(true);
 });
 
 test("sin webcam se puede iniciar con la fuente veadotube, sin perfil que guardar", async ({ page }) => {

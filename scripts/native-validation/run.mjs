@@ -2,7 +2,7 @@
 // Validación nativa de Maski en Tauri/WebKitGTK mediante WebKitWebDriver.
 //
 // Uso: node scripts/native-validation/run.mjs <escenario...>
-// Escenarios: engine, cycles, errors, diagnostics, download, library, video, csp, hmr, browsers.
+// Escenarios: engine, cycles, tray, errors, diagnostics, download, library, video, csp, hmr, browsers.
 // `hmr` usa el binario de depuración (MASKI_BINARY=target/debug/maski-app) y Vite.
 // Requisitos: `npx tauri build --no-bundle` (o `cargo build -p maski-app` para
 // `hmr`), WebKitWebDriver, v4l2-ctl, ffmpeg, gdbus, python3 con Pillow/numpy y,
@@ -146,7 +146,7 @@ function trayItems(tray) {
   const layout = gdbus(["--dest", tray.service, "--object-path", tray.menu, "--method", "com.canonical.dbusmenu.GetLayout", "--", "0", "-1", "[]"]);
   return [...layout.matchAll(/\((\d+), \{([^}]*)\}/g)].map(([, id, properties]) => ({
     id: Number(id), label: properties.match(/'label': <'([^']*)'>/)?.[1]?.replaceAll("_", "") ?? "",
-    enabled: !/'enabled': <false>/.test(properties),
+    enabled: !/'enabled': <false>/.test(properties), checked: /'toggle-state': <1>/.test(properties),
   }));
 }
 function trayClick(tray, label) {
@@ -1123,6 +1123,75 @@ async function browsersScenario() {
   check("Controles restaurados tras los navegadores", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
 }
 
+// Submenú «Perfil» de la bandeja por dbusmenu, con el motor detenido y en marcha.
+async function trayScenario() {
+  requireIdleHardware();
+  const before = cameraControls();
+  const color = [32, 192, 64];
+  const frame = path.join(work, "salida-perfil-bandeja.png");
+  const app = await launch();
+  try {
+    await waitReady(app);
+    const tray = await app.tray();
+    const until = async (predicate, timeout = 10000) => {
+      const started = performance.now();
+      while (performance.now() - started < timeout) { if (await predicate()) return true; await sleep(50); }
+      return false;
+    };
+    // Al perfil predeterminado que guarda la ventana se suma otro con fondo de color.
+    const store = await app.run(`
+      await __mv.until(async () => (await __mv.invoke("get_preferences")).profiles.length === 1, 10000);
+      const base = (await __mv.invoke("get_preferences")).profiles[0];
+      return await __mv.invoke("save_profile", { profile: { ...base, id: "", name: "Color & prueba", mode: "color", color: "#20c040", source: "camera", expression: null } });`);
+    const base = store.profiles.find((profile) => profile.mode !== "color");
+    const colored = store.profiles.find((profile) => profile.mode === "color");
+    const marked = () => trayItems(tray).filter((item) => [base.name, colored.name].includes(item.label) && item.checked).map((item) => item.label);
+    const labels = () => trayItems(tray).map((item) => item.label);
+    check("Submenús «Perfil» y «Origen» (antes «Fuente»)", labels().includes("Perfil") && labels().includes("Origen") && !labels().includes("Fuente"), labels().join(" | "));
+    check("El submenú se rehace al guardar un perfil y marca el último",
+      await until(() => JSON.stringify(marked()) === JSON.stringify([colored.name]) && labels().includes(base.name)), labels().join(" | "));
+    const windowProfile = () => app.exec("return document.querySelector('.profile-bar select').value;");
+    const chosen = async (profile) => until(async () => (await windowProfile()) === profile.id
+      && (await app.run("return (await __mv.invoke('get_preferences')).lastProfileId;")) === profile.id
+      && JSON.stringify(marked()) === JSON.stringify([profile.name]));
+
+    // Detenido: queda elegido sin arrancar nada y la ventana no vuelve a cambiar la fuente.
+    await app.exec("for (const key of Object.keys(__mv.counts)) delete __mv.counts[key]; return true;");
+    trayClick(tray, base.name);
+    check("Detenido: la bandeja elige el perfil y la ventana lo sigue", await chosen(base), `ventana ${await windowProfile()}`);
+    await sleep(800);
+    const idleCounts = await app.exec("return { ...__mv.counts };");
+    check("Detenido: elegir no arranca el motor ni vuelve a aplicar la fuente", (await engineState(app)) === "idle" && nodesFree()
+      && !idleCounts.start_engine && !idleCounts.apply_profile_source && !idleCounts.set_source, JSON.stringify(idleCounts));
+
+    // En marcha: en caliente, sin cerrar la cámara virtual.
+    trayClick(tray, "Iniciar");
+    check("Iniciar desde la bandeja con el perfil elegido", await until(async () => (await engineState(app)) === "running", 60000));
+    const outputOpeners = new Set();
+    const sampler = setInterval(() => outputOpeners.add(descriptorsTo(app.pid, output)), 25);
+    await app.exec("for (const key of Object.keys(__mv.counts)) delete __mv.counts[key]; return true;");
+    trayClick(tray, colored.name);
+    const followed = await chosen(colored);
+    await sleep(1500);
+    clearInterval(sampler);
+    const runningCounts = await app.exec("return { ...__mv.counts };");
+    const corners = pixelsOf(captureOutputFrame(frame), [[20, 20], [1260, 20]]);
+    check("En marcha: la ventana sigue al perfil y la salida publica su fondo", followed && corners.every((pixel) => near(pixel, color, 45)), JSON.stringify(corners));
+    check("En marcha: sin reiniciar el motor ni cerrar la cámara virtual", (await engineState(app)) === "running"
+      && JSON.stringify([...outputOpeners]) === "[1]" && !runningCounts.start_engine && !runningCounts.stop_engine,
+      `aperturas de la salida ${[...outputOpeners].join("/")} · ${JSON.stringify(runningCounts)}`);
+    trayClick(tray, "Detener");
+    check("Detener desde la bandeja", await until(async () => (await engineState(app)) === "idle", 30000));
+  } finally {
+    await app.close();
+    if (process.env.MASKI_NATIVE_KEEP_FRAMES !== "1") fs.rmSync(frame, { force: true });
+  }
+  await sleep(500);
+  check("Nodos libres tras la bandeja", nodesFree());
+  const after = cameraControls();
+  check("Controles restaurados tras la bandeja", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
+}
+
 // Desarrollo: binario de depuración con Vite en 127.0.0.1:1420, devCsp y HMR.
 // Modifica temporalmente src/styles.css y restaura su contenido exacto.
 async function hmrScenario() {
@@ -1335,7 +1404,7 @@ async function videoScenario() {
   }
 }
 
-const scenarios = { video: videoScenario, engine: engineScenario, cycles: cyclesScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
+const scenarios = { video: videoScenario, engine: engineScenario, cycles: cyclesScenario, tray: trayScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
 const selected = process.argv.slice(2);
 if (!selected.length || selected.some((name) => !scenarios[name])) {
   console.error(`Escenarios: ${Object.keys(scenarios).join(", ")}`);

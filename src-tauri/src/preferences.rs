@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
@@ -170,12 +171,27 @@ fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(directory.join("profiles.json"))
 }
 
+/// La ventana guarda en el hilo principal y la bandeja en otro: cada lectura
+/// y cada cambio completo de `profiles.json` se hacen sin que otro se cuele.
+static STORE: Mutex<()> = Mutex::new(());
+
+fn lock_store() -> Result<MutexGuard<'static, ()>, String> {
+    STORE
+        .lock()
+        .map_err(|_| "No se pudo acceder a los perfiles".to_string())
+}
+
 pub fn load(app: &AppHandle) -> Result<PreferencesStore, String> {
     let path = preferences_path(app)?;
+    let _store = lock_store()?;
+    read(&path)
+}
+
+fn read(path: &Path) -> Result<PreferencesStore, String> {
     if !path.exists() {
         return Ok(PreferencesStore::default());
     }
-    let contents = fs::read_to_string(&path)
+    let contents = fs::read_to_string(path)
         .map_err(|error| format!("No se pudieron leer los perfiles: {error}"))?;
     let mut store: PreferencesStore = serde_json::from_str(&contents)
         .map_err(|error| format!("La configuración guardada no es válida: {error}"))?;
@@ -183,8 +199,7 @@ pub fn load(app: &AppHandle) -> Result<PreferencesStore, String> {
     Ok(store)
 }
 
-fn write(app: &AppHandle, store: &PreferencesStore) -> Result<(), String> {
-    let path = preferences_path(app)?;
+fn write(path: &Path, store: &PreferencesStore) -> Result<(), String> {
     let json = serde_json::to_string_pretty(store)
         .map_err(|error| format!("No se pudieron serializar los perfiles: {error}"))?;
     fs::write(path, json).map_err(|error| format!("No se pudieron guardar los perfiles: {error}"))
@@ -231,7 +246,9 @@ fn validate(profile: &CameraProfile) -> Result<(), String> {
 pub fn save(app: &AppHandle, mut profile: CameraProfile) -> Result<PreferencesStore, String> {
     profile.name = profile.name.trim().to_string();
     validate(&profile)?;
-    let mut store = load(app)?;
+    let path = preferences_path(app)?;
+    let _store = lock_store()?;
+    let mut store = read(&path)?;
     if profile.id.trim().is_empty() {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -249,12 +266,14 @@ pub fn save(app: &AppHandle, mut profile: CameraProfile) -> Result<PreferencesSt
         .active_profile_ids
         .insert(profile.camera_path.clone(), profile.id.clone());
     store.last_profile_id = Some(profile.id);
-    write(app, &store)?;
+    write(&path, &store)?;
     Ok(store)
 }
 
 pub fn delete(app: &AppHandle, profile_id: &str) -> Result<PreferencesStore, String> {
-    let mut store = load(app)?;
+    let path = preferences_path(app)?;
+    let _store = lock_store()?;
+    let mut store = read(&path)?;
     let removed = store
         .profiles
         .iter()
@@ -282,19 +301,62 @@ pub fn delete(app: &AppHandle, profile_id: &str) -> Result<PreferencesStore, Str
             store.active_profile_ids.remove(&removed.camera_path);
         }
     }
-    write(app, &store)?;
+    write(&path, &store)?;
     Ok(store)
+}
+
+/// Submenú «Perfil» de la bandeja: id y nombre de cada perfil, en el orden
+/// del selector de la ventana, y el activo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrayProfiles {
+    pub entries: Vec<(String, String)>,
+    pub active: Option<String>,
 }
 
 impl PreferencesStore {
     /// El perfil que usa la bandeja: el último guardado o, si no, el primero.
-    fn last_active_mut(&mut self) -> Option<&mut CameraProfile> {
+    fn last_active_index(&self) -> Option<usize> {
         let index = self
             .last_profile_id
             .as_deref()
             .and_then(|id| self.profiles.iter().position(|profile| profile.id == id))
             .unwrap_or(0);
-        self.profiles.get_mut(index)
+        (index < self.profiles.len()).then_some(index)
+    }
+
+    fn last_active_mut(&mut self) -> Option<&mut CameraProfile> {
+        self.last_active_index()
+            .map(|index| &mut self.profiles[index])
+    }
+
+    /// Los perfiles de la cámara del activo, como el selector de la ventana.
+    pub fn tray_profiles(&self) -> TrayProfiles {
+        let Some(active) = self.last_active_index().map(|index| &self.profiles[index]) else {
+            return TrayProfiles::default();
+        };
+        TrayProfiles {
+            entries: self
+                .profiles
+                .iter()
+                .filter(|profile| profile.camera_path == active.camera_path)
+                .map(|profile| (profile.id.clone(), profile.name.clone()))
+                .collect(),
+            active: Some(active.id.clone()),
+        }
+    }
+
+    /// Lo deja activo como el selector de la ventana, sin cambiar el perfil.
+    fn select(&mut self, profile_id: &str) -> Result<CameraProfile, String> {
+        let profile = self
+            .profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+            .ok_or_else(|| "El perfil ya no existe".to_string())?;
+        self.active_profile_ids
+            .insert(profile.camera_path.clone(), profile.id.clone());
+        self.last_profile_id = Some(profile.id.clone());
+        Ok(profile)
     }
 }
 
@@ -310,12 +372,31 @@ pub fn last_active(app: &AppHandle) -> Result<CameraProfile, String> {
 /// La fuente elegida en la bandeja se guarda en su perfil, como el
 /// autoguardado de la ventana.
 pub fn save_last_active_source(app: &AppHandle, source: SourceKind) -> Result<(), String> {
-    let mut store = load(app)?;
+    let path = preferences_path(app)?;
+    let _store = lock_store()?;
+    let mut store = read(&path)?;
     match store.last_active_mut() {
         Some(profile) if profile.source != source => profile.source = source,
         _ => return Ok(()),
     }
-    write(app, &store)
+    write(&path, &store)
+}
+
+/// El perfil elegido en la bandeja queda activo (`lastProfileId` y
+/// `activeProfileIds`) sin reescribirlo.
+pub fn select(
+    app: &AppHandle,
+    profile_id: &str,
+) -> Result<(PreferencesStore, CameraProfile), String> {
+    select_at(&preferences_path(app)?, profile_id)
+}
+
+fn select_at(path: &Path, profile_id: &str) -> Result<(PreferencesStore, CameraProfile), String> {
+    let _store = lock_store()?;
+    let mut store = read(path)?;
+    let profile = store.select(profile_id)?;
+    write(path, &store)?;
+    Ok((store, profile))
 }
 
 #[cfg(test)]
@@ -480,6 +561,86 @@ mod tests {
             assert_eq!(store.last_active_mut().unwrap().id, "profile-1");
         }
         assert!(PreferencesStore::default().last_active_mut().is_none());
+    }
+
+    #[test]
+    fn the_tray_lists_the_profiles_of_the_active_camera() {
+        let mut other_camera = profile("profile-2");
+        other_camera.camera_path = "/dev/video2".into();
+        let mut meet = profile("profile-3");
+        meet.name = "Meet".into();
+        let mut store = PreferencesStore {
+            profiles: vec![profile("profile-1"), other_camera, meet],
+            last_profile_id: Some("profile-3".into()),
+            ..PreferencesStore::default()
+        };
+        let expected = vec![
+            ("profile-1".to_string(), "Reunión".to_string()),
+            ("profile-3".to_string(), "Meet".to_string()),
+        ];
+        assert_eq!(
+            store.tray_profiles(),
+            TrayProfiles {
+                entries: expected.clone(),
+                active: Some("profile-3".into())
+            }
+        );
+        // Sin último perfil, el primero: el que arranca «Iniciar».
+        store.last_profile_id = None;
+        assert_eq!(store.tray_profiles().active.as_deref(), Some("profile-1"));
+        assert_eq!(store.tray_profiles().entries, expected);
+        store.last_profile_id = Some("profile-2".into());
+        assert_eq!(
+            store.tray_profiles().entries,
+            [("profile-2".to_string(), "Reunión".to_string())]
+        );
+        assert_eq!(
+            PreferencesStore::default().tray_profiles(),
+            TrayProfiles::default()
+        );
+    }
+
+    #[test]
+    fn choosing_a_tray_profile_only_makes_it_active() {
+        let directory =
+            std::env::temp_dir().join(format!("maski-preferences-select-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("profiles.json");
+        let mut zoom = profile("profile-2");
+        zoom.name = "Zoom".into();
+        zoom.source = SourceKind::Veadotube;
+        let store = PreferencesStore {
+            profiles: vec![profile("profile-1"), zoom],
+            active_profile_ids: HashMap::from([("/dev/video0".into(), "profile-1".into())]),
+            last_profile_id: Some("profile-1".into()),
+            ..PreferencesStore::default()
+        };
+        write(&path, &store).unwrap();
+        let profiles = |path: &Path| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(&fs::read_to_string(path).unwrap()).unwrap()
+                ["profiles"]
+                .clone()
+        };
+        let before = profiles(&path);
+
+        let (selected, chosen) = select_at(&path, "profile-2").unwrap();
+        assert_eq!(chosen.name, "Zoom");
+        assert_eq!(chosen.source, SourceKind::Veadotube);
+        assert_eq!(selected.last_profile_id.as_deref(), Some("profile-2"));
+        assert_eq!(selected.active_profile_ids["/dev/video0"], "profile-2");
+        let saved = read(&path).unwrap();
+        assert_eq!(saved.last_profile_id.as_deref(), Some("profile-2"));
+        assert_eq!(saved.active_profile_ids["/dev/video0"], "profile-2");
+        assert_eq!(profiles(&path), before);
+
+        // Un perfil borrado mientras el menú estaba abierto no cambia nada.
+        let error = select_at(&path, "borrado").unwrap_err();
+        assert!(error.contains("ya no existe"), "{error}");
+        assert_eq!(
+            read(&path).unwrap().last_profile_id.as_deref(),
+            Some("profile-2")
+        );
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

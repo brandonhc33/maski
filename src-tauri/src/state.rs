@@ -8,13 +8,18 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, AtomicU64},
 };
-use tauri::menu::{CheckMenuItem, IconMenuItem};
+use tauri::menu::{CheckMenuItem, IconMenuItem, Submenu};
 
 pub struct TrayUi {
     pub start: IconMenuItem<tauri::Wry>,
     pub standby: IconMenuItem<tauri::Wry>,
     pub stop: IconMenuItem<tauri::Wry>,
-    /// Submenú «Fuente»: la marcada es `EngineStatus::source`.
+    /// Submenú «Perfil»: un elemento por perfil de `profiles` con su id, o
+    /// uno desactivado si no hay perfiles; el marcado es `profiles.active`.
+    pub profile: Submenu<tauri::Wry>,
+    pub profile_items: Vec<(String, CheckMenuItem<tauri::Wry>)>,
+    pub profiles: crate::preferences::TrayProfiles,
+    /// Submenú «Origen»: la marcada es `EngineStatus::source`.
     pub source_camera: CheckMenuItem<tauri::Wry>,
     pub source_veadotube: CheckMenuItem<tauri::Wry>,
     pub quit: IconMenuItem<tauri::Wry>,

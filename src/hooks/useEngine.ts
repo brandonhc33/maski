@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
-import type { CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
+import type { CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, PreferencesStore, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
 import type { BackgroundLibraries } from "./useBackgrounds";
 import type { ProfilesController } from "./useProfiles";
 
@@ -16,7 +16,7 @@ const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
 const fallbackFrameRates = [30, 60, 24];
 
 export function useEngine(profiles: ProfilesController, library: { initialize: (libraries: BackgroundLibraries) => void; fail: (message: string) => void }) {
-  const { camera, options, initialize: initializeProfiles, reconcileBackgrounds, updateCamera, updateOptions, reconcileDevices, appliedProfile } = profiles;
+  const { camera, options, initialize: initializeProfiles, followTrayProfile, reconcileBackgrounds, updateCamera, updateOptions, reconcileDevices, appliedProfile } = profiles;
   const { initialize: initializeBackgrounds, fail: failBackgrounds } = library;
   const [system, setSystem] = useState(initialSystem);
   const [engine, setEngine] = useState(initialEngine);
@@ -106,6 +106,8 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
 
   }, [refresh]);
 
+  // Como al abrir Maski, pero sin volver a cambiar la fuente: ya la cambió Rust.
+  const onTrayProfile = useEffectEvent((store: PreferencesStore) => followTrayProfile(store, models));
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let disposed = false;
@@ -163,6 +165,9 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       if (disposed) return;
       setEngine(payload);
       if (payload.state !== "running") clearPreview();
+    }));
+    track(listen<PreferencesStore>("profile-selected", ({ payload }) => {
+      if (!disposed) onTrayProfile(payload);
     }));
     track(listen<VeadotubeExpressions>("veadotube-expressions-changed", ({ payload }) => {
       if (disposed) return;

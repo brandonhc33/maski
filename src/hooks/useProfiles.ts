@@ -21,6 +21,9 @@ export function useProfiles() {
   // Cada aplicación de un perfil, para que useEngine ponga su fuente y su expresión.
   const [appliedProfile, setAppliedProfile] = useState<{ profile: CameraProfile } | null>(null);
   const initialized = useRef(false);
+  // Perfiles elegidos en la bandeja: un autoguardado que termina después no
+  // vuelve a marcar el anterior.
+  const traySelections = useRef(0);
 
   const updateOptions = useCallback((patch: Partial<ProcessingOptions>) => {
     setOptions((current) => createProcessingOptions({ ...current, ...patch }));
@@ -63,6 +66,13 @@ export function useProfiles() {
     initialized.current = true;
     setReady(true);
   }, [applyProfile]);
+  /** La bandeja eligió un perfil y Rust ya aplicó su fuente y su expresión. */
+  const followTrayProfile = useCallback((store: PreferencesStore, models: ModelDescriptor[]) => {
+    const profile = store.profiles.find((item) => item.id === store.lastProfileId);
+    traySelections.current += 1;
+    setProfiles(store.profiles);
+    if (profile) applyProfile(profile, models, false);
+  }, [applyProfile]);
   const reconcileBackgrounds = useCallback((backgrounds: BackgroundAsset[]) => {
     if (!backgroundDefaultPending.current) return;
     backgroundDefaultPending.current = false;
@@ -78,7 +88,9 @@ export function useProfiles() {
     if (!camera.cameraPath || !camera.modelId) return;
     const existing = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === camera.cameraPath);
     const name = devices.find((device) => device.path === camera.cameraPath)?.name ?? camera.cameraPath;
+    const selections = traySelections.current;
     const store = await saveProfile(currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`));
+    if (selections !== traySelections.current) return;
     setProfiles(store.profiles);
     setActiveProfileId(store.lastProfileId ?? "");
   }
@@ -191,7 +203,7 @@ export function useProfiles() {
     finally { setProfileSaving(false); }
   }
 
-  return { camera, options, updateOptions, updateCamera, initialize, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile,
+  return { camera, options, updateOptions, updateCamera, initialize, followTrayProfile, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile,
     profiles, activeProfileId, appliedProfile, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
 }
 export type ProfilesController = ReturnType<typeof useProfiles>;

@@ -1295,14 +1295,61 @@ pub fn get_preferences(app: AppHandle) -> Result<PreferencesStore, String> {
     preferences::load(&app)
 }
 
+/// El submenú «Perfil» de la bandeja sigue a la lista, los nombres y el
+/// activo; un autoguardado que no los cambia no lo toca.
 #[tauri::command]
 pub fn save_profile(profile: CameraProfile, app: AppHandle) -> Result<PreferencesStore, String> {
-    preferences::save(&app, profile)
+    let store = preferences::save(&app, profile)?;
+    crate::tray::refresh_profiles(&app);
+    Ok(store)
 }
 
 #[tauri::command]
 pub fn delete_profile(profile_id: String, app: AppHandle) -> Result<PreferencesStore, String> {
-    preferences::delete(&app, &profile_id)
+    let store = preferences::delete(&app, &profile_id)?;
+    crate::tray::refresh_profiles(&app);
+    Ok(store)
+}
+
+/// El submenú «Perfil» de la bandeja: como el selector de la ventana, sin
+/// arrancar ni detener nada. Aplica los ajustes, los fondos, la fuente y la
+/// expresión del perfil (con el motor en marcha, en caliente y sin cerrar la
+/// cámara virtual); modelo, resolución y FPS cuentan al siguiente Iniciar.
+/// La ventana lo sigue con `profile-selected` sin volver a cambiar la fuente.
+pub(crate) fn select_tray_profile_impl(
+    app: &AppHandle,
+    state: &AppState,
+    profile_id: &str,
+) -> Result<(), String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    let (store, profile) = preferences::select(app, profile_id)
+        .inspect_err(|error| crate::diagnostics::record_error(error))?;
+    // Queda elegido aunque falle un fondo o la fuente, como en la ventana: el
+    // perfil conserva su fuente y la ventana muestra el error del fondo.
+    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+    let options = apply_processing_options(
+        ProcessingOptionsRequest::from(&profile),
+        app,
+        state,
+        revision,
+    );
+    let source = set_source_locked(
+        app,
+        state,
+        profile.source,
+        profile.camera_path.clone(),
+        Some(profile.model_id.clone()),
+    );
+    if source.is_ok() {
+        prefer_expression(state, profile.source, profile.expression.as_ref());
+    }
+    let _ = app.emit("profile-selected", &store);
+    options
+        .and(source.map(|_| ()))
+        .inspect_err(|error| crate::diagnostics::record_error(error))
 }
 
 pub(crate) fn start_last_profile_impl(

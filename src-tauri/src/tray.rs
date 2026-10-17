@@ -1,7 +1,9 @@
 use crate::{
     commands::{
-        set_tray_source_impl, start_last_profile_impl, stop_engine_impl, toggle_standby_impl,
+        select_tray_profile_impl, set_tray_source_impl, start_last_profile_impl, stop_engine_impl,
+        toggle_standby_impl,
     },
+    preferences::{self, TrayProfiles},
     state::{AppState, TrayUi},
     types::{EngineState, EngineStatus, SourceKind},
 };
@@ -9,7 +11,7 @@ use std::sync::atomic::Ordering;
 use tauri::{
     App, AppHandle, Emitter, Manager,
     image::Image,
-    menu::{CheckMenuItem, IconMenuItem, Menu, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, IconMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -18,6 +20,10 @@ const OPEN_ID: &str = "open-maski";
 const START_ID: &str = "start-camera";
 const STOP_ID: &str = "stop-camera";
 const STANDBY_ID: &str = "toggle-standby";
+const PROFILE_ID: &str = "profile";
+const PROFILE_EMPTY_ID: &str = "profile-empty";
+/// Cada perfil del submenú: el prefijo y el id del perfil.
+const PROFILE_ITEM_PREFIX: &str = "profile:";
 const SOURCE_ID: &str = "source";
 const SOURCE_CAMERA_ID: &str = "source-camera";
 const SOURCE_VEADOTUBE_ID: &str = "source-veadotube";
@@ -39,6 +45,20 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     let start = item(START_ID, "Iniciar", true, ActionIcon::Play)?;
     let standby = item(STANDBY_ID, "Pausar", false, ActionIcon::Pause)?;
     let stop = item(STOP_ID, "Detener", false, ActionIcon::Stop)?;
+    let profile = Submenu::with_id_and_icon(
+        app,
+        PROFILE_ID,
+        "Perfil",
+        true,
+        Some(action_icon(ActionIcon::Profile)),
+    )?;
+    let profiles = preferences::load(app.handle())
+        .map(|store| store.tray_profiles())
+        .unwrap_or_else(|error| {
+            crate::diagnostics::record_error(&error);
+            TrayProfiles::default()
+        });
+    let profile_items = fill_profile_menu(app.handle(), &profile, &profiles.entries)?;
     // Sólo cambia la fuente; las expresiones se eligen en la ventana.
     let source_camera =
         CheckMenuItem::with_id(app, SOURCE_CAMERA_ID, "Cámara", true, true, None::<&str>)?;
@@ -53,7 +73,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     let source = Submenu::with_id_and_icon(
         app,
         SOURCE_ID,
-        "Fuente",
+        "Origen",
         true,
         Some(action_icon(ActionIcon::Source)),
     )?;
@@ -68,6 +88,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
             &start,
             &standby,
             &stop,
+            &profile,
             &source,
             &separator,
             &quit,
@@ -87,7 +108,11 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
             SOURCE_CAMERA_ID => change_source(app, SourceKind::Camera),
             SOURCE_VEADOTUBE_ID => change_source(app, SourceKind::Veadotube),
             QUIT_ID => quit_app(app),
-            _ => {}
+            id => {
+                if let Some(profile_id) = id.strip_prefix(PROFILE_ITEM_PREFIX) {
+                    select_profile(app, profile_id.to_string());
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -106,17 +131,110 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         start,
         standby,
         stop,
+        profile,
+        profile_items,
+        profiles,
         source_camera,
         source_veadotube,
         quit,
     });
-    let engine = state
+    sync_tray(app.handle(), &state, &engine_status(&state));
+    Ok(())
+}
+
+fn engine_status(state: &AppState) -> EngineStatus {
+    state
         .engine
         .lock()
         .map(|value| value.clone())
-        .unwrap_or_default();
-    sync_tray(app.handle(), &state, &engine);
-    Ok(())
+        .unwrap_or_default()
+}
+
+/// Un elemento por perfil, sin marcar (lo marca `sync_tray`), o uno
+/// desactivado si no hay perfiles.
+fn fill_profile_menu(
+    app: &AppHandle,
+    submenu: &Submenu<tauri::Wry>,
+    entries: &[(String, String)],
+) -> tauri::Result<Vec<(String, CheckMenuItem<tauri::Wry>)>> {
+    while submenu.remove_at(0)?.is_some() {}
+    if entries.is_empty() {
+        let empty = MenuItem::with_id(
+            app,
+            PROFILE_EMPTY_ID,
+            "Sin perfiles guardados",
+            false,
+            None::<&str>,
+        )?;
+        submenu.append(&empty)?;
+        return Ok(Vec::new());
+    }
+    entries
+        .iter()
+        .map(|(id, name)| {
+            let item = CheckMenuItem::with_id(
+                app,
+                format!("{PROFILE_ITEM_PREFIX}{id}"),
+                menu_text(name),
+                true,
+                false,
+                None::<&str>,
+            )?;
+            submenu.append(&item)?;
+            Ok((id.clone(), item))
+        })
+        .collect()
+}
+
+/// El menú nativo usa `&` para los atajos de teclado: un nombre como
+/// «Zoom & Meet» debe mostrarse tal cual.
+fn menu_text(name: &str) -> String {
+    name.replace('&', "&&")
+}
+
+/// Relee los perfiles tras guardar o borrar uno. El submenú sólo se rehace si
+/// cambian la lista o los nombres; si cambia el activo, se mueve la marca.
+pub fn refresh_profiles(app: &AppHandle) {
+    // Fuera del hilo principal: `sync_tray` espera a ese hilo con la bandeja
+    // bloqueada. Cada tarea relee el archivo, así que la última deja el menú
+    // al día aunque terminen desordenadas.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if reload_profiles(&app, &state) {
+            sync_tray(&app, &state, &engine_status(&state));
+        }
+    });
+}
+
+/// Devuelve si cambiaron los perfiles del submenú o el activo.
+fn reload_profiles(app: &AppHandle, state: &AppState) -> bool {
+    let profiles = match preferences::load(app) {
+        Ok(store) => store.tray_profiles(),
+        Err(error) => {
+            crate::diagnostics::record_error(&error);
+            return false;
+        }
+    };
+    let Ok(mut guard) = state.tray_ui.lock() else {
+        return false;
+    };
+    let Some(ui) = guard.as_mut() else {
+        return false;
+    };
+    if ui.profiles == profiles {
+        return false;
+    }
+    if ui.profiles.entries != profiles.entries {
+        match fill_profile_menu(app, &ui.profile, &profiles.entries) {
+            Ok(items) => ui.profile_items = items,
+            Err(error) => crate::diagnostics::record_error(&format!(
+                "No se pudo actualizar el menú de perfiles: {error}"
+            )),
+        }
+    }
+    ui.profiles = profiles;
+    true
 }
 
 pub fn show_main_window(app: &AppHandle) {
@@ -168,12 +286,22 @@ fn change_source(app: &AppHandle, source: SourceKind) {
         let result = set_tray_source_impl(&app, &state, source);
         // El menú ya cambió la marca al pulsar: vuelve a la fuente real si el
         // cambio falló o la elegida ya estaba marcada.
-        let engine = state
-            .engine
-            .lock()
-            .map(|value| value.clone())
-            .unwrap_or_default();
-        sync_tray(&app, &state, &engine);
+        sync_tray(&app, &state, &engine_status(&state));
+        if result.is_err() {
+            show_main_window(&app);
+        }
+    });
+}
+
+fn select_profile(app: &AppHandle, profile_id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let result = select_tray_profile_impl(&app, &state, &profile_id);
+        // El menú ya cambió la marca al pulsar: vuelve a la del perfil activo,
+        // también si falló o ya estaba elegido.
+        reload_profiles(&app, &state);
+        sync_tray(&app, &state, &engine_status(&state));
         if result.is_err() {
             show_main_window(&app);
         }
@@ -224,6 +352,12 @@ pub fn sync_tray(app: &AppHandle, state: &AppState, engine: &EngineStatus) {
             "Detener"
         });
         let _ = ui.stop.set_enabled(engine.state == EngineState::Running);
+        // Como el origen: elegir perfil espera a que termine un inicio o una
+        // detención.
+        for (id, item) in &ui.profile_items {
+            let _ = item.set_checked(ui.profiles.active.as_ref() == Some(id));
+            let _ = item.set_enabled(!transitioning);
+        }
         for (item, source) in [
             (&ui.source_camera, SourceKind::Camera),
             (&ui.source_veadotube, SourceKind::Veadotube),
@@ -252,6 +386,7 @@ enum ActionIcon {
     Play,
     Pause,
     Stop,
+    Profile,
     Source,
     Quit,
 }
@@ -263,6 +398,7 @@ fn action_icon(glyph: ActionIcon) -> Image<'static> {
         ActionIcon::Play => [67, 218, 126, 255],
         ActionIcon::Pause => [244, 166, 69, 255],
         ActionIcon::Stop => [239, 99, 118, 255],
+        ActionIcon::Profile => [230, 140, 200, 255],
         ActionIcon::Source => [92, 200, 230, 255],
         ActionIcon::Quit => [176, 155, 216, 255],
     };
@@ -276,6 +412,13 @@ fn action_icon(glyph: ActionIcon) -> Image<'static> {
                 (5.0..19.0).contains(&y) && ((6.0..10.0).contains(&x) || (14.0..18.0).contains(&x))
             }
             ActionIcon::Stop => (6.0..18.0).contains(&x) && (6.0..18.0).contains(&y),
+            ActionIcon::Profile => {
+                // Una persona: cabeza y hombros.
+                let head = ((x - 12.0).powi(2) + (y - 8.0).powi(2)).sqrt() < 4.0;
+                let shoulders =
+                    y < 19.0 && ((x - 12.0) / 7.0).powi(2) + ((y - 20.0) / 6.0).powi(2) < 1.0;
+                head || shoulders
+            }
             ActionIcon::Source => {
                 // Una webcam: lente con su anillo sobre un pie.
                 let radius = ((x - 12.0).powi(2) + (y - 10.0).powi(2)).sqrt();
@@ -335,4 +478,15 @@ fn status_icon(active: bool, standby: bool) -> Image<'static> {
         }
     }
     Image::new_owned(rgba, SIZE, SIZE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_names_keep_their_ampersands_in_the_menu() {
+        assert_eq!(menu_text("Zoom & Meet"), "Zoom && Meet");
+        assert_eq!(menu_text("Reunión_1"), "Reunión_1");
+    }
 }
