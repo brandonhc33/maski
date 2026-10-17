@@ -1,7 +1,7 @@
 # Plan: bibliotecas de fondos separadas
 
 Fecha: 17-10-2026. Rama `fondos-separados`, creada desde `main` (`0149bb0`).
-Estado: decisiones tomadas (sección 3); puntos 1 y 2 hechos; punto 3 en curso.
+Estado: decisiones tomadas (sección 3); puntos 1 a 3 hechos; punto 4 en curso.
 
 Objetivo: lo que se importa en **Fondo → Habitual** sólo aparece ahí y lo que
 se importa en **Fondo → En espera** sólo aparece ahí. Sin cambios en el bucle
@@ -126,10 +126,27 @@ Cada punto es un commit y se marca como hecho con lo que se comprobó.
    de un fondo inexistente; las que elegían un fondo habitual como de espera
    eligen ahora uno de espera o importan otra copia. Capturas de Habitual,
    En espera y En espera vacía a 1280×720 sin problemas de maquetación.
-3. **Arnés nativo.** Adaptar `library`, `video` y `csp` de
-   `scripts/native-validation/run.mjs` a las dos carpetas (el escenario
-   `library` ya genera una biblioteca antigua en la raíz: pasa a ejercitar la
-   migración). No se ejecuta sin avisarte.
+3. **Arnés nativo** (hecho, sin ejecutar). `library`, `video` y `csp` de
+   `scripts/native-validation/run.mjs` usan las dos carpetas. `library` sigue
+   generando la biblioteca con el formato anterior en la raíz y ahora
+   comprueba la migración: todo a `habitual/` (ningún perfil del arnés elige
+   fondo de espera), sin `thumbnails/` antigua, registro «Fin: N fondos
+   movidos, 0 enlazados y 0 en la raíz», originales intactos en `habitual/` y
+   una segunda apertura que no vuelve a migrar; con
+   `MASKI_NATIVE_KEEP_LIBRARY=1` devuelve los originales a la raíz antes de
+   repetir. Añade una importación por IPC a la de espera (el botón abriría el
+   selector de archivos del sistema): se guarda sólo en `espera/`, su
+   miniatura carga por el protocolo de assets, la habitual no puede borrarla
+   y se borra en la suya con su miniatura. `video` comprueba los temporales en
+   la raíz y en `habitual/`, y `csp` toma la miniatura y el original de
+   `habitual/`. Corrige también dos nombres desfasados de antes de este
+   trabajo: la pestaña «Cámara» es «Origen» desde `5ad7bd5` y el botón
+   «Importar imagen local» es «Importar imagen o video».
+   Comprobado el 17-10-2026 sólo de forma estática: `node --check`, y contra
+   el código, el texto del registro, que un `profiles.json` ausente migra con
+   perfiles vacíos, la cabecera `x-maski-library`, los argumentos de
+   `delete_background_image` (un id ausente da error) y las etiquetas de la
+   interfaz. **No se ejecutó**: necesita tu permiso y la cámara libre.
 4. **Documentación.** ARCHITECTURE («Fondos de imagen», «Fondos de video»,
    «Espera y espejos»), README y TEST_PLAN. Después te aviso para que abras
    Maski y se haga la migración real.

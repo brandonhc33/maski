@@ -213,7 +213,7 @@ if (!window.__mv) {
     async statusLatency() { const start = performance.now(); await this.state(); return performance.now() - start; },
     // Navega y consulta el estado mientras dura una operación; devuelve sus latencias.
     async exercise(done, timeout = 60000) {
-      const stop = this.probe(); const tabs = []; const status = []; const names = ["Recorte", "Cámara", "Fondo"];
+      const stop = this.probe(); const tabs = []; const status = []; const names = ["Recorte", "Origen", "Fondo"];
       const deadline = performance.now() + timeout; let index = 0;
       while (!(await done()) && performance.now() < deadline) {
         tabs.push(await this.selectTab(names[index++ % 3]));
@@ -694,11 +694,17 @@ async function downloadScenario() {
   }
 }
 
+// `backgrounds` es la raíz: la biblioteca anterior que Maski reparte al abrir,
+// las subidas de video y `migracion.log`; cada uso tiene su carpeta.
 function libraryPaths(dirs) {
   const backgrounds = path.join(dirs.data, "cl.brandonhc.maski/backgrounds");
-  return { backgrounds, thumbnails: path.join(backgrounds, "thumbnails"), imports: path.join(work, "imports") };
+  const habitual = path.join(backgrounds, "habitual");
+  const standby = path.join(backgrounds, "espera");
+  return { backgrounds, habitual, standby, thumbnails: path.join(habitual, "thumbnails"), standbyThumbnails: path.join(standby, "thumbnails"),
+    legacyThumbnails: path.join(backgrounds, "thumbnails"), migrationLog: path.join(backgrounds, "migracion.log"), imports: path.join(work, "imports") };
 }
-const originals = (backgrounds) => fs.readdirSync(backgrounds).filter((name) => /\.(png|jpe?g|webp)$/.test(name)).sort();
+const fixture = (name) => /^1[67]000000\d{5}-/.test(name);
+const originals = (directory) => fs.existsSync(directory) ? fs.readdirSync(directory).filter((name) => /\.(png|jpe?g|webp)$/.test(name)).sort() : [];
 
 async function libraryScenario() {
   requireIdleHardware();
@@ -711,17 +717,23 @@ async function libraryScenario() {
     const generation = performance.now();
     execFileSync("python3", [path.join(import.meta.dirname, "fixtures.py"), paths.backgrounds, paths.imports, String(count)], { stdio: "inherit" });
     const bytes = originals(paths.backgrounds).reduce((total, name) => total + fs.statSync(path.join(paths.backgrounds, name)).size, 0);
-    log(`Biblioteca aislada: ${originals(paths.backgrounds).length} originales, ${(bytes / 1024 / 1024).toFixed(0)} MiB, sin miniaturas (${((performance.now() - generation) / 1000).toFixed(1)} s)`);
+    log(`Biblioteca aislada con el formato anterior: ${originals(paths.backgrounds).length} originales en la raíz, ${(bytes / 1024 / 1024).toFixed(0)} MiB, sin miniaturas (${((performance.now() - generation) / 1000).toFixed(1)} s)`);
   }
   else {
-    // Repite la migración: sin miniaturas ni fondos importados en pasadas anteriores.
-    fs.rmSync(paths.thumbnails, { recursive: true, force: true });
-    for (const name of originals(paths.backgrounds).filter((entry) => !/^1[67]000000\d{5}-/.test(entry))) fs.rmSync(path.join(paths.backgrounds, name));
+    // Repite las dos migraciones: los originales vuelven a la raíz, sin
+    // miniaturas, registro ni fondos importados en pasadas anteriores.
+    for (const library of [paths.habitual, paths.standby].filter((directory) => fs.existsSync(directory))) {
+      for (const name of originals(library).filter(fixture)) fs.renameSync(path.join(library, name), path.join(paths.backgrounds, name));
+      fs.rmSync(library, { recursive: true, force: true });
+    }
+    fs.rmSync(paths.legacyThumbnails, { recursive: true, force: true });
+    fs.rmSync(paths.migrationLog, { force: true });
+    for (const name of originals(paths.backgrounds).filter((entry) => !fixture(entry))) fs.rmSync(path.join(paths.backgrounds, name));
   }
   const sourceDigests = Object.fromEntries(originals(paths.backgrounds).map((name) => [name, sha256(path.join(paths.backgrounds, name))]));
   const before = cameraControls();
 
-  // Primera apertura: migración de miniaturas.
+  // Primera apertura: reparto en las dos bibliotecas y miniaturas.
   let app = await launch();
   try {
     const firstProbe = app.exec("return true;");
@@ -735,7 +747,7 @@ async function libraryScenario() {
       let controlsSeconds = null;
       while (!ready()) {
         if (controlsSeconds === null && controls()) controlsSeconds = (performance.now() - started) / 1000;
-        tabs.push(await __mv.selectTab(["Recorte", "Cámara", "Fondo"][tabs.length % 3]));
+        tabs.push(await __mv.selectTab(["Recorte", "Origen", "Fondo"][tabs.length % 3]));
         status.push(await __mv.statusLatency());
         await __mv.sleep(100);
         if (performance.now() - started > 600000) break;
@@ -744,16 +756,21 @@ async function libraryScenario() {
         startEnabled: !!__mv.button("Iniciar cámara") && !__mv.button("Iniciar cámara").disabled };`);
     const readySeconds = (performance.now() - app.launchedAt) / 1000;
     const thumbnails = fs.readdirSync(paths.thumbnails).filter((name) => name.endsWith(".png"));
+    // Ningún perfil del arnés elige fondo de espera: todo va a la habitual.
+    const migrationLog = fs.existsSync(paths.migrationLog) ? fs.readFileSync(paths.migrationLog, "utf8") : "";
+    check("La migración lleva la biblioteca anterior a habitual/", originals(paths.backgrounds).length === 0
+      && originals(paths.habitual).length === count && originals(paths.standby).length === 0 && !fs.existsSync(paths.legacyThumbnails)
+      && migrationLog.includes(`Fin: ${count} fondos movidos, 0 enlazados y 0 en la raíz`), migrationLog.trim().split("\n").at(-1));
     log(`Primera apertura: controles de cámara listos ${migration.controlsSeconds.toFixed(1)} s y biblioteca ${migration.seconds.toFixed(1)} s tras abrir la página (${readySeconds.toFixed(1)} s desde el lanzamiento) · miniaturas ${thumbnails.length}/${count} · pestañas ${summary(migration.tabs)} · get_engine_status ${summary(migration.status)} · temporizador ${summary(migration.lates)} · RSS ${rssKiB(app.pid)} KiB`);
     check("La migración crea una miniatura por original", thumbnails.length === count);
     const listed = await app.run(`
       const durations = [];
-      for (let index = 0; index < 5; index++) { const started = performance.now(); await __mv.invoke("list_background_images"); durations.push(performance.now() - started); }
-      const assets = await __mv.invoke("list_background_images");
+      for (let index = 0; index < 5; index++) { const started = performance.now(); await __mv.invoke("list_background_images", { library: "background" }); durations.push(performance.now() - started); }
+      const assets = await __mv.invoke("list_background_images", { library: "background" });
       return { durations, ids: assets.map((asset) => asset.id), names: assets.slice(0, 3).map((asset) => asset.name) };`);
     log(`Listados siguientes: ${summary(listed.durations)}`);
     check("Los ids conservan los nombres originales", JSON.stringify([...listed.ids].sort()) === JSON.stringify(Object.keys(sourceDigests)));
-    check("Originales intactos tras la migración", Object.entries(sourceDigests).every(([name, digest]) => sha256(path.join(paths.backgrounds, name)) === digest));
+    check("Originales intactos tras la migración", Object.entries(sourceDigests).every(([name, digest]) => sha256(path.join(paths.habitual, name)) === digest));
 
     // Miniaturas de cover: campo sin bandas rojas y círculo sin deformar.
     for (const [name, field] of [["cuadrado", [0, 160, 0]], ["vertical", [0, 160, 200]], ["panoramica", [120, 0, 200]]]) {
@@ -772,11 +789,11 @@ async function libraryScenario() {
     await app.run(`
       await __mv.selectTab("Fondo");
       __mv.button("Imagen").click();
-      return await __mv.until(() => !!__mv.button("Importar imagen local"), 5000);`);
+      return await __mv.until(() => !!__mv.button("Importar imagen o video"), 5000);`);
     const imported = [];
     for (const file of ["fondo con espacios ñandú.png", "foto café.jpg", "textura árbol.webp", "corrupta.png", "enorme.png"]) {
       const bytes = fs.readFileSync(path.join(paths.imports, file));
-      const listing = originals(paths.backgrounds);
+      const listing = originals(paths.habitual);
       const thumbs = fs.readdirSync(paths.thumbnails).length;
       const outcome = await app.run(`
         const [name, base64, type] = arguments;
@@ -796,13 +813,13 @@ async function libraryScenario() {
         return { ms: performance.now() - started, error, added: document.querySelectorAll('.background-tile').length - tiles,
           activeTitle: active?.title ?? "", thumbnailWidth: image?.naturalWidth ?? 0, counts: { ...__mv.counts } };`,
       file, bytes.toString("base64"), file.endsWith(".png") ? "image/png" : file.endsWith(".jpg") ? "image/jpeg" : "image/webp");
-      const added = originals(paths.backgrounds).filter((name) => !listing.includes(name));
+      const added = originals(paths.habitual).filter((name) => !listing.includes(name));
       const shouldFail = file === "corrupta.png" || file === "enorme.png";
       if (shouldFail) {
         check(`Importar ${file} (${(bytes.length / 1024 / 1024).toFixed(1)} MiB) se rechaza sin archivos parciales`,
           outcome.error.length > 0 && added.length === 0 && fs.readdirSync(paths.thumbnails).length === thumbs, `«${outcome.error}» · ${outcome.ms.toFixed(0)} ms`);
       } else {
-        const stored = added[0] ? fs.readFileSync(path.join(paths.backgrounds, added[0])) : Buffer.alloc(0);
+        const stored = added[0] ? fs.readFileSync(path.join(paths.habitual, added[0])) : Buffer.alloc(0);
         check(`Importar ${file}`, !outcome.error && added.length === 1 && stored.equals(bytes) && outcome.thumbnailWidth === 320 && fs.existsSync(path.join(paths.thumbnails, `${added[0]}.png`)),
           `${added[0]} · título «${outcome.activeTitle}» · miniatura ${outcome.thumbnailWidth}px · ${outcome.ms.toFixed(0)} ms`);
         imported.push({ file, id: added[0], title: outcome.activeTitle });
@@ -815,7 +832,30 @@ async function libraryScenario() {
     await app.exec(`setTimeout(() => ${deleteButton}.click(), 0); return true;`);
     const question = await app.alert(true);
     await app.run(`return await __mv.until(() => !${deleteButton}, 10000);`);
-    check("Eliminar un fondo borra original y miniatura", Boolean(victim?.id) && !fs.existsSync(path.join(paths.backgrounds, victim.id)) && !fs.existsSync(path.join(paths.thumbnails, `${victim.id}.png`)), `«${question}»`);
+    check("Eliminar un fondo borra original y miniatura", Boolean(victim?.id) && !fs.existsSync(path.join(paths.habitual, victim.id)) && !fs.existsSync(path.join(paths.thumbnails, `${victim.id}.png`)), `«${question}»`);
+
+    // Biblioteca de espera por IPC: el botón abriría el selector de archivos del sistema.
+    const standbyFile = "foto café.jpg";
+    const standbyBytes = fs.readFileSync(path.join(paths.imports, standbyFile));
+    const standby = await app.run(`
+      const [base64, name] = arguments;
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const asset = await window.__TAURI_INTERNALS__.invoke("save_background_image", bytes, { headers: { "x-maski-file-name": encodeURIComponent(name), "x-maski-library": "standby" } });
+      const thumbnail = await new Promise((resolve) => {
+        const image = new Image(); image.onload = () => resolve(image.naturalWidth); image.onerror = () => resolve(0);
+        image.src = window.__TAURI_INTERNALS__.convertFileSrc(asset.thumbnailPath); setTimeout(() => resolve(-1), 5000);
+      });
+      const ids = async (library) => (await __mv.invoke("list_background_images", { library })).map((item) => item.id);
+      let crossDelete = "borrado";
+      try { await __mv.invoke("delete_background_image", { backgroundId: asset.id, library: "background" }); } catch (error) { crossDelete = String(error); }
+      return { id: asset.id, thumbnail, inStandby: (await ids("standby")).includes(asset.id), inHabitual: (await ids("background")).includes(asset.id), crossDelete };`,
+    standbyBytes.toString("base64"), standbyFile);
+    check("Importar en espera guarda sólo en espera/ y su miniatura carga por assets", standby.inStandby && !standby.inHabitual
+      && fs.readFileSync(path.join(paths.standby, standby.id)).equals(standbyBytes) && fs.existsSync(path.join(paths.standbyThumbnails, `${standby.id}.png`))
+      && standby.thumbnail === 320, JSON.stringify(standby));
+    check("La biblioteca habitual no borra un fondo de espera", standby.crossDelete !== "borrado" && fs.existsSync(path.join(paths.standby, standby.id)), standby.crossDelete);
+    await app.run(`await __mv.invoke("delete_background_image", { backgroundId: arguments[0], library: "standby" }); return true;`, standby.id);
+    check("Eliminar en espera borra original y miniatura", !fs.existsSync(path.join(paths.standby, standby.id)) && !fs.existsSync(path.join(paths.standbyThumbnails, `${standby.id}.png`)));
 
     // Con el motor activo: cover en la salida, cambios rápidos, sliders y RSS.
     const rssSamples = [];
@@ -894,19 +934,21 @@ async function libraryScenario() {
   const after = cameraControls();
   check("Controles restaurados tras la biblioteca", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
 
-  // Segunda apertura: sin volver a decodificar originales.
+  // Segunda apertura: sin volver a decodificar originales ni migrar.
   const mtimes = Object.fromEntries(fs.readdirSync(paths.thumbnails).map((name) => [name, fs.statSync(path.join(paths.thumbnails, name)).mtimeMs]));
+  const migrationLogBytes = fs.statSync(paths.migrationLog).size;
   app = await launch();
   try {
     const ready = await waitReady(app, { camera: false });
     const listed = await app.run(`
       const durations = [];
-      for (let index = 0; index < 5; index++) { const started = performance.now(); await __mv.invoke("list_background_images"); durations.push(performance.now() - started); }
-      return { durations, ids: (await __mv.invoke("list_background_images")).map((asset) => asset.id) };`);
+      for (let index = 0; index < 5; index++) { const started = performance.now(); await __mv.invoke("list_background_images", { library: "background" }); durations.push(performance.now() - started); }
+      return { durations, ids: (await __mv.invoke("list_background_images", { library: "background" })).map((asset) => asset.id) };`);
     const unchanged = Object.entries(mtimes).every(([name, mtime]) => fs.statSync(path.join(paths.thumbnails, name)).mtimeMs === mtime);
     log(`Segunda apertura: interfaz ${ready.toFixed(1)} s · listados ${summary(listed.durations)} · RSS ${rssKiB(app.pid)} KiB`);
     check("La segunda apertura no regenera miniaturas", unchanged);
-    check("El fondo eliminado no reaparece al reiniciar", !listed.ids.some((id) => /espacios/.test(id)) && listed.ids.length === originals(paths.backgrounds).length);
+    check("La segunda apertura no vuelve a migrar", fs.statSync(paths.migrationLog).size === migrationLogBytes);
+    check("El fondo eliminado no reaparece al reiniciar", !listed.ids.some((id) => /espacios/.test(id)) && listed.ids.length === originals(paths.habitual).length);
   } finally { await app.close(); }
 }
 
@@ -917,7 +959,7 @@ async function cspScenario() {
     await waitReady(app, { camera: false });
     const paths = libraryPaths(app.dirs);
     const thumbnail = fs.existsSync(paths.thumbnails) ? fs.readdirSync(paths.thumbnails).find((name) => name.endsWith(".png")) : null;
-    const original = fs.existsSync(paths.backgrounds) ? originals(paths.backgrounds)[0] : null;
+    const original = fs.existsSync(paths.habitual) ? originals(paths.habitual)[0] : null;
     const result = await app.run(`
       const [thumbnail, original] = arguments;
       const load = (src) => new Promise((resolve) => { const image = new Image(); image.onload = () => resolve("carga"); image.onerror = () => resolve("bloqueada"); image.src = src; setTimeout(() => resolve("sin respuesta"), 5000); });
@@ -936,7 +978,7 @@ async function cspScenario() {
       await __mv.sleep(300);
       return { styled, scripts, ipc, local, thumb, outsideScope, system, remote, fetchRemote, evalResult,
         newViolations: __mv.violations.slice(before), earlier: __mv.violations.slice(0, before) };`,
-      thumbnail ? path.join(paths.thumbnails, thumbnail) : null, original ? path.join(paths.backgrounds, original) : null,
+      thumbnail ? path.join(paths.thumbnails, thumbnail) : null, original ? path.join(paths.habitual, original) : null,
       path.join(root, "public/brand/maski-simbolo.png"));
     log(`CSP: ${JSON.stringify({ ...result, newViolations: result.newViolations.length })}`);
     check("Scripts y estilos locales cargan", result.styled === "grid" && result.scripts.every((src) => src.startsWith("tauri://localhost/")));
@@ -1152,19 +1194,20 @@ async function videoScenario() {
       await __mv.until(() => document.querySelector('.panel-section > [role=alert]'), 5000);
       await __mv.until(() => !__mv.button("Importar imagen o video")?.disabled, 5000);
       return document.querySelector('.panel-section > [role=alert]')?.textContent;`);
+    const temporaries = () => [paths.backgrounds, paths.habitual].some((directory) => fs.readdirSync(directory).some((name) => name.endsWith(".tmp")));
     check("Video corrupto rechazado sin subida ni temporales", Boolean(rejected) && fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0
-      && !fs.readdirSync(paths.backgrounds).some((name) => name.endsWith(".tmp")), rejected);
+      && !temporaries(), rejected);
     for (const extension of ["gif", "webp"]) {
       const bytes = fs.readFileSync(path.join(root, `tests/fixtures/variable-delays.${extension}`));
       const imported = await app.run(`
         const [extension, base64] = arguments;
-        const previous = (await __mv.invoke("list_background_images")).map((asset) => asset.id);
+        const previous = (await __mv.invoke("list_background_images", { library: "background" })).map((asset) => asset.id);
         const transfer = new DataTransfer();
         transfer.items.add(new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], "Animación." + extension, { type: "image/" + extension }));
         const input = document.querySelector('input[type=file]'); input.files = transfer.files;
         input.dispatchEvent(new Event("change", { bubbles: true }));
-        const done = await __mv.until(async () => (await __mv.invoke("list_background_images")).some((asset) => !previous.includes(asset.id)), 15000);
-        const asset = (await __mv.invoke("list_background_images")).find((asset) => !previous.includes(asset.id));
+        const done = await __mv.until(async () => (await __mv.invoke("list_background_images", { library: "background" })).some((asset) => !previous.includes(asset.id)), 15000);
+        const asset = (await __mv.invoke("list_background_images", { library: "background" })).find((asset) => !previous.includes(asset.id));
         await __mv.until(() => document.querySelector('.background-item.active img')?.src.includes(encodeURIComponent(asset?.id ?? "__missing__")));
         // WebDriver puede no activar lazy loading aunque la imagen esté visible.
         const thumbnail = document.querySelector('.background-item.active img');
@@ -1177,7 +1220,7 @@ async function videoScenario() {
     }
     for (const source of inputs) {
       const bytes = fs.readFileSync(source);
-      const previous = await app.run("return (await __mv.invoke('list_background_images')).map((asset) => asset.id);");
+      const previous = await app.run("return (await __mv.invoke('list_background_images', { library: 'background' })).map((asset) => asset.id);");
       const outcome = await app.run(`
         const [name, base64, previous] = arguments;
         const transfer = new DataTransfer();
@@ -1187,7 +1230,7 @@ async function videoScenario() {
         input.dispatchEvent(new Event("change", { bubbles: true }));
         await __mv.sleep(20);
         const done = await __mv.until(() => __mv.button("Importar imagen o video") && !__mv.button("Importar imagen o video").disabled, 120000, 20);
-        const asset = (await __mv.invoke("list_background_images")).find((asset) => !previous.includes(asset.id));
+        const asset = (await __mv.invoke("list_background_images", { library: "background" })).find((asset) => !previous.includes(asset.id));
         const imported = asset ? { asset, ms: performance.now() - started } : null;
         const progress = window.__videoProgress.filter((event) => event.uploadId === window.__videoProgress.at(-1)?.uploadId);
         const first = progress[0]; const last = progress.filter((event) => event.fraction === 1).at(-1);
@@ -1204,13 +1247,13 @@ async function videoScenario() {
       check(`Importación nativa ${path.basename(source)}`, outcome.done && !outcome.error && outcome.imported?.asset.kind === "video", JSON.stringify(outcome));
       if (!outcome.imported) throw new Error(outcome.error || "Importación sin resultado");
       const { asset, ms } = outcome.imported;
-      const dir = path.join(paths.backgrounds, asset.id);
+      const dir = path.join(paths.habitual, asset.id);
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, "video.json"), "utf8"));
       const sizes = manifest.variants.map((variant) => ({ ...variant, bytes: fs.statSync(path.join(dir, variant.file)).size }));
       log(`${path.basename(source)} · original ${bytes.length} bytes · normalización/sondeo ${outcome.normalizingMs?.toFixed(0)} ms · importación con copia ${ms.toFixed(0)} ms · variantes ${JSON.stringify(sizes)}`);
       check("Dos variantes, miniatura e insignia", asset.videoHeights.join() === "720,1080" && outcome.thumbnail === 320 && Boolean(outcome.badge));
       check("Progreso de normalización recibido", outcome.progress.length >= 2 && outcome.progress.includes(1));
-      check("Subida y temporales retirados", fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0 && !fs.readdirSync(paths.backgrounds).some((name) => name.endsWith(".tmp")));
+      check("Subida y temporales retirados", fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0 && !temporaries());
       for (const variant of sizes) {
         const encoded = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-of", "json", path.join(dir, variant.file)], { encoding: "utf8" }));
         check(`Variante ${variant.file} H.264 sin audio`, encoded.streams.length === 1 && encoded.streams[0].codec_name === "h264" && manifest.fps <= 30);
@@ -1220,7 +1263,7 @@ async function videoScenario() {
       fs.writeFileSync(path.join(work, "video-biblioteca.png"), Buffer.from(await wd("GET", `/session/${app.id}/screenshot`), "base64"));
     }
     await app.run(`
-      await __mv.selectTab("Cámara");
+      await __mv.selectTab("Origen");
       const fluidez = __mv.button("Fluidez"); if (fluidez.getAttribute("aria-pressed") !== "true") fluidez.click();
       await __mv.selectTab("Fondo"); await __mv.sleep(300);
       __mv.button("Iniciar cámara").click();
