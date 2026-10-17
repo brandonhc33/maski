@@ -1,5 +1,6 @@
 use crate::{
     background_cache::safe_background_id,
+    background_library::BackgroundLibrary,
     background_video::{VIDEO_EXTENSION, VideoSource},
     camera_source::CameraConfig,
     models::{self, ModelDescriptor},
@@ -60,24 +61,30 @@ fn resolve_model_path(model_id: Option<&str>) -> (String, bool) {
     (fallback.to_string_lossy().to_string(), false)
 }
 
-fn background_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::background_library::directory(app)
+fn background_directory(app: &AppHandle, library: BackgroundLibrary) -> Result<PathBuf, String> {
+    crate::background_library::directory(app, library)
 }
 
 #[tauri::command]
-pub async fn list_background_images(app: AppHandle) -> Result<Vec<BackgroundAsset>, String> {
-    tauri::async_runtime::spawn_blocking(move || list_background_images_impl(&app))
+pub async fn list_background_images(
+    library: BackgroundLibrary,
+    app: AppHandle,
+) -> Result<Vec<BackgroundAsset>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_background_images_impl(&app, library))
         .await
         .map_err(|error| format!("La consulta de fondos se interrumpió: {error}"))?
 }
 
-fn list_background_images_impl(app: &AppHandle) -> Result<Vec<BackgroundAsset>, String> {
+fn list_background_images_impl(
+    app: &AppHandle,
+    library: BackgroundLibrary,
+) -> Result<Vec<BackgroundAsset>, String> {
     let state = app.state::<AppState>();
     let _operation = state
         .background_library_operation
         .lock()
         .map_err(|_| "No se pudo acceder a la biblioteca")?;
-    crate::background_library::list(&background_directory(app)?)
+    crate::background_library::list(&background_directory(app, library)?)
 }
 
 #[tauri::command]
@@ -90,6 +97,13 @@ pub async fn save_background_image(
         .get("x-maski-file-name")
         .and_then(|header| header.to_str().ok())
         .ok_or("Falta el nombre del archivo importado")?;
+    let library = request
+        .headers()
+        .get("x-maski-library")
+        .and_then(|header| header.to_str().ok())
+        .ok_or("Falta la biblioteca de la importación")
+        .map_err(String::from)
+        .and_then(BackgroundLibrary::parse)?;
     let (file_name, bytes) = parse_background_upload(request.body(), encoded_name)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -97,7 +111,7 @@ pub async fn save_background_image(
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::background_library::save(&background_directory(&app)?, &file_name, &bytes)
+        crate::background_library::save(&background_directory(&app, library)?, &file_name, &bytes)
     })
     .await
     .map_err(|error| format!("La importación se interrumpió: {error}"))?
@@ -111,7 +125,7 @@ pub async fn begin_video_upload(app: AppHandle) -> Result<u64, String> {
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::video_import::begin_upload(&background_directory(&app)?)
+        crate::video_import::begin_upload(&crate::background_library::root(&app)?)
     })
     .await
     .map_err(|error| format!("La subida se interrumpió: {error}"))?
@@ -145,7 +159,12 @@ pub async fn append_video_upload(
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::video_import::append_upload(&background_directory(&app)?, id, offset, &bytes)
+        crate::video_import::append_upload(
+            &crate::background_library::root(&app)?,
+            id,
+            offset,
+            &bytes,
+        )
     })
     .await
     .map_err(|error| format!("La subida se interrumpió: {error}"))?
@@ -159,7 +178,7 @@ pub async fn cancel_video_upload(upload_id: u64, app: AppHandle) -> Result<(), S
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::video_import::cancel_upload(&background_directory(&app)?, upload_id)
+        crate::video_import::cancel_upload(&crate::background_library::root(&app)?, upload_id)
     })
     .await
     .map_err(|error| format!("La limpieza de la subida se interrumpió: {error}"))?
@@ -169,17 +188,20 @@ pub async fn cancel_video_upload(upload_id: u64, app: AppHandle) -> Result<(), S
 pub async fn import_background_video(
     upload_id: u64,
     file_name: String,
+    library: BackgroundLibrary,
     app: AppHandle,
 ) -> Result<BackgroundAsset, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let directory = background_directory(&app)?;
+        // Las subidas son comunes; el video se normaliza y publica en su biblioteca.
+        let root = crate::background_library::root(&app)?;
+        let directory = background_directory(&app, library)?;
         let upload = {
             let _operation = state
                 .background_library_operation
                 .lock()
                 .map_err(|_| "No se pudo acceder a la biblioteca")?;
-            crate::video_import::claim_upload(&directory, upload_id)?
+            crate::video_import::claim_upload(&root, upload_id)?
         };
         let result = (|| {
             if file_name.is_empty() || file_name.len() > 4096 {
@@ -249,7 +271,11 @@ fn parse_background_upload(
 }
 
 #[tauri::command]
-pub async fn delete_background_image(background_id: String, app: AppHandle) -> Result<(), String> {
+pub async fn delete_background_image(
+    background_id: String,
+    library: BackgroundLibrary,
+    app: AppHandle,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _operation = state
@@ -260,8 +286,9 @@ pub async fn delete_background_image(background_id: String, app: AppHandle) -> R
             .backgrounds
             .lock()
             .map_err(|_| "No se pudo acceder a la caché de fondos")?;
-        crate::background_library::delete(&background_directory(&app)?, &background_id)?;
-        cache.invalidate(&background_id);
+        let directory = background_directory(&app, library)?;
+        crate::background_library::delete(&directory, &background_id)?;
+        cache.invalidate(&directory, &background_id);
         Ok(())
     })
     .await
@@ -1147,6 +1174,7 @@ fn prepare_processing_options(
                 .background_id
                 .as_deref()
                 .ok_or("Selecciona una imagen de fondo")?,
+            BackgroundLibrary::Background,
             options.video_resolution,
             app,
             state,
@@ -1154,7 +1182,13 @@ fn prepare_processing_options(
         _ => return Err(format!("Modo de fondo desconocido: {}", options.mode)),
     };
     let standby_background = match options.standby_background_id.as_deref() {
-        Some(id) => load_background_source(id, options.standby_video_resolution, app, state)?,
+        Some(id) => load_background_source(
+            id,
+            BackgroundLibrary::Standby,
+            options.standby_video_resolution,
+            app,
+            state,
+        )?,
         None => BackgroundSource::Color([23, 25, 35]),
     };
     Ok(NativeEffectSettings {
@@ -1179,13 +1213,15 @@ fn prepare_processing_options(
     })
 }
 
+/// Cada id se busca sólo en su biblioteca: uno de la otra no existe para él.
 fn load_background_source(
     id: &str,
+    library: BackgroundLibrary,
     resolution: VideoResolution,
     app: &AppHandle,
     state: &AppState,
 ) -> Result<BackgroundSource, String> {
-    let directory = background_directory(app)?;
+    let directory = background_directory(app, library)?;
     if Path::new(id)
         .extension()
         .is_some_and(|extension| extension == VIDEO_EXTENSION)

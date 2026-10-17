@@ -12,6 +12,7 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+use tauri::{AppHandle, Manager};
 
 /// Registro de la migración dentro de `backgrounds/`.
 pub(crate) const LOG_NAME: &str = "migracion.log";
@@ -41,6 +42,27 @@ fn destinations(id: &str, profiles: &[CameraProfile]) -> Vec<BackgroundLibrary> 
         (false, true) => vec![BackgroundLibrary::Standby],
         _ => vec![BackgroundLibrary::Background],
     }
+}
+
+/// Migra la biblioteca de Maski al abrir, antes de atender comandos.
+pub(crate) fn migrate_app_library(app: &AppHandle) {
+    let root = match crate::background_library::root(app) {
+        Ok(root) => root,
+        Err(error) => {
+            crate::diagnostics::record_error(&error);
+            return;
+        }
+    };
+    let state = app.state::<crate::state::AppState>();
+    let _operation = state.background_library_operation.lock();
+    let store = crate::preferences::load(app);
+    migrate(
+        &root,
+        store
+            .as_ref()
+            .map(|store| store.profiles.as_slice())
+            .map_err(Clone::clone),
+    );
 }
 
 /// Migra los fondos que queden en la raíz. Sin ninguno no escribe nada.

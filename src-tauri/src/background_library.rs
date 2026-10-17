@@ -35,6 +35,15 @@ impl BackgroundLibrary {
             Self::Standby => "espera",
         }
     }
+
+    /// Valor de la cabecera de una importación de imagen, igual que en JSON.
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "background" => Ok(Self::Background),
+            "standby" => Ok(Self::Standby),
+            _ => Err("La biblioteca de fondos no es válida".into()),
+        }
+    }
 }
 
 /// Fondos que lista una carpeta: imágenes y carpetas `.video`.
@@ -47,15 +56,31 @@ pub(crate) fn is_background(path: &Path) -> bool {
             ))
 }
 
-pub(crate) fn directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
+/// `backgrounds/`: las dos bibliotecas, las subidas de video en curso y el
+/// registro de la migración.
+pub(crate) fn root(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = app
         .path()
         .app_data_dir()
         .map_err(|error| format!("No se pudo resolver el directorio de Maski: {error}"))?
         .join("backgrounds");
+    fs::create_dir_all(&root)
+        .map_err(|error| format!("No se pudo crear la biblioteca de fondos: {error}"))?;
+    Ok(root)
+}
+
+pub(crate) fn library_directory(
+    root: &Path,
+    library: BackgroundLibrary,
+) -> Result<PathBuf, String> {
+    let directory = root.join(library.folder());
     fs::create_dir_all(directory.join("thumbnails"))
         .map_err(|error| format!("No se pudo crear la biblioteca de fondos: {error}"))?;
     Ok(directory)
+}
+
+pub(crate) fn directory(app: &AppHandle, library: BackgroundLibrary) -> Result<PathBuf, String> {
+    library_directory(&root(app)?, library)
 }
 
 fn image_extension(bytes: &[u8]) -> Option<&'static str> {
@@ -514,5 +539,45 @@ mod tests {
         fs::write(directory.0.join("thumbnails"), b"bloquea la carpeta").unwrap();
         assert!(save(&directory.0, "fondo.png", &png()).is_err());
         assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn each_library_lists_saves_and_deletes_only_its_own_backgrounds() {
+        let root = TempDirectory::new();
+        let habitual = library_directory(&root.0, BackgroundLibrary::Background).unwrap();
+        let standby = library_directory(&root.0, BackgroundLibrary::Standby).unwrap();
+        assert_eq!(habitual, root.0.join("habitual"));
+        assert_eq!(standby, root.0.join("espera"));
+        assert!(standby.join("thumbnails").is_dir());
+        let ids = |directory: &Path| {
+            list(directory)
+                .unwrap()
+                .into_iter()
+                .map(|asset| asset.id)
+                .collect::<Vec<_>>()
+        };
+        let background = save(&habitual, "habitual.png", &png()).unwrap();
+        let waiting = save(&standby, "espera.png", &png()).unwrap();
+        assert_eq!(ids(&habitual), std::slice::from_ref(&background.id));
+        assert_eq!(ids(&standby), std::slice::from_ref(&waiting.id));
+        // Cada miniatura queda en las de su biblioteca, dentro del ámbito de assets.
+        assert!(Path::new(&background.thumbnail_path).starts_with(habitual.join("thumbnails")));
+        assert!(Path::new(&waiting.thumbnail_path).starts_with(standby.join("thumbnails")));
+        // Un id de la otra biblioteca no existe para ésta.
+        assert!(delete(&standby, &background.id).is_err());
+        assert!(habitual.join(&background.id).is_file());
+        // El mismo archivo importado en las dos da copias independientes.
+        let bytes = fs::read(habitual.join(&background.id)).unwrap();
+        let copy = save(&standby, "habitual.png", &bytes).unwrap();
+        delete(&habitual, &background.id).unwrap();
+        assert!(ids(&habitual).is_empty());
+        assert_eq!(ids(&standby), [copy.id.clone(), waiting.id]);
+        assert_eq!(fs::read(standby.join(&copy.id)).unwrap(), bytes);
+        assert!(Path::new(&copy.thumbnail_path).is_file());
+        assert_eq!(
+            BackgroundLibrary::parse("standby"),
+            Ok(BackgroundLibrary::Standby)
+        );
+        assert!(BackgroundLibrary::parse("../espera").is_err());
     }
 }

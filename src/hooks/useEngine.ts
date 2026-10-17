@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
+import type { CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
+import type { BackgroundLibraries } from "./useBackgrounds";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
@@ -14,7 +15,7 @@ const initialExpressions: VeadotubeExpressions = { connected: false, message: ""
 const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
 const fallbackFrameRates = [30, 60, 24];
 
-export function useEngine(profiles: ProfilesController, library: { initialize: (assets: BackgroundAsset[]) => void; fail: (message: string) => void }) {
+export function useEngine(profiles: ProfilesController, library: { initialize: (libraries: BackgroundLibraries) => void; fail: (message: string) => void }) {
   const { camera, options, initialize: initializeProfiles, reconcileBackgrounds, updateCamera, updateOptions, reconcileDevices, appliedProfile } = profiles;
   const { initialize: initializeBackgrounds, fail: failBackgrounds } = library;
   const [system, setSystem] = useState(initialSystem);
@@ -77,7 +78,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     setBusy(true);
     // La primera apertura puede generar miniaturas de toda la biblioteca: no retrasa
     // cámaras, modelos ni perfiles, que quedan disponibles antes.
-    const backgrounds = listBackgroundImages();
+    const backgrounds = Promise.all([listBackgroundImages("background"), listBackgroundImages("standby")]);
     backgrounds.catch(() => undefined);
     const expressionEventsBefore = expressionEvents.current;
     try {
@@ -93,9 +94,9 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine);
     } catch (error) { setPreviewError(errorMessage(error, "No se pudo actualizar el estado de Maski.")); }
     try {
-      const assets = await backgrounds;
-      initializeBackgrounds(assets);
-      reconcileBackgrounds(assets);
+      const [background, standby] = await backgrounds;
+      initializeBackgrounds({ background, standby });
+      reconcileBackgrounds(background);
     } catch (error) { failBackgrounds(errorMessage(error, "No se pudo abrir la biblioteca de fondos.")); }
     finally { setBusy(false); }
   }, [failBackgrounds, initializeBackgrounds, initializeProfiles, reconcileBackgrounds]);

@@ -1,7 +1,5 @@
 mod background_cache;
 mod background_library;
-// Se llama al abrir Maski cuando los comandos usen las dos bibliotecas.
-#[cfg_attr(not(test), expect(dead_code))]
 mod background_migration;
 mod background_video;
 mod camera_source;
@@ -48,6 +46,8 @@ pub fn run() {
     builder
         .manage(AppState::default())
         .setup(|app| {
+            // Antes de cualquier comando: los fondos deben estar en su biblioteca.
+            background_migration::migrate_app_library(app.handle());
             models::initialize(app.handle())?;
             tray::setup(app)?;
             match device_watch::DeviceMonitor::start(app.handle().clone()) {

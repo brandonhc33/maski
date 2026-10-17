@@ -1,7 +1,7 @@
 # Plan: bibliotecas de fondos separadas
 
 Fecha: 17-10-2026. Rama `fondos-separados`, creada desde `main` (`0149bb0`).
-Estado: decisiones tomadas (sección 3); punto 1 hecho; punto 2 en curso.
+Estado: decisiones tomadas (sección 3); puntos 1 y 2 hechos; punto 3 en curso.
 
 Objetivo: lo que se importa en **Fondo → Habitual** sólo aparece ahí y lo que
 se importa en **Fondo → En espera** sólo aparece ahí. Sin cambios en el bucle
@@ -108,15 +108,24 @@ Cada punto es un commit y se marca como hecho con lo que se comprobó.
    copia en que un perfil usa el video de espera también como habitual: 1
    enlace, y los tres archivos del video comparten inodo en las dos
    bibliotecas (163 MB, sin copia).
-2. **Bibliotecas separadas.** Comandos con `library`,
-   `load_background_source` por biblioteca, caché por biblioteca e id, ámbito
-   de assets y migración en `setup`; en React una lista por biblioteca en
-   `useBackgrounds`, cuadrícula propia en cada pestaña, importar y borrar sin
-   cruzar. Va en un solo commit para no dejar uno intermedio en que Rust pida
-   la biblioteca y la interfaz no la envíe. Pruebas unitarias de listar,
-   guardar, borrar e importar sin cruzar; pruebas con el mock
-   (`npm run test:ui`) y revisión visual con capturas
-   (`tests/zz-shot.spec.js`, borrado después).
+2. **Bibliotecas separadas** (hecho). Comandos con `library` (en la
+   importación de imágenes, cabecera `x-maski-library`),
+   `load_background_source` por biblioteca, caché indexada por ruta, ámbito
+   de assets con las dos carpetas de miniaturas y migración en `setup`, antes
+   que el resto; en React una lista por biblioteca en `useBackgrounds`
+   (`useEngine` lista las dos a la vez), cuadrícula propia en cada pestaña,
+   importar y borrar sin cruzar. Va en un solo commit para no dejar uno
+   intermedio en que Rust pida la biblioteca y la interfaz no la envíe.
+   Comprobado el 17-10-2026: pruebas unitarias de listar, guardar y borrar
+   sin cruzar (también el mismo archivo en las dos, como copias
+   independientes) y de la caché con el mismo id en las dos; `npm run
+   test:ui` con 39 pruebas: el mock tiene 30 fondos habituales y 3 de espera
+   y rechaza llamadas sin biblioteca; dos nuevas comprueban que cada pestaña
+   muestra, importa y borra sólo en la suya (borrar en una no toca la otra ni
+   su selección) y que un id de la otra biblioteca no se marca y da el error
+   de un fondo inexistente; las que elegían un fondo habitual como de espera
+   eligen ahora uno de espera o importan otra copia. Capturas de Habitual,
+   En espera y En espera vacía a 1280×720 sin problemas de maquetación.
 3. **Arnés nativo.** Adaptar `library`, `video` y `csp` de
    `scripts/native-validation/run.mjs` a las dos carpetas (el escenario
    `library` ya genera una biblioteca antigua en la raíz: pasa a ejercitar la

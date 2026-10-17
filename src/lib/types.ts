@@ -13,6 +13,9 @@ export type VideoFormat = {
   frameRates: number[];
 };
 
+/** Cada uso tiene su biblioteca: la del fondo habitual y la del de espera. */
+export type BackgroundLibrary = "background" | "standby";
+
 export type BackgroundAsset = {
   id: string;
   name: string;

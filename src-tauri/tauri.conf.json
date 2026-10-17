@@ -32,7 +32,8 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$APPDATA/backgrounds/thumbnails/*"
+          "$APPDATA/backgrounds/habitual/thumbnails/*",
+          "$APPDATA/backgrounds/espera/thumbnails/*"
         ]
       }
     }

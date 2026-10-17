@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
+import type { BackgroundAsset, BackgroundLibrary, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -117,13 +117,13 @@ function backgroundFromStorage(asset: StoredBackgroundAsset): BackgroundAsset {
   return { id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath), kind: asset.kind, videoHeights: asset.videoHeights, videoVariants: asset.videoVariants ?? [], durationSeconds: asset.durationSeconds };
 }
 
-export async function listBackgroundImages(): Promise<BackgroundAsset[]> {
+export async function listBackgroundImages(library: BackgroundLibrary): Promise<BackgroundAsset[]> {
   if (!isTauri) return [];
-  const assets = await invoke<StoredBackgroundAsset[]>("list_background_images");
+  const assets = await invoke<StoredBackgroundAsset[]>("list_background_images", { library });
   return assets.map(backgroundFromStorage);
 }
 
-export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> {
+export async function saveBackgroundImage(file: File, library: BackgroundLibrary): Promise<BackgroundAsset> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!isTauri) {
     return {
@@ -134,13 +134,13 @@ export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> 
     };
   }
   const asset = await invoke<StoredBackgroundAsset>("save_background_image", bytes, {
-    headers: { "x-maski-file-name": encodeURIComponent(file.name) },
+    headers: { "x-maski-file-name": encodeURIComponent(file.name), "x-maski-library": library },
   });
   return backgroundFromStorage(asset);
 }
 
 /** Sólo mantiene en memoria el fragmento de 8 MiB que está enviando. */
-export async function saveBackgroundVideo(file: File, progress: (message: string) => void): Promise<BackgroundAsset> {
+export async function saveBackgroundVideo(file: File, library: BackgroundLibrary, progress: (message: string) => void): Promise<BackgroundAsset> {
   if (file.size === 0 || file.size > 200 * 1024 * 1024) throw new Error("El video debe pesar entre 1 byte y 200 MB");
   if (!isTauri) throw new Error("Los videos sólo se importan dentro de Tauri.");
   const uploadId = await invoke<number>("begin_video_upload");
@@ -158,7 +158,7 @@ export async function saveBackgroundVideo(file: File, progress: (message: string
       progress(`Copiando ${Math.round(Math.min(offset + bytes.length, file.size) / file.size * 100)} %`);
     }
     progress("Normalizando 0 %");
-    const asset = await invoke<StoredBackgroundAsset>("import_background_video", { uploadId, fileName: file.name });
+    const asset = await invoke<StoredBackgroundAsset>("import_background_video", { uploadId, fileName: file.name, library });
     complete = true;
     return backgroundFromStorage(asset);
   } finally {
@@ -167,9 +167,9 @@ export async function saveBackgroundVideo(file: File, progress: (message: string
   }
 }
 
-export async function deleteBackgroundImage(backgroundId: string): Promise<void> {
+export async function deleteBackgroundImage(backgroundId: string, library: BackgroundLibrary): Promise<void> {
   if (!isTauri) return;
-  return invoke("delete_background_image", { backgroundId });
+  return invoke("delete_background_image", { backgroundId, library });
 }
 
 export async function getPreferences(): Promise<PreferencesStore> {

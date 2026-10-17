@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { Film, FlipHorizontal2, ImagePlus, RefreshCw, Trash2, WandSparkles } from "lucide-react";
 import type { BackgroundsController } from "../hooks/useBackgrounds";
 import type { ProfilesController } from "../hooks/useProfiles";
-import type { ProcessingOptions, VideoResolution } from "../lib/types";
+import type { BackgroundLibrary, ProcessingOptions, VideoResolution } from "../lib/types";
 import { ControlSlider } from "./ControlSlider";
 
 const modes: { id: ProcessingOptions["mode"]; name: string }[] = [
@@ -11,10 +11,12 @@ const modes: { id: ProcessingOptions["mode"]; name: string }[] = [
 const targets = [{ id: "background", name: "Habitual" }, { id: "standby", name: "En espera" }] as const;
 export function BackgroundTab({ profiles, library }: { profiles: ProfilesController; library: BackgroundsController }) {
   const { options, updateOptions } = profiles;
-  const { backgrounds, backgroundsLoading, fileInputRef, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, chooseImport, importBackground, removeBackground } = library;
-  const [target, setTarget] = useState<"background" | "standby">("background");
+  const { backgroundsLoading, fileInputRef, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, chooseImport, importBackground, removeBackground } = library;
+  const [target, setTarget] = useState<BackgroundLibrary>("background");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const standby = target === "standby";
+  // Cada pestaña sólo ve su biblioteca: un id de la otra no está aquí.
+  const backgrounds = library.backgrounds[target];
   const selectedId = standby ? options.standbyBackgroundId : options.backgroundId;
   const selected = backgrounds.find((background) => background.id === selectedId);
   const resolution = standby ? options.standbyVideoResolution : options.videoResolution;
@@ -94,7 +96,7 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
                 <Film size={12} />{Math.floor((background.durationSeconds ?? 0) / 60)}:{String(Math.floor((background.durationSeconds ?? 0) % 60)).padStart(2, "0")}
               </span>}
             </button>
-            <button className="background-delete" onClick={() => void removeBackground(background)} disabled={backgroundDeletingId === background.id}
+            <button className="background-delete" onClick={() => void removeBackground(background, target)} disabled={backgroundDeletingId === background.id}
               title={`Eliminar ${background.name}`} aria-label={`Eliminar ${background.name}`}>
               {backgroundDeletingId === background.id ? <RefreshCw className="spin" size={12} /> : <Trash2 size={12} />}
             </button>

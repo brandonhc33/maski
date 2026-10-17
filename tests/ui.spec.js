@@ -21,6 +21,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
     const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
     let engine = { state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
+    const libraries = ["background", "standby"];
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     // Lo que publica el cliente de veadotube; `veadotube` lo cambia como si avisara Rust.
     let expressions = { connected: false, message: "", groups: [] };
@@ -35,8 +36,11 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
       convertFileSrc(path) { return `http://asset.localhost/${encodeURIComponent(path)}`; },
       async invoke(command, args, options) {
         window.__MASKI_TEST__.calls.push({ command, args, options });
+        // Retiene los listados de las dos bibliotecas hasta liberarlos juntos.
         if (command === "list_background_images" && window.__MASKI_TEST__.holdLibrary) {
-          await new Promise((resolve) => { window.__MASKI_TEST__.releaseLibrary = resolve; });
+          const held = window.__MASKI_TEST__.heldLibraries ??= [];
+          window.__MASKI_TEST__.releaseLibrary = () => held.splice(0).forEach((resolve) => resolve());
+          await new Promise((resolve) => held.push(resolve));
         }
         if (window.__MASKI_TEST__.holdEngine === command) {
           window.__MASKI_TEST__.emit("engine-status-changed", { ...engine, state: command === "start_engine" ? "starting" : "stopping" });
@@ -67,8 +71,15 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
           case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
           case "list_video_devices": return devices;
           case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
-          case "list_background_images": return Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/thumbnails/bg-${index}.png` }));
+          // Cada biblioteca tiene sus fondos: 30 habituales y 3 de espera.
+          case "list_background_images": {
+            if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida";
+            return args.library === "standby"
+              ? Array.from({ length: 3 }, (_, index) => ({ id: `standby-${index}`, name: `Espera ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/espera/thumbnails/standby-${index}.png` }))
+              : Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/habitual/thumbnails/bg-${index}.png` }));
+          }
           case "save_background_image": {
+            if (!libraries.includes(options?.headers?.["x-maski-library"])) throw "Falta la biblioteca de la importación";
             if (window.__MASKI_TEST__.failNextImport) {
               window.__MASKI_TEST__.failNextImport = false;
               throw "No se pudo decodificar el fondo: imagen corrupta";
@@ -87,6 +98,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             return;
           }
           case "import_background_video": {
+            if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida";
             window.__MASKI_TEST__.emit("background-import-progress", { uploadId: args.uploadId, stage: "normalizing", fraction: 0.4 });
             if (window.__MASKI_TEST__.holdImport) await new Promise((resolve) => { window.__MASKI_TEST__.releaseImport = resolve; });
             if (window.__MASKI_TEST__.failVideo) throw "El video dura 62 s; el máximo es 60 s";
@@ -95,10 +107,13 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
               ...window.__MASKI_TEST__.videoOnly720 ? [] : [{ resolution: "1080", width: 1920, height: 1080 }],
             ] };
           }
-          case "delete_background_image": return;
+          case "delete_background_image": if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida"; return;
           case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet];
           case "get_preferences": return store;
-          case "set_processing_options": return;
+          case "set_processing_options":
+            // Como Rust con un id que no está en su biblioteca.
+            if (args.options.standbyBackgroundId && args.options.standbyBackgroundId === window.__MASKI_TEST__.missingStandby) throw "No se pudo abrir el fondo: No existe el archivo o el directorio (os error 2)";
+            return;
           case "save_profile": {
             if (window.__MASKI_TEST__.holdNextSave) {
               window.__MASKI_TEST__.holdNextSave = false;
@@ -375,7 +390,7 @@ test("el espejo de cámara se guarda y cambia en vivo independientemente de comp
   await expect(composition).toHaveAttribute("aria-pressed", "false");
   await background.click();
   await page.getByRole("tab", { name: "En espera", exact: true }).click();
-  await page.getByRole("button", { name: "Fondo 1", exact: true }).click();
+  await page.getByRole("button", { name: "Espera 1", exact: true }).click();
   await background.click();
   await page.getByRole("tab", { name: "Origen", exact: true }).click();
   const camera = page.getByRole("button", { name: /^Espejar cámara/ });
@@ -1007,8 +1022,8 @@ test("pausa con un segundo fondo y reanuda sin detener el servicio", async ({ pa
   await pause.hover();
   await expect(pause).toHaveCSS("background-color", "rgb(56, 40, 25)");
   await expect(dot).toHaveCSS("background-color", "rgb(133, 139, 153)");
-  await page.getByRole("button", { name: "Fondo 1", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Fondo 1", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Espera 1", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Espera 1", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
   await expect(dot).toHaveCSS("background-color", "rgb(101, 232, 154)");
   await expect(pause).toHaveCSS("color", "rgb(255, 192, 120)");
@@ -1043,7 +1058,7 @@ test("pausa con un segundo fondo y reanuda sin detener el servicio", async ({ pa
   expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
   expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
   expect(calls.filter((call) => call.command === "set_standby").map((call) => call.args.enabled)).toEqual([true, false]);
-  expect(calls.filter((call) => call.command === "set_processing_options").at(-1).args.options).toMatchObject({ backgroundId: "bg-0", standbyBackgroundId: "bg-1" });
+  expect(calls.filter((call) => call.command === "set_processing_options").at(-1).args.options).toMatchObject({ backgroundId: "bg-0", standbyBackgroundId: "standby-1" });
 });
 
 test("importa un video de espera sin cambiar el fondo habitual y sincroniza la pausa del tray", async ({ page }) => {
@@ -1063,6 +1078,9 @@ test("importa un video de espera sin cambiar el fondo habitual y sincroniza la p
   await expect(page.getByLabel("Calidad del video")).toHaveValue("original");
   await page.getByRole("tab", { name: "Habitual", exact: true }).click();
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  // El video se importó en la biblioteca de espera y no aparece en la habitual.
+  await expect(page.getByTitle("Parque", { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.find(({ command }) => command === "import_background_video").args.library)).toBe("standby");
   await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
   await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
     state: "running", standby: true, selectedCamera: "/dev/video0", virtualCamera: "/dev/video10",
@@ -1082,6 +1100,66 @@ test("importa un video de espera sin cambiar el fondo habitual y sincroniza la p
   await page.getByRole("button", { name: "Detener cámara", exact: true }).click();
   await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toBeDisabled();
   await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(133, 139, 153)");
+});
+
+test("cada pestaña de Fondo muestra, importa y borra sólo en su biblioteca", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.locator(".background-tile")).toHaveCount(30);
+  await expect(page.getByRole("button", { name: "Espera 0", exact: true })).toHaveCount(0);
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  // «Fondo oscuro» y los tres de espera, sin los habituales.
+  await expect(page.locator(".background-tile")).toHaveCount(4);
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveCount(0);
+  await assertBackgroundPanelFits(page);
+  const file = { name: "Fondo año.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB1sAAAAASUVORK5CYII=", "base64") };
+  const imported = page.getByRole("button", { name: "Fondo año", exact: true });
+  await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await expect(imported).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await expect(imported).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  // El mismo archivo en Habitual es otra copia; el mock devuelve el mismo id.
+  await page.getByRole("button", { name: "Importar imagen o video", exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await expect(imported).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".background-tile")).toHaveCount(31);
+  page.on("dialog", (dialog) => dialog.accept());
+  // Borrarlo en Habitual no lo quita de En espera ni cambia su selección.
+  await page.getByRole("button", { name: "Eliminar Fondo año", exact: true }).click();
+  await expect(imported).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await expect(imported).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Eliminar Fondo año", exact: true }).click();
+  await expect(imported).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Fondo oscuro", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
+  expect(calls.filter(({ command }) => command === "list_background_images").map(({ args }) => args.library).sort()).toEqual(["background", "standby"]);
+  expect(calls.filter(({ command }) => command === "save_background_image").map(({ options }) => options.headers["x-maski-library"])).toEqual(["standby", "background"]);
+  expect(calls.filter(({ command }) => command === "delete_background_image").map(({ args }) => args)).toEqual([
+    { backgroundId: "bg-imported", library: "background" }, { backgroundId: "bg-imported", library: "standby" },
+  ]);
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "set_processing_options").at(-1)?.args.options))
+    .toMatchObject({ backgroundId: "bg-0", standbyBackgroundId: null });
+});
+
+test("un fondo de espera que no está en su biblioteca se trata como inexistente", async ({ page }) => {
+  // Un id de la biblioteca habitual guardado como fondo de espera.
+  await mockTauri(page, { profile: { standbyBackgroundId: "bg-3" } });
+  await page.addInitScript(() => { window.__MASKI_TEST__.missingStandby = "bg-3"; });
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toHaveText("No se pudo abrir el fondo: No existe el archivo o el directorio (os error 2)");
+  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await expect(page.locator(".background-tile")).toHaveCount(4);
+  await expect(page.locator('.background-item[aria-pressed="true"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Espera 0", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Espera 0", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("la vista previa conserva el frame anterior hasta decodificar el siguiente y descarta cargas ocultas", async ({ page }) => {
@@ -1158,7 +1236,11 @@ test("los subpaneles conservan calidad y espejo independientes con opciones visi
   await page.getByRole("tab", { name: "Habitual", exact: true }).click();
   await expect(mirror).toHaveAttribute("aria-pressed", "false");
   await mirror.click();
-  await page.getByTitle("Parque", { exact: true }).click();
+  // El video de espera no está en Habitual: se importa otra copia.
+  await expect(page.getByTitle("Parque", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Importar imagen o video", exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
+  await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(quality).toHaveValue("auto");
   await assertBackgroundPanelFits(page);
   await quality.selectOption("1080");
