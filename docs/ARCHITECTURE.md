@@ -338,8 +338,15 @@ importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
   sostener los FPS de salida.
 - **Métricas**: «captura» es el intervalo entre frames recibidos y
   «decodificación», la espera de adquisición, la importación y la lectura.
-- **Ritmo y coste**: veadotube marca el ritmo. El servicio compone y publica
-  cada frame al llegar; su reloj de FPS sólo cuenta sin señal o en pausa. A
+- **Ritmo y coste**: veadotube marca el ritmo hasta los FPS de salida. Si va
+  más rápido («sincronizado» sigue la frecuencia del monitor), `FrameGate`
+  sólo deja leer los frames que tocan: el plazo avanza un intervalo por frame
+  leído, con un margen de un cuarto de intervalo para el jitter y sin quedar
+  más de ⅛ por detrás del último (sin ráfagas tras una pausa); a 60, 75 o
+  144 Hz salen 30 FPS. Los demás se liberan sin leerlos de la GPU y cuentan
+  como recibidos («captura» mide el intervalo entre todos los recibidos). El
+  servicio compone y publica cada frame leído al llegar; su reloj de FPS sólo
+  cuenta sin señal o en pausa. A
   1280×720/30 con veadotube mini 2.2 (prueba ignorada
   `sustains_the_veadotube_avatar_for_thirty_minutes`, 30 min): 30 FPS, el
   49 % de un núcleo (12 hilos de rayon con ~3 % cada uno en composición y

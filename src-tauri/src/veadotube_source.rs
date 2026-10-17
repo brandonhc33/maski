@@ -169,11 +169,13 @@ pub(crate) struct VeadotubeSource {
 }
 
 impl VeadotubeSource {
+    /// `fps` son los de la salida: no se leen más frames que esos.
     /// `metrics` recibe el intervalo entre frames (captura) y el coste de
     /// importarlos y leerlos (decodificación).
     pub(crate) fn start(
         config: VeadotubeConfig,
         size: (u32, u32),
+        fps: u32,
         metrics: Option<SharedStageMetrics>,
     ) -> Self {
         let (frames_tx, frames) = mpsc::sync_channel(1);
@@ -189,7 +191,15 @@ impl VeadotubeSource {
         let thread = thread::Builder::new()
             .name("maski-veadotube".into())
             .spawn(move || {
-                if let Err(error) = run(config, size, frames_tx, &thread_status, metrics, quit_rx) {
+                if let Err(error) = run(
+                    config,
+                    size,
+                    fps,
+                    frames_tx,
+                    &thread_status,
+                    metrics,
+                    quit_rx,
+                ) {
                     crate::diagnostics::record_error(&format!("veadotube: {error}"));
                     thread_status.set_state(VeadotubeState::Unavailable(error));
                 }
@@ -347,9 +357,41 @@ struct Negotiated {
     modifier: Option<u64>,
 }
 
+/// Decide qué frames se leen para no pasar de los FPS de salida cuando
+/// veadotube va más rápido («sincronizado» sigue la frecuencia del monitor).
+struct FrameGate {
+    interval: Duration,
+    next_due: Option<Instant>,
+}
+
+impl FrameGate {
+    fn new(fps: u32) -> Self {
+        Self {
+            interval: Duration::from_secs_f64(1.0 / f64::from(fps.max(1))),
+            next_due: None,
+        }
+    }
+
+    /// Admite el frame que llega en `arrived` si toca, con un margen de un
+    /// cuarto de intervalo para el jitter. El plazo avanza un intervalo por
+    /// frame admitido (a 75 Hz sale una media de 30 FPS) pero nunca queda
+    /// más de ⅛ de intervalo por detrás del frame admitido: tras una pausa o
+    /// con veadotube más lento no pasan ráfagas.
+    fn admit(&mut self, arrived: Instant) -> bool {
+        let margin = self.interval / 4;
+        if self.next_due.is_some_and(|due| arrived + margin < due) {
+            return false;
+        }
+        let next = self.next_due.unwrap_or(arrived) + self.interval;
+        self.next_due = Some(next.max(arrived + self.interval - margin / 2));
+        true
+    }
+}
+
 /// Estado del consumidor; sólo vive en el hilo de PipeWire.
 struct Consumer {
     size: (u32, u32),
+    gate: FrameGate,
     gpu: Option<(GpuImporter, DrmDevice)>,
     syncs: HashMap<u64, (Syncobj, Syncobj)>,
     format: Option<Negotiated>,
@@ -367,6 +409,7 @@ struct Consumer {
 fn run(
     config: VeadotubeConfig,
     size: (u32, u32),
+    fps: u32,
     frames_tx: SyncSender<Arc<Vec<u8>>>,
     status: &Arc<SharedStatus>,
     metrics: Option<SharedStageMetrics>,
@@ -400,6 +443,7 @@ fn run(
     let formats = format_pods(gpu.as_ref().map(|(importer, _)| importer));
     let consumer = Rc::new(RefCell::new(Consumer {
         size,
+        gate: FrameGate::new(fps),
         gpu,
         syncs: HashMap::new(),
         format: None,
@@ -801,6 +845,14 @@ impl Consumer {
             record_stage(metrics, Stage::Capture, arrived - previous);
         }
         self.last_arrival = Some(arrived);
+        // Por encima de los FPS de salida, el frame se libera sin leerlo y
+        // sólo cuenta como recibido; los leídos mantienen la señal.
+        if !self.gate.admit(arrived) {
+            self.status.frames.fetch_add(1, Ordering::AcqRel);
+            // SAFETY: lo garantiza quien llama.
+            unsafe { self.release_unread(buffer) };
+            return;
+        }
         // SAFETY: lo garantiza quien llama.
         let timeline = unsafe { self.timeline(buffer) };
         if let Some((key, timeline)) = timeline {
@@ -1235,6 +1287,63 @@ pub(crate) mod tests {
         }
     }
 
+    /// Milisegundos de los frames que admite un `FrameGate` de 30 FPS.
+    fn admitted(arrivals: impl IntoIterator<Item = f64>) -> Vec<f64> {
+        let start = Instant::now();
+        let mut gate = FrameGate::new(30);
+        arrivals
+            .into_iter()
+            .filter(|ms| gate.admit(start + Duration::from_secs_f64(ms / 1000.0)))
+            .collect()
+    }
+
+    /// Llegadas a `hz` durante `seconds` desde `from_ms`.
+    fn every(hz: f64, seconds: f64, from_ms: f64) -> Vec<f64> {
+        (0..(hz * seconds) as usize)
+            .map(|frame| from_ms + frame as f64 * 1000.0 / hz)
+            .collect()
+    }
+
+    fn shortest_gap(frames: &[f64]) -> f64 {
+        frames
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn caps_a_faster_veadotube_at_the_output_fps() {
+        // «Sincronizado» sigue la frecuencia del monitor.
+        for hz in [60.0, 75.0, 144.0] {
+            let frames = admitted(every(hz, 10.0, 0.0));
+            assert!(
+                (299..=301).contains(&frames.len()),
+                "{hz} Hz: {} frames en 10 s",
+                frames.len()
+            );
+            assert!(shortest_gap(&frames) >= 25.0, "{hz} Hz: {frames:?}");
+        }
+        // Tras 2 s sin frames, sin ráfaga al volver.
+        let mut arrivals = every(60.0, 1.0, 0.0);
+        arrivals.extend(every(60.0, 1.0, 3000.0));
+        let frames = admitted(arrivals);
+        assert_eq!(frames.iter().filter(|ms| **ms >= 3000.0).count(), 30);
+        assert!(shortest_gap(&frames) >= 33.0, "{frames:?}");
+    }
+
+    #[test]
+    fn admits_every_frame_at_or_below_the_output_fps() {
+        // 30 FPS con hasta 3 ms de jitter y 20 FPS (minimizado).
+        let jitter = [3.0, -3.0, 2.0, -2.0, 1.0, -1.0, 3.0, 0.0];
+        let arrivals = every(30.0, 10.0, 0.0)
+            .into_iter()
+            .zip(jitter.iter().cycle())
+            .map(|(ms, jitter)| ms + jitter)
+            .collect::<Vec<_>>();
+        assert_eq!(admitted(arrivals).len(), 300);
+        assert_eq!(admitted(every(20.0, 10.0, 0.0)).len(), 200);
+    }
+
     #[test]
     fn reads_shared_memory_in_any_byte_order_and_fits_the_whole_canvas() {
         let mut scratch = (Vec::new(), Vec::new(), RgbaResizer::default());
@@ -1517,6 +1626,7 @@ pub(crate) mod tests {
                 instances_directory: Some(directory.0.clone()),
             },
             (64, 36),
+            30,
             None,
         );
         let VeadotubePoll::Frame(frame) =
@@ -1584,6 +1694,7 @@ pub(crate) mod tests {
                 ..VeadotubeConfig::default()
             },
             (1280, 720),
+            30,
             None,
         );
         let VeadotubePoll::Frame(frame) =

@@ -259,6 +259,7 @@ impl ActiveSource {
             SourceConfig::Veadotube(veadotube) => Self::Veadotube(VeadotubeSource::start(
                 veadotube,
                 (format.0, format.1),
+                format.2,
                 Some(context.metrics),
             )),
         })

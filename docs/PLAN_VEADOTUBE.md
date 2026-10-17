@@ -10,7 +10,8 @@ V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). V4
 hecha: V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube), V4.3
 (latencia voz → frame), V4.4 (cámara frente a `dbd20b4`) y V4.5
 (documentación). Criterios cumplidos salvo el de la versión completa de
-veadotube, que sigue en acceso anticipado (sección 6).
+veadotube, que sigue en acceso anticipado (sección 6). En V5 (cierre), V5.1
+(salida limitada a los FPS elegidos) hecha. Siguiente: V5.2.
 
 ## 1. Decisión
 
@@ -176,6 +177,7 @@ y la sincronización explícita).
 | V2 ✔ | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Hecha: avatar en la cámara virtual sin webcam; [validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md). |
 | V3 ✔ | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Hecha: expresiones desde Maski, guardadas por perfil. |
 | V4 ✔ | Abrir veadotube desde Maski (opcional; descartado en V4), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Hecha: criterios cumplidos salvo la versión completa, sin probar (sección 6). |
+| V5 | Cierre tras la revisión del usuario: salida a los FPS elegidos, selector «Origen», fusionar en `main` y subir. | 1 | |
 
 **Resultado de V1** (14 y 15-10-2026): `dbd20b4` en un worktree frente al
 código de V1, soaks de 40 s alternados en orden ABBA en las variantes sin
@@ -625,6 +627,35 @@ verificadas el mismo día (`pipewire` 0.10.1, `tungstenite` 0.30.0,
 sigue en 2.2 y la guía de veadotube confirma la opción «PipeWire server»).
 ROADMAP: el hito 6 al día, con la versión completa pendiente. No toca
 código: sin soak.
+
+### V5 por puntos (cierre)
+
+Decisiones del usuario del 17-10-2026, al revisar Maski con su veadotube: los
+extras de V3 se quedan; menos pruebas (unitarias y comprobaciones cortas, sin
+soaks ni mediciones largas salvo que se pidan); la salida no pasa de los FPS
+elegidos aunque veadotube vaya más rápido; el selector «Cámara» de abajo pasa
+a ser «Origen» (las webcams y veadotube) y la pestaña «Cámara» se llama
+«Origen» y sólo muestra las opciones del origen elegido; y al terminar se
+fusiona en `main` y se sube.
+
+| Punto | Contenido | Estado |
+| --- | --- | --- |
+| V5.1 | Salida limitada a los FPS elegidos con la fuente veadotube. | ✔ |
+| V5.2 | Selector «Origen» abajo y pestaña «Origen» con sólo las opciones del origen elegido. | |
+| V5.3 | Fusionar `veadotube` (que incluye `mejoras/plan`) en `main` y subirlo. | |
+
+**Resultado de V5.1** (17-10-2026): en la captura del usuario el pie marcaba
+60 FPS: su veadotube va en «sincronizado» (`frameRate: -1`) y el servicio
+publicaba cada frame al llegar, 60 por segundo en una cámara virtual de 30.
+Ahora `VeadotubeSource` recibe los FPS de salida y `FrameGate` decide qué
+frames se leen (descrito en ARCHITECTURE, «Fuente veadotube»); los demás se
+liberan sin leerlos de la GPU y cuentan como recibidos, así que el aviso de
+menos de 25 FPS y «sin señal» no cambian. Pruebas unitarias: a 60, 75 y
+144 Hz salen 299–301 frames en 10 s y nunca dos a menos de 25 ms; tras 2 s sin
+frames vuelven 30 por segundo sin ráfaga; a 30 FPS con ±3 ms de jitter y a
+20 FPS entran todos (en simulación aguanta hasta ±6 ms). El productor
+sintético (30 FPS) sigue pasando su prueba ignorada. No toca el bucle de la
+cámara: sin soak.
 
 ## 6. Criterios de aceptación
 

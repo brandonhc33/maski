@@ -184,8 +184,9 @@ En veadotube:
    expresiones.
 2. En la visualización elige el fondo «transparente»: con un fondo de color,
    Maski lo avisa.
-3. Elige la frecuencia «limitado a 30»: con «sincronizado» baja a unos 20 FPS
-   si la ventana se minimiza.
+3. Elige la frecuencia «limitado a 30». Con «sincronizado» veadotube dibuja a
+   la frecuencia del monitor (Maski sigue publicando los FPS elegidos) y baja
+   a unos 20 FPS si la ventana se minimiza.
 4. Encuadra allí el avatar. Maski encaja el lienzo completo de la ventana de
    veadotube, centrado, en la salida.
 
