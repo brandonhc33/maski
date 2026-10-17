@@ -220,3 +220,125 @@ Para repetir la comparación CPU de 40 s con un fondo en movimiento, usar
 `MASKI_SOAK_SECONDS=40`, `MASKI_SOAK_CPU=1` y `MASKI_SOAK_PRIORITIZE_FPS=1`.
 Sin vista previa ni consumidor, el fondo se pausa y esa medición sólo ejercita
 la composición del último frame.
+
+## Pruebas ignoradas
+
+Necesitan hardware, PipeWire o tiempo. Se ejecutan una a una con
+`cargo test -p <paquete> <nombre> -- --ignored --nocapture` (con `--release`
+los soaks y las de veadotube). Entre paréntesis, el valor por defecto.
+
+| Prueba | Requisitos | Variables |
+| --- | --- | --- |
+| `maski-linux`: `reads_exclusive_caps_from_the_real_virtual_camera` | v4l2loopback con la cámara virtual de Maski | `MASKI_EXPECT_EXCLUSIVE_CAPS` (`1`: espera `exclusive_caps=1`) |
+| `maski-linux`: `detects_a_real_v4l2_consumer` | v4l2loopback y FFmpeg; ocupa la cámara virtual | `MASKI_VIRTUAL_CAMERA` (`/dev/video10`) |
+| `output::tests::publishes_frames_and_ignores_its_own_descriptor` | v4l2loopback y FFmpeg; ocupa la cámara virtual | `MASKI_VIRTUAL_CAMERA` (`/dev/video10`) |
+| `capture::tests::applies_and_restores_automatic_exposure` | Una webcam libre con exposición automática | — |
+| `pipeline::tests::fp32_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP32, CUDA, cuBLAS y cuDNN | — |
+| `pipeline::tests::fp16_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP16, CUDA, cuBLAS y cuDNN | — |
+| `pipeline::tests::exports_refiner_comparison` | Una webcam; guarda imágenes de la cámara | `MASKI_REFINER_COMPARISON_DIR` (carpeta de salida, obligatoria), `MASKI_REFINER_COMPARISON_FRAMES` (90), `MASKI_SOAK_MODEL`, `MASKI_SOAK_CPU` |
+| `background_video::tests::decodes_with_nvdec_without_software_fallback` | NVIDIA con NVDEC y FFmpeg con CUDA | — |
+| `service::tests::sustains_processed_frames_for_ten_minutes` | Una webcam y v4l2loopback | `MASKI_SOAK_SECONDS` (600), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_MODEL` (`rvm-mobilenetv3-fp32`), `MASKI_SOAK_CPU` (sin CUDA), `MASKI_SOAK_REFINER` (`1` Detalle, `0` Rendimiento; Automática), `MASKI_SOAK_BRIGHTNESS` (`auto` o un porcentaje; sin cambios), `MASKI_SOAK_PRIORITIZE_FPS` (Fluidez), `MASKI_SOAK_TOGGLE_FLUIDITY` (la alterna cada 10 s), `MASKI_SOAK_PREVIEW`, `MASKI_SOAK_BACKGROUND` (imagen o carpeta `.video`; desenfoque), y a los 2 s `MASKI_SOAK_SWAP_MODEL`, `MASKI_SOAK_SWAP_BACKEND` (`cpu` o `cuda`) y `MASKI_SOAK_SWAP_REFINER` |
+| `veadotube_source::tests::receives_a_shared_memory_producer_and_survives_its_restart` | PipeWire; crea un emisor sintético de memoria compartida en el proceso | — |
+| `veadotube_source::tests::receives_a_running_veadotube_through_the_gpu` | veadotube con su servidor PipeWire (instancia aislada) y la GPU | `MASKI_VEADOTUBE_INSTANCES` (`~/.veadotube/instances`), `MASKI_VEADOTUBE_DUMP` (PNG del frame, premultiplicado) |
+| `veadotube_client::tests::follows_a_running_veadotube` | veadotube con su servidor WebSocket (instancia aislada) | `MASKI_VEADOTUBE_INSTANCES`, `MASKI_VEADOTUBE_RESTART` (espera a que se cierre y se vuelva a abrir veadotube) |
+| `service::tests::switches_sources_without_closing_the_virtual_camera` | Una webcam, v4l2loopback, PipeWire y FFmpeg; lee la cámara virtual | `MASKI_VEADOTUBE_INSTANCES` (sin ella, un emisor sintético), `MASKI_OUTPUT_DUMP` (frame publicado sobre un fondo claro), `MASKI_VEADOTUBE_RESTART` |
+| `service::tests::sustains_the_veadotube_avatar_for_thirty_minutes` | veadotube (instancia aislada), v4l2loopback y FFmpeg; lee la cámara virtual todo el soak | `MASKI_VEADOTUBE_INSTANCES`, `MASKI_SOAK_SECONDS` (1800), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_BACKGROUND`, `MASKI_SOAK_PREVIEW` |
+| `service::tests::measures_voice_to_virtual_camera_latency` | veadotube (instancia aislada) oyendo una fuente virtual con reloj, v4l2loopback y ráfagas de audio en esa fuente | `MASKI_VEADOTUBE_INSTANCES`, `MASKI_VOICE_SOURCE` (`maski-sin-microfono`), `MASKI_VOICE_SECONDS` (55), `MASKI_VOICE_QUANTUM` (256) |
+
+Las que leen la cámara virtual fallan si una llamada la está usando
+(v4l2loopback 0.15.4 sólo admite un lector en streaming): comprobar antes que
+nadie usa `/dev/video0` ni `/dev/video10`. Los soaks se ejecutan
+desacoplados (`setsid nohup`) y sin editar el árbol mientras corren: el
+editor lanza `cargo check` y puede recompilar dentro de la medición.
+
+## Fuente veadotube
+
+Pruebas de [`PLAN_VEADOTUBE.md`](PLAN_VEADOTUBE.md) con veadotube mini 2.2
+(zip de itch.io). Nunca con la instancia ni la configuración del usuario
+(`~/.veadotube`): siempre con una **instancia aislada**.
+
+### Instancia aislada
+
+1. `HOME=/tmp/maski-v2/home` con una copia de `~/.veadotube/data/mini`. En
+   `data.yaml`: `background: transparent`, `frameServer: true`,
+   `websocket: true`, `micName: 'maski-sin-microfono'` y
+   `windowName: 'veadotube de PRUEBA de Maski (no usar)'`; en `window.yaml`:
+   `frameRate: 30`, `size: [960, 540]` y `maximized: false`. `/tmp` se vacía
+   al reiniciar: recrearla. Revisar `micName` antes de cada prueba.
+2. Su ventana aparece en el escritorio: avisar antes de una prueba larga para
+   que nadie la use ni la cierre.
+3. **Micrófono**: con un `micName` inexistente, SDL abre el micrófono
+   predeterminado (el real). Antes de lanzarla, crear con
+   `pw-loopback -m '[ MONO ]' -g pipewire.dummy` la entrada
+   `maski-voz-entrada` (`media.class=Audio/Sink`) y la fuente
+   `maski-sin-microfono` (`media.class=Audio/Source`, con `node.description`
+   igual al `micName`), las dos con `priority.session=0` y
+   `priority.driver=0`. SDL elige por `node.description` y sólo enumera
+   `Audio/Source` exacta (no `Audio/Source/Virtual`); un null-sink con esa
+   clase no tiene puertos y bloquea a SDL ~12 s. El grupo `pipewire.dummy` le
+   da el reloj del sistema: sin él, con Maski leyendo el video, la cadena
+   sigue al nodo de video de veadotube, que avanza 1024 muestras por frame (el
+   64 % del tiempo real).
+4. Lanzarla con ese `HOME` y comprobar en su registro
+   (`.veadotube/logs`, `sdl/audio … opening stream`) que SDL abrió
+   `maski-sin-microfono`, y con `pw-link -l` que su captura («SDL
+   Application») sólo enlaza esa fuente; si no, cerrarla. No mover streams de
+   SDL con `pw-metadata`: WirePlumber guardaría el destino para toda «SDL
+   Application», también la veadotube del usuario.
+5. Cerrarla entre pruebas con SIGTERM sólo al PID de `veadotube-mini` cuyo
+   `/proc/PID/environ` tenga ese `HOME` (al cerrarse borra su archivo de
+   instancia; `pgrep -f` también encuentra el propio shell), y quitar el
+   loopback.
+
+Las pruebas reciben
+`MASKI_VEADOTUBE_INSTANCES=/tmp/maski-v2/home/.veadotube/instances`. Los
+scripts que siguen estos pasos están fuera del repositorio: un envoltorio
+que cancela si `/dev/video10` está en uso o ya hay una aislada, monta el
+micrófono, lanza la instancia, ejecuta la orden y al salir lo cierra todo; un
+script que la cierra y la reabre al ver «reinicia veadotube ahora» (para
+`MASKI_VEADOTUBE_RESTART`), y otro que reproduce las ráfagas de la prueba de
+voz.
+
+### Audio de prueba
+
+Nunca por los altavoces. `pw-play --target <fuente>` no enlaza con una fuente
+y WirePlumber lo manda al altavoz. Para la prueba de voz:
+
+1. Esperar a «reproduce las ráfagas ahora» en su salida. `pw-play --target 0`
+   (no se enlaza solo) con un WAV que empieza con 2 s de silencio; durante
+   ese silencio, enlazarlo con `pw-link` sólo a `maski-voz-entrada` y cortarlo
+   si aparece cualquier otro enlace.
+2. Vigilar los enlaces durante toda la reproducción y cortarla si la prueba
+   termina: al salir se quita el loopback y `pw-play` no puede quedar vivo
+   sin su destino.
+3. Probar siempre antes con el mismo WAV en silencio y revisar `pw-link -l`.
+
+Las ráfagas de V4.3: 18 de 350 ms de onda cuadrada de 220 Hz (amplitud 0,8)
+separadas 1,6–2,6 s tras 2 s de silencio (47,9 s). La prueba falla si la
+fuente no va a 48 kHz (±2 %), es decir, si le falta el reloj.
+
+### Comparación de la fuente cámara
+
+Frente a otro commit, soaks de 40 s (`MASKI_SOAK_SECONDS=40`) en orden ABBA
+en las variantes sin Fluidez, con Fluidez
+(`MASKI_SOAK_PRIORITIZE_FPS=1`) y con Fluidez, fondo de video y vista previa
+(`MASKI_SOAK_PREVIEW=1`, `MASKI_SOAK_BACKGROUND=<carpeta .video>`). El
+commit anterior va en un worktree en `/tmp` con `dist/` y
+`models/rvm_mobilenetv3_fp32.onnx` copiados (en las pruebas el modelo se
+busca junto al repositorio) y, como `/tmp` es tmpfs, el `target` en disco
+(`.cargo/config.toml` con `target-dir`). Compilar los dos árboles con la
+orden del soak y `--no-run` hasta que ninguno muestre `Compiling`. Con poca
+luz y sin Fluidez la webcam da menos de 27 FPS y la prueba falla su umbral en
+los dos árboles; la CPU por hilo de esa variante no vale.
+
+### Pendiente manual
+
+- El submenú **Fuente** de la bandeja (Cámara · veadotube, marcado el
+  actual, guarda la elección en el perfil activo) no se probó en el
+  escritorio: la lógica tiene pruebas en Rust, pero no se abrió la interfaz
+  de Maski en la sesión del usuario.
+- En una llamada real (Meet, Discord o Zoom): cambiar Cámara ↔ veadotube con
+  la llamada abierta, elegir expresiones, aplicar un perfil con veadotube e
+  iniciar sin webcam conectada.
+- La versión completa de veadotube (en acceso anticipado el 17-10-2026): el
+  descubrimiento y el cliente son genéricos, pero no se ha probado.

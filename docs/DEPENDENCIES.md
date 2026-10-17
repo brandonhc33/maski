@@ -24,6 +24,11 @@
 - `nix` 0.30 (MIT) con `inotify` en `maski-linux` y `event` y `poll` en la
   app (`eventfd` y `poll` del cliente de veadotube). Hay una 0.31; se sigue
   con la misma versión en los dos crates para no compilar dos.
+- Verificado en crates.io el 17-10-2026: `pipewire` 0.10.1, `tungstenite`
+  0.30.0, `libloading` 0.9.0 y `v4l` 0.14.0 siguen siendo las últimas; de
+  `nix`, la 0.31.3. Las pruebas ignoradas de veadotube no añaden
+  dependencias: usan `pipewire` (captura de audio) y `v4l` (lector de la
+  cámara virtual).
 - FFmpeg opcional como respaldo si falla la captura directa o para formatos
   distintos de MJPEG/YUYV.
 - `v4l2loopback` como módulo externo del kernel.
@@ -48,4 +53,11 @@
   `EGL_EXT_image_dma_buf_import_modifiers` y `EGL_KHR_surfaceless_context`, y
   un nodo `/dev/dri/renderD*` con syncobj timeline. Se cargan en ejecución: si
   faltan, sólo esa fuente deja de estar disponible.
+- veadotube mini 2.2 o posterior (opcional; la última el 17-10-2026), de
+  [itch.io](https://olmewe.itch.io/veadotube-mini). Lo instala el usuario:
+  Maski no lo distribuye (código cerrado, con sus propios términos) ni lo
+  abre. Necesita su opción **PipeWire server** (PipeWire 1.2 o posterior),
+  el fondo «transparente», «limitado a 30» y, para las expresiones, su
+  servidor WebSocket. La versión completa de veadotube sigue en acceso
+  anticipado y no se ha probado.
 - Driver NVIDIA, CUDA Toolkit, cuBLAS y cuDNN sólo para aceleración GPU.

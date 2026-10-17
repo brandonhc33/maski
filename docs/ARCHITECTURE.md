@@ -338,6 +338,20 @@ importador EGL y los syncobj. Nunca abre la webcam ni carga modelos.
   sostener los FPS de salida.
 - **Métricas**: «captura» es el intervalo entre frames recibidos y
   «decodificación», la espera de adquisición, la importación y la lectura.
+- **Ritmo y coste**: veadotube marca el ritmo. El servicio compone y publica
+  cada frame al llegar; su reloj de FPS sólo cuenta sin señal o en pausa. A
+  1280×720/30 con veadotube mini 2.2 (prueba ignorada
+  `sustains_the_veadotube_avatar_for_thirty_minutes`, 30 min): 30 FPS, el
+  49 % de un núcleo (12 hilos de rayon con ~3 % cada uno en composición y
+  conversión, `maski-veadotube` 5,8 % y `maski-output` 3,3 %) y el RSS
+  estable; p50 de decodificación 2,0, composición 1,6, conversión 0,4 y
+  escritura 0,2 ms.
+- **Latencia**: de la voz al frame en la cámara virtual, p50 56,5 ms con
+  cuanto 256 y 63,2 ms con el habitual de 1024 (prueba ignorada
+  `measures_voice_to_virtual_camera_latency`). Casi todo es de veadotube (su
+  captura por SDL en bloques de 23 ms y su frame a 30 FPS): los ~4 ms de
+  Maski no se distinguen de los 57 ms que tarda el frame en llegar a
+  PipeWire.
 
 ## Cliente de veadotube
 

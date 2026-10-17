@@ -8,6 +8,7 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
 > Estado: el pipeline nativo captura por V4L2 directo, segmenta con ONNX Runtime,
 > compone los fondos y escribe el resultado procesado en la cámara virtual.
+> En lugar de la webcam también puede publicar el avatar de veadotube.
 
 ## Lo que contiene este proyecto
 
@@ -28,6 +29,9 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   deja de entregar cuadros; la segmentación queda en pausa. La captura física
   sigue abierta para poder volver de inmediato. **Detener** detiene
   la salida por completo; **Salir** detiene la cámara y cierra Maski.
+- Fuente alternativa a la webcam: el avatar de veadotube mini por PipeWire,
+  con sus expresiones elegibles desde Maski, guardado por perfil y
+  intercambiable en vivo (ver [Avatar con veadotube](#avatar-con-veadotube)).
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
@@ -81,6 +85,10 @@ Conversión RGB24 o YUYV
    ↓
 Meet / Discord / Zoom / navegador / grabador
 ```
+
+Con la fuente veadotube no hay captura, inferencia ni suavizado: el avatar
+llega por PipeWire con alfa (DMA-BUF importado por EGL/GLES y encajado en la
+GPU) y entra directamente en el compositor.
 
 ## Inicio rápido en CachyOS
 
@@ -160,6 +168,52 @@ y color. Sin máscara, el compositor publica únicamente el fondo elegido.
 FFmpeg es opcional para iniciar: la captura MJPEG/YUYV y la salida usan V4L2
 directamente. Si la cámara necesita el respaldo, Maski avisa cuando FFmpeg no
 está instalado o no está en `PATH`.
+
+## Avatar con veadotube
+
+Maski puede publicar en la cámara virtual el avatar de
+[veadotube mini](https://olmewe.itch.io/veadotube-mini) 2.2 o posterior en
+lugar de la webcam. veadotube no viene con Maski y Maski no lo abre:
+instálalo aparte y ábrelo cuando quieras, que Maski lo detecta. Maski sólo es
+compatible con veadotube y no está asociado a sus autores.
+
+En veadotube:
+
+1. En los ajustes del programa activa **PipeWire server** (necesita
+   PipeWire 1.2 o posterior) y su servidor WebSocket, que Maski usa para las
+   expresiones.
+2. En la visualización elige el fondo «transparente»: con un fondo de color,
+   Maski lo avisa.
+3. Elige la frecuencia «limitado a 30»: con «sincronizado» baja a unos 20 FPS
+   si la ventana se minimiza.
+4. Encuadra allí el avatar. Maski encaja el lienzo completo de la ventana de
+   veadotube, centrado, en la salida.
+
+En Maski:
+
+- **Cámara → Origen del video**: elige «veadotube». Con la cámara en marcha
+  cambia en vivo, sin cortar la cámara virtual de la llamada. Con veadotube
+  no se abre la webcam ni se carga el modelo, y se puede iniciar sin webcam
+  conectada.
+- **Expresión**: bajo el selector aparecen las miniaturas de los estados del
+  avatar; un clic cambia la expresión en veadotube (unos 100 ms).
+- **Perfiles**: cada perfil guarda su fuente y la última expresión elegida en
+  la cuadrícula. Al aplicarlo cambia de fuente y pone esa expresión si existe
+  en el avatar; si no existe lo avisa y el perfil la conserva. Los perfiles
+  siguen ligados a una webcam: sin ninguna conectada, la fuente se elige en
+  cada sesión.
+- **Bandeja**: el submenú **Fuente** (Cámara · veadotube) cambia de fuente y
+  guarda la elección en el perfil activo.
+- Con veadotube cerrado se publica el fondo de espera con «veadotube no está
+  abierto», y al volver a abrirlo Maski se reconecta solo. Con varias
+  instancias abiertas usa la más reciente.
+- Al avatar no se le aplican el brillo de la webcam, el brillo y contraste de
+  imagen ni Fluidez, y «Desenfoque» usa el fondo de espera. Los espejos sí se
+  aplican.
+
+Medido con veadotube mini 2.2: 1280×720 a 30 FPS durante 30 minutos con
+cerca de medio núcleo de CPU, y unos 57–63 ms desde la voz hasta el frame en
+la cámara virtual, casi todo de veadotube.
 
 ## Comandos útiles
 
@@ -277,7 +331,7 @@ maski/
 ├── src-tauri/              # Aplicación Tauri y comandos Rust
 ├── crates/
 │   ├── maski-core/         # Frames, máscaras y trait de segmentación
-│   └── maski-linux/        # Detección V4L2, CUDA y loopback
+│   └── maski-linux/        # V4L2, CUDA, loopback e importación DMA-BUF
 ├── models/                 # Pesos locales ignorados por Git
 ├── scripts/                # Setup, diagnóstico y cámara virtual
 ├── docs/                   # Arquitectura y decisiones técnicas
@@ -286,7 +340,8 @@ maski/
 
 ## Próximo paso de desarrollo
 
-Consulta [`docs/PLAN_MEJORAS.md`](docs/PLAN_MEJORAS.md) para las fases en curso y
+Consulta [`docs/PLAN_MEJORAS.md`](docs/PLAN_MEJORAS.md) para las fases en curso,
+[`docs/PLAN_VEADOTUBE.md`](docs/PLAN_VEADOTUBE.md) para la fuente veadotube y
 [`docs/ROADMAP.md`](docs/ROADMAP.md) para el estado del producto.
 
 ## Licencia

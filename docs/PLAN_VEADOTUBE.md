@@ -6,10 +6,11 @@ hecha (servicio de salida en `service.rs` y fuente de cámara en
 `camera_source.rs`, sin regresiones medibles). V2 hecha (composición del
 avatar, importación EGL/GLES, `VeadotubeSource`, cambio de fuente en caliente
 y validación con veadotube mini real). V3 hecha: V3.1 (`VeadotubeClient`),
-V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). En V4,
-V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube), V4.3
-(latencia voz → frame) y V4.4 (cámara frente a `dbd20b4`) hechas.
-Siguiente: V4.5.
+V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). V4
+hecha: V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube), V4.3
+(latencia voz → frame), V4.4 (cámara frente a `dbd20b4`) y V4.5
+(documentación). Criterios cumplidos salvo el de la versión completa de
+veadotube, que sigue en acceso anticipado (sección 6).
 
 ## 1. Decisión
 
@@ -174,7 +175,7 @@ y la sincronización explícita).
 | V1 ✔ | Servicio de salida independiente de la fuente: terminar y medir el trabajo sin confirmar. | 3–5 | Hecha: [validation/2026-10-14-output-service.md](validation/2026-10-14-output-service.md); cámara sin regresiones medibles. |
 | V2 ✔ | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Hecha: avatar en la cámara virtual sin webcam; [validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md). |
 | V3 ✔ | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Hecha: expresiones desde Maski, guardadas por perfil. |
-| V4 | Abrir veadotube desde Maski (opcional; descartado en V4), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Criterios cumplidos. |
+| V4 ✔ | Abrir veadotube desde Maski (opcional; descartado en V4), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Hecha: criterios cumplidos salvo la versión completa, sin probar (sección 6). |
 
 **Resultado de V1** (14 y 15-10-2026): `dbd20b4` en un worktree frente al
 código de V1, soaks de 40 s alternados en orden ABBA en las variantes sin
@@ -502,7 +503,7 @@ una fuente virtual silenciosa que se quita al terminar.
 | V4.2 | Soak de 30 min con veadotube real (instancia aislada): 720p30 en un lector de la cámara virtual, sin descriptor de la webcam ni hilo de inferencia, RSS y CPU estables y latencias por etapa. | ✔ |
 | V4.3 | Latencia voz → frame de extremo a extremo (ráfaga en una fuente virtual → lector de `/dev/video10`), sin sonido por los altavoces. | ✔ |
 | V4.4 | Fuente cámara frente a `dbd20b4`: soaks ABBA de 40 s en las variantes de V1. | ✔ |
-| V4.5 | Documentación: README, ARCHITECTURE, TEST_PLAN (todas las pruebas ignoradas con sus variables) y DEPENDENCIES; criterios de aceptación cerrados. | |
+| V4.5 | Documentación: README, ARCHITECTURE, TEST_PLAN (todas las pruebas ignoradas con sus variables) y DEPENDENCIES; criterios de aceptación cerrados. | ✔ |
 
 **Resultado de V4.1** (16-10-2026): con la fuente veadotube, «Iniciar cámara»
 ya no exige una webcam; Rust no la valida con esa fuente (ya era así) y
@@ -609,15 +610,46 @@ Sin regresiones medibles de la fuente cámara frente a `dbd20b4`; con Fluidez
 la CPU del proceso sale 3–4 puntos más baja en el árbol nuevo, en las dos
 rondas.
 
+**Resultado de V4.5** (17-10-2026): documentación al día. README: sección
+«Avatar con veadotube» (qué configurar en veadotube, origen del video,
+expresiones, perfiles con fuente y expresión, submenú «Fuente» de la
+bandeja, iniciar sin webcam y lo que no se aplica al avatar) y el camino del
+avatar en la arquitectura. ARCHITECTURE: ritmo, coste y latencia de la fuente
+veadotube. TEST_PLAN: las 15 pruebas ignoradas con sus requisitos y
+variables, el procedimiento de la instancia aislada (con el micrófono virtual
+y su reloj), el audio de prueba sin altavoces, la comparación ABBA y lo que
+queda manual (el submenú de la bandeja no se probó en el escritorio).
+DEPENDENCIES: veadotube mini como aplicación externa y las versiones
+verificadas el mismo día (`pipewire` 0.10.1, `tungstenite` 0.30.0,
+`libloading` 0.9.0 y `v4l` 0.14.0 siguen siendo las últimas; veadotube mini
+sigue en 2.2 y la guía de veadotube confirma la opción «PipeWire server»).
+ROADMAP: el hito 6 al día, con la versión completa pendiente. No toca
+código: sin soak.
+
 ## 6. Criterios de aceptación
 
-- Con fuente veadotube: 720p30 sostenido, ningún descriptor hacia la webcam,
-  ninguna sesión ONNX, bordes sin halo y expresión cambiada desde Maski.
-- Cambio Cámara ↔ veadotube sin que la llamada pierda la cámara.
-- veadotube cerrado o reiniciado: Maski lo indica y se reconecta solo.
-- Fuente cámara sin regresiones medibles frente a `dbd20b4`.
-- La versión completa de veadotube, cuando esté disponible, funciona sin
-  cambios o con cambios acotados al descubrimiento de nodos.
+Revisados el 17-10-2026 (V4.5):
+
+- ✔ Con fuente veadotube: 720p30 sostenido (30 min en V4.2), ningún
+  descriptor hacia la webcam ni sesión ONNX (V2.4, V2.5 y cada 30 s del soak
+  de V4.2), bordes sin halo (prueba golden de V2.1 y los 6 563 píxeles
+  semitransparentes de V2.5) y expresión cambiada desde Maski (V3.1–V3.3,
+  `set` → aviso en ~100 ms).
+- ✔ Cambio Cámara ↔ veadotube sin que la llamada pierda la cámara: el mismo
+  descriptor de salida y FFmpeg leyendo durante todo el recorrido (V2.4 y
+  V2.5).
+- ✔ veadotube cerrado o reiniciado: fondo de espera con «veadotube no está
+  abierto» y reconexión sola 2,1 s después de relanzarlo (V2.5); las
+  expresiones, en 2,1–2,3 s (V3.1).
+- ✔ Fuente cámara sin regresiones medibles frente a `dbd20b4` (V1 y, con
+  todo V2–V4, V4.4).
+- Abierto: la versión completa de veadotube sigue en acceso anticipado
+  (17-10-2026) y no se ha podido probar. Lo que ya la cubre: la fuente acepta
+  cualquier nodo cuyo `node.name` empiece por `veadotube` y las instancias
+  `veado-…`; el cliente pide `list` y usa los `stateEvents` que haya sin
+  fijar el id `mini` (probado con un servidor falso y una instancia `veado`
+  con otro id de nodo, V3.1), y la cuadrícula agrupa varios nodos por nombre
+  (V3.2).
 
 ## 7. Avatar de prueba
 
