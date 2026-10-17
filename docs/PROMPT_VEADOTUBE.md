@@ -1,5 +1,10 @@
 # Prompt para continuar: avatar desde veadotube
 
+> Plan cerrado el 17-10-2026: V0–V5 hechas y fusionadas en `main` (ver
+> [`PLAN_VEADOTUBE.md`](PLAN_VEADOTUBE.md)). Sólo queda probar veadotube
+> completo cuando deje el acceso anticipado. El texto de abajo es el prompt
+> con el que empezó el trabajo y queda como historia.
+
 Copiar en una sesión nueva desde la raíz de Maski:
 
 ```text

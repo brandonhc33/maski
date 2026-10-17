@@ -10,9 +10,10 @@ V3.2 (expresiones en la pestaña Cámara) y V3.3 (perfiles y bandeja). V4
 hecha: V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube), V4.3
 (latencia voz → frame), V4.4 (cámara frente a `dbd20b4`) y V4.5
 (documentación). Criterios cumplidos salvo el de la versión completa de
-veadotube, que sigue en acceso anticipado (sección 6). En V5 (cierre), V5.1
-(salida limitada a los FPS elegidos) y V5.2 (selector «Origen») hechas.
-Siguiente: V5.3.
+veadotube, que sigue en acceso anticipado (sección 6). V5 (cierre) hecha:
+salida limitada a los FPS elegidos, selector «Origen» y la rama fusionada en
+`main` y subida el 17-10-2026. Plan cerrado; sólo queda probar veadotube
+completo cuando deje el acceso anticipado.
 
 ## 1. Decisión
 
@@ -178,7 +179,7 @@ y la sincronización explícita).
 | V2 ✔ | `VeadotubeSource`: importación EGL/GLES con sincronización explícita, composición premultiplicada, encuadre del lienzo, cambio de fuente en caliente, pérdida de señal y nodo en error. Productor PipeWire sintético para pruebas deterministas (memoria compartida, que la fuente también acepta). | 5–8 | Hecha: avatar en la cámara virtual sin webcam; [validation/2026-10-15-veadotube-source.md](validation/2026-10-15-veadotube-source.md). |
 | V3 ✔ | `VeadotubeClient`, expresiones con miniaturas, perfiles y bandeja. | 3–5 | Hecha: expresiones desde Maski, guardadas por perfil. |
 | V4 ✔ | Abrir veadotube desde Maski (opcional; descartado en V4), soak de 30 min, latencia voz → frame, documentación (README, ARCHITECTURE, TEST_PLAN, DEPENDENCIES). | 2–3 | Hecha: criterios cumplidos salvo la versión completa, sin probar (sección 6). |
-| V5 | Cierre tras la revisión del usuario: salida a los FPS elegidos, selector «Origen», fusionar en `main` y subir. | 1 | |
+| V5 ✔ | Cierre tras la revisión del usuario: salida a los FPS elegidos, selector «Origen», fusionar en `main` y subir. | 1 | Hecha: en `main`. |
 
 **Resultado de V1** (14 y 15-10-2026): `dbd20b4` en un worktree frente al
 código de V1, soaks de 40 s alternados en orden ABBA en las variantes sin
@@ -643,7 +644,7 @@ fusiona en `main` y se sube.
 | --- | --- | --- |
 | V5.1 | Salida limitada a los FPS elegidos con la fuente veadotube. | ✔ |
 | V5.2 | Selector «Origen» abajo y pestaña «Origen» con sólo las opciones del origen elegido. | ✔ |
-| V5.3 | Fusionar `veadotube` (que incluye `mejoras/plan`) en `main` y subirlo. | |
+| V5.3 | Fusionar `veadotube` (que incluye `mejoras/plan`) en `main` y subirlo. | ✔ |
 
 **Resultado de V5.1** (17-10-2026): en la captura del usuario el pie marcaba
 60 FPS: su veadotube va en «sincronizado» (`frameRate: -1`) y el servicio
@@ -674,6 +675,12 @@ Pruebas UI: 37, una nueva (con dos webcams, elegir la que tenía un perfil con
 veadotube la usa como cámara y lo guarda; en marcha la otra webcam queda
 desactivada y veadotube no) y las demás adaptadas. Capturas con el mock
 revisadas, fuera del repositorio. Sin cambios en Rust.
+
+**Resultado de V5.3** (17-10-2026): `veadotube`, que contiene `mejoras/plan`,
+se fusiona en `main` sin commit de fusión (`main` era su ancestro y el
+historial no tiene fusiones) y se sube a `origin`. Antes: ningún archivo de
+más de 500 KB ni secretos en lo que se sube, y `origin/main` sin cambios
+desde el 22-07-2026.
 
 ## 6. Criterios de aceptación
 
