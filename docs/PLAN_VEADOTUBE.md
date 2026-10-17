@@ -11,7 +11,8 @@ hecha: V4.1 (iniciar sin webcam), V4.2 (soak de 30 min con veadotube), V4.3
 (latencia voz → frame), V4.4 (cámara frente a `dbd20b4`) y V4.5
 (documentación). Criterios cumplidos salvo el de la versión completa de
 veadotube, que sigue en acceso anticipado (sección 6). En V5 (cierre), V5.1
-(salida limitada a los FPS elegidos) hecha. Siguiente: V5.2.
+(salida limitada a los FPS elegidos) y V5.2 (selector «Origen») hechas.
+Siguiente: V5.3.
 
 ## 1. Decisión
 
@@ -641,7 +642,7 @@ fusiona en `main` y se sube.
 | Punto | Contenido | Estado |
 | --- | --- | --- |
 | V5.1 | Salida limitada a los FPS elegidos con la fuente veadotube. | ✔ |
-| V5.2 | Selector «Origen» abajo y pestaña «Origen» con sólo las opciones del origen elegido. | |
+| V5.2 | Selector «Origen» abajo y pestaña «Origen» con sólo las opciones del origen elegido. | ✔ |
 | V5.3 | Fusionar `veadotube` (que incluye `mejoras/plan`) en `main` y subirlo. | |
 
 **Resultado de V5.1** (17-10-2026): en la captura del usuario el pie marcaba
@@ -656,6 +657,23 @@ frames vuelven 30 por segundo sin ráfaga; a 30 FPS con ±3 ms de jitter y a
 20 FPS entran todos (en simulación aguanta hasta ±6 ms). El productor
 sintético (30 FPS) sigue pasando su prueba ignorada. No toca el bucle de la
 cámara: sin soak.
+
+**Resultado de V5.2** (17-10-2026): el selector «Cámara» de abajo es ahora
+«Origen» y lista las webcams y «veadotube»: elegir uno fija la fuente y la
+webcam a la vez. En marcha sólo cambia entre la webcam en uso y veadotube (en
+caliente, como antes); cambiar de webcam sigue pidiendo detener. Elegir una
+webcam la usa como fuente aunque su perfil guardara veadotube: `changeCamera`
+sustituye la fuente al aplicar el perfil, que la autoguarda. La pestaña
+«Cámara» se llama «Origen» (`SourceTab`) y sólo muestra las opciones del
+origen elegido: con veadotube, la ayuda, el estado, las expresiones y
+«Espejar avatar»; con la webcam, sus ajustes de imagen y Fluidez (antes
+salían desactivados con veadotube). Con veadotube, bajo el selector se lee
+que resolución y FPS son los de la salida, y la vista previa ya no añade el
+formato de píxel de la webcam. Desaparece el selector «Origen del video».
+Pruebas UI: 37, una nueva (con dos webcams, elegir la que tenía un perfil con
+veadotube la usa como cámara y lo guarda; en marcha la otra webcam queda
+desactivada y veadotube no) y las demás adaptadas. Capturas con el mock
+revisadas, fuera del repositorio. Sin cambios en Rust.
 
 ## 6. Criterios de aceptación
 

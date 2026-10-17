@@ -1,18 +1,18 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { RefreshCw } from "lucide-react";
 import { BackgroundTab } from "./components/BackgroundTab";
-import { CameraTab } from "./components/CameraTab";
 import { CaptureControls } from "./components/CaptureControls";
 import { Preview } from "./components/Preview";
 import { ProfileBar } from "./components/ProfileBar";
 import { SegmentationTab } from "./components/SegmentationTab";
+import { SourceTab } from "./components/SourceTab";
 import { SystemFooter } from "./components/SystemFooter";
 import { WindowControls } from "./components/WindowControls";
 import { useBackgrounds } from "./hooks/useBackgrounds";
 import { useEngine } from "./hooks/useEngine";
 import { useProfiles } from "./hooks/useProfiles";
 
-const tabs = ["Fondo", "Recorte", "Cámara"] as const;
+const tabs = ["Fondo", "Recorte", "Origen"] as const;
 
 function App() {
   const profiles = useProfiles();
@@ -65,7 +65,7 @@ function App() {
         <div id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tabs.indexOf(activeTab)}`} ref={panelRef} className={`panel-scroll ${activeTab === "Fondo" ? "background-panel" : ""}`} tabIndex={0}>
           {activeTab === "Fondo" && <BackgroundTab profiles={profiles} library={library} />}
           {activeTab === "Recorte" && <SegmentationTab profiles={profiles} runtime={runtime} />}
-          {activeTab === "Cámara" && <CameraTab profiles={profiles} runtime={runtime} />}
+          {activeTab === "Origen" && <SourceTab profiles={profiles} runtime={runtime} />}
         </div>
       </aside>
     </div>

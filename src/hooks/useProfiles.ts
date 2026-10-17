@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { deleteProfile, errorMessage, saveProfile, setProcessingOptions } from "../lib/api";
 import { createProcessingOptions } from "../lib/processingOptions";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SystemStatus, VideoDevice } from "../lib/types";
+import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SourceKind, SystemStatus, VideoDevice } from "../lib/types";
 
 export type CameraSettings = { cameraPath: string; resolution: string; fps: string; modelId: string };
 
@@ -118,11 +118,17 @@ export function useProfiles() {
       || (!current.cameraPath && !physical.length) ? current : { ...current, cameraPath: physical[0]?.path ?? "" });
   }, []);
 
-  function changeCamera(cameraPath: string, models: ModelDescriptor[]) {
+  /** `source` sustituye la fuente del perfil de esa cámara; devuelve si se aplicó un perfil. */
+  function changeCamera(cameraPath: string, models: ModelDescriptor[], source?: SourceKind) {
     const preferred = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === cameraPath)
       ?? profiles.find((profile) => profile.cameraPath === cameraPath);
-    if (preferred) applyProfile(preferred, models);
-    else { updateCamera({ cameraPath }); setActiveProfileId(""); }
+    if (preferred) {
+      applyProfile(source ? { ...preferred, source } : preferred, models);
+      return true;
+    }
+    updateCamera({ cameraPath });
+    setActiveProfileId("");
+    return false;
   }
   function changeProfile(profileId: string, models: ModelDescriptor[]) {
     const profile = profiles.find((item) => item.id === profileId);

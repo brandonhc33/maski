@@ -411,7 +411,7 @@ elegir antes de iniciar), y se suelta al volver a la cámara.
 - **Expresión del perfil**: `prefer_state(nodo, estado)` la deja pendiente,
   también sin conexión, hasta que llega la primera lista de estados de ese
   nodo. Entonces manda `set` si existe y no es la actual; si no existe (o no
-  hay ese nodo), la instantánea lo indica y la pestaña Cámara avisa de que no
+  hay ese nodo), la instantánea lo indica y la pestaña Origen avisa de que no
   está en el avatar. Un `set` posterior o otra preferencia la sustituyen y
   `None` la olvida. Se resuelve una sola vez: al reiniciar veadotube (mini 2.2
   vuelve a su primer estado) no se repone, y el aviso se borra al perder la
@@ -449,16 +449,26 @@ PipeWire, conectando, nodo en error (reiniciar veadotube), no disponible,
 sin señal (fondo de espera), fondo «coloreado» en lugar de «transparente» y
 menos de 25 FPS (elegir «limitado a 30»). Con señal y sin esos problemas
 muestra el de la conexión: «Avatar publicado en … · esperando consumidor» o
-«Cámara virtual en uso». La pestaña Cámara muestra ese mensaje bajo el
-selector «Origen del video» y desactiva los ajustes que no se aplican al
-avatar (brillo de la webcam, brillo y contraste de imagen y Fluidez).
+«Cámara virtual en uso».
+
+**Origen**: el selector de abajo (`CaptureControls`) lista las webcams y
+«veadotube» y fija a la vez la fuente y la webcam. Con el motor en marcha
+sólo cambia entre la webcam en uso y veadotube (en caliente); cambiar de
+webcam sigue pidiendo detener. Elegir una webcam la usa como fuente aunque su
+perfil guardara veadotube (`changeCamera` sustituye la fuente del perfil al
+aplicarlo). La pestaña «Origen» (`SourceTab`) sólo muestra las opciones del
+origen elegido: con la webcam, espejo, brillo de la webcam, brillo y
+contraste de imagen y Fluidez; con veadotube, el mensaje de estado, la
+cuadrícula de expresiones y el espejo del avatar. Con veadotube, resolución y
+FPS del selector de abajo son los de la salida, y la vista previa no muestra
+el formato de píxel de la webcam.
 
 **Perfiles**: cada perfil guarda su fuente (`source`, Cámara en los
 anteriores a la versión 7) y su expresión preferida (`expression`: `group`,
 el id del nodo, y `expression`, el del estado; ninguna en los anteriores).
 La preferida es la última elegida en la cuadrícula de Maski, autoguardada
 como el resto de ajustes; los cambios hechos desde veadotube no la cambian.
-La fuente se guarda al cambiarla en el selector o en la bandeja: el perfil
+La fuente se guarda al cambiarla en «Origen» o en la bandeja: el perfil
 adopta cada cambio de `EngineStatus.source`, salvo mientras se aplica la de
 un perfil o si el cambio falló, que conserva la suya. Aplicar un perfil (al
 elegirlo, al cambiar de cámara, al borrar el activo y al abrir Maski, pero
@@ -471,7 +481,7 @@ modelo del perfil activo (`preferences::last_active`, el último guardado) y
 guarda la elección en ese perfil. «Iniciar» aplica ese perfil entero: sus
 efectos, su fuente y su expresión.
 
-Con la fuente veadotube, bajo «Origen del video» aparece la cuadrícula
+Con la fuente veadotube, la pestaña «Origen» muestra la cuadrícula
 «Expresión» (`ExpressionGrid`) con la miniatura y el nombre de cada estado del
 avatar; un clic llama a `set_veadotube_expression` y la expresión queda
 marcada cuando llega el aviso. Si veadotube completo expone varios nodos

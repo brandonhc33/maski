@@ -229,7 +229,7 @@ for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
     await page.getByRole("tab", { name: "En espera", exact: true }).click();
     await assertBackgroundPanelFits(page);
     await page.getByRole("tab", { name: "Habitual", exact: true }).click();
-    for (const name of ["Recorte", "Cámara", "Fondo"]) {
+    for (const name of ["Recorte", "Origen", "Fondo"]) {
       await page.getByRole("tab", { name, exact: true }).click();
       await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
       await assertWindowFits(page);
@@ -246,7 +246,7 @@ test("las pestañas se recorren por teclado y funcionan sin Tauri", async ({ pag
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Recorte", exact: true })).toBeFocused();
   await page.keyboard.press("End");
-  await expect(page.getByRole("tab", { name: "Cámara", exact: true })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "Origen", exact: true })).toBeFocused();
   await page.keyboard.press("Home");
   await expect(page.getByRole("tab", { name: "Fondo", exact: true })).toBeFocused();
   await expect(page.getByText("Sin modelo cargado", { exact: true })).toBeVisible();
@@ -303,7 +303,7 @@ test("editar conserva el perfil y sus ajustes, incluso con un autoguardado pendi
   await expect(edit).toBeEnabled();
   await page.clock.runFor(500);
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
   const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
   await brightness.press("End");
   await edit.click();
@@ -377,7 +377,7 @@ test("el espejo de cámara se guarda y cambia en vivo independientemente de comp
   await page.getByRole("tab", { name: "En espera", exact: true }).click();
   await page.getByRole("button", { name: "Fondo 1", exact: true }).click();
   await background.click();
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
   const camera = page.getByRole("button", { name: /^Espejar cámara/ });
   await expect(camera).toHaveAttribute("aria-pressed", "false");
   await camera.click();
@@ -412,27 +412,28 @@ test("el espejo de cámara se guarda y cambia en vivo independientemente de comp
   expect(calls.filter((call) => call.command === "stop_engine")).toHaveLength(0);
 });
 
-test("la fuente veadotube cambia en vivo y desactiva los ajustes de la webcam", async ({ page }) => {
+test("el origen veadotube cambia en vivo y la pestaña Origen sólo muestra sus opciones", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
   await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
   await page.getByRole("button", { name: "Iniciar cámara" }).click();
   await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen del video" });
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen", exact: true });
   const fluidity = page.getByRole("button", { name: /^Fluidez/ });
-  await expect(source).toHaveValue("camera");
+  await expect(source).toHaveValue("/dev/video0");
   await expect(fluidity).toBeEnabled();
   await source.selectOption("veadotube");
   await expect(source).toHaveValue("veadotube");
   await expect(page.getByRole("status").filter({ hasText: "veadotube no está abierto" })).toBeVisible();
-  await expect(fluidity).toBeDisabled();
-  await expect(page.getByRole("combobox", { name: "Brillo de la webcam" })).toBeDisabled();
-  await expect(page.getByRole("slider", { name: "Brillo de imagen" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: /^Espejar cámara/ })).toBeEnabled();
+  await expect(fluidity).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Brillo de la webcam" })).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: "Brillo de imagen" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Espejar avatar/ })).toBeEnabled();
+  await expect(page.getByText("Con veadotube, resolución y FPS son los de la salida.", { exact: true })).toBeVisible();
   await expect(page.getByText("Sin señal", { exact: true })).toBeVisible();
-  await source.selectOption("camera");
+  await source.selectOption("/dev/video0");
   await expect(fluidity).toBeEnabled();
   await assertWindowFits(page);
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
@@ -456,16 +457,16 @@ const miniExpressions = { connected: true, message: "", groups: [{ id: "mini", n
   { id: "sin miniatura", name: "sin miniatura", thumbnail: null },
 ] }] };
 
-test("las expresiones de veadotube aparecen bajo el origen del video y se activan con un clic", async ({ page }) => {
+test("las expresiones de veadotube aparecen en la pestaña Origen y se activan con un clic", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
   await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
   const grid = page.getByRole("group", { name: "Expresiones de veadotube" });
   await expect(page.getByText("Expresión", { exact: true })).toHaveCount(0);
   // Con el motor detenido: el cliente arranca con la fuente, no con el motor.
-  await page.getByRole("combobox", { name: "Origen del video" }).selectOption("veadotube");
+  await page.getByRole("combobox", { name: "Origen", exact: true }).selectOption("veadotube");
   await expect(page.getByRole("status").filter({ hasText: "Conectando con veadotube…" })).toBeVisible();
   await expect(grid).toHaveCount(0);
   await page.evaluate((payload) => window.__MASKI_TEST__.veadotube(payload), miniExpressions);
@@ -498,7 +499,7 @@ test("las expresiones de veadotube aparecen bajo el origen del video y se activa
     { group: "mini", expression: "aaAAA!" },
   ]);
   expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(0);
-  await page.getByRole("combobox", { name: "Origen del video" }).selectOption("camera");
+  await page.getByRole("combobox", { name: "Origen", exact: true }).selectOption("/dev/video0");
   await expect(grid).toHaveCount(0);
   await expect(page.getByText("Expresión", { exact: true })).toHaveCount(0);
 });
@@ -509,8 +510,8 @@ test("las expresiones explican la conexión y agrupan varios nodos de veadotube"
   await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
   await page.getByRole("button", { name: "Iniciar cámara" }).click();
   await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-  await page.getByRole("combobox", { name: "Origen del video" }).selectOption("veadotube");
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
+  await page.getByRole("combobox", { name: "Origen", exact: true }).selectOption("veadotube");
   for (const message of [
     "Abre veadotube para elegir aquí su expresión.",
     "veadotube no ofrece su API local: activa su servidor WebSocket en la configuración de veadotube.",
@@ -554,9 +555,9 @@ test("aplicar un perfil cambia de fuente en caliente y guarda la expresión eleg
   expect(await appliedSources(page)).toEqual([{ source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: null }]);
   await page.getByRole("button", { name: "Iniciar cámara" }).click();
   await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen del video" });
-  await expect(source).toHaveValue("camera");
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen", exact: true });
+  await expect(source).toHaveValue("/dev/video0");
   await profile.selectOption("profile-avatar");
   await expect(source).toHaveValue("veadotube");
   expect((await appliedSources(page)).at(-1)).toEqual({ source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: { group: "mini", expression: "aaAAA! 2" } });
@@ -575,7 +576,7 @@ test("aplicar un perfil cambia de fuente en caliente y guarda la expresión eleg
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(saves);
   // Volver a «Reunión» vuelve a la cámara sin expresión; «Avatar» conserva la suya.
   await profile.selectOption("profile-1");
-  await expect(source).toHaveValue("camera");
+  await expect(source).toHaveValue("/dev/video0");
   await expect(grid).toHaveCount(0);
   expect((await appliedSources(page)).at(-1)).toEqual({ source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: null });
   await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", source: "camera", expression: null });
@@ -594,8 +595,8 @@ test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja l
   await mockTauri(page, { profile: { source: "veadotube", expression: { group: "mini", expression: "no-existe" } } });
   await page.goto("/");
   await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen del video" });
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
+  const source = page.getByRole("combobox", { name: "Origen", exact: true });
   await expect(source).toHaveValue("veadotube");
   expect(await appliedSources(page)).toEqual([{ source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: { group: "mini", expression: "no-existe" } }]);
   // La expresión no está en este avatar: se avisa junto a las que hay y el
@@ -610,7 +611,7 @@ test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja l
   await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeEnabled();
   expect(await appliedSources(page)).toHaveLength(1);
   // El selector guarda la fuente en el perfil, sin tocar su expresión.
-  await source.selectOption("camera");
+  await source.selectOption("/dev/video0");
   await expect.poll(() => savedProfile(page)).toMatchObject({ source: "camera", expression: { group: "mini", expression: "no-existe" } });
   // La bandeja cambia la fuente en Rust y la ventana la guarda al recibir el estado.
   await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
@@ -629,18 +630,16 @@ test("sin webcam se puede iniciar con la fuente veadotube, sin perfil que guarda
   await mockTauri(page, { withProfile: false, devices: [] });
   await page.goto("/");
   const start = page.getByRole("button", { name: "Iniciar cámara" });
-  await expect(page.getByRole("combobox", { name: "Cámara" })).toContainText("No se encontraron cámaras");
+  const source = page.getByRole("combobox", { name: "Origen", exact: true });
+  await expect(source).toContainText("No se encontraron cámaras");
+  await expect(source.locator('option[value=""]')).toHaveJSProperty("disabled", true);
   await expect(start).toBeDisabled();
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen del video" });
   await source.selectOption("veadotube");
   await expect(start).toBeEnabled();
   await start.click();
   await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
   await page.getByRole("button", { name: "Detener cámara" }).click();
   await expect(start).toBeEnabled();
-  await source.selectOption("camera");
-  await expect(start).toBeDisabled();
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
   expect(calls.filter((call) => call.command === "start_engine").map((call) => call.args)).toEqual([
     { cameraPath: "", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" },
@@ -648,11 +647,32 @@ test("sin webcam se puede iniciar con la fuente veadotube, sin perfil que guarda
   expect(calls.filter((call) => call.command === "save_profile")).toHaveLength(0);
 });
 
+test("elegir una webcam en Origen la usa aunque su perfil guarde veadotube; en marcha no se cambia de webcam", async ({ page }) => {
+  await mockTauri(page, {
+    devices: [...lifeCam, { id: "camera-2", path: "/dev/video2", name: "Otra webcam", isVirtual: false }],
+    profiles: [{ id: "profile-2", name: "Avatar 2", cameraPath: "/dev/video2", source: "veadotube" }],
+  });
+  await page.goto("/");
+  const profile = page.getByRole("combobox", { name: "Perfil" });
+  await expect(profile).toHaveValue("profile-1");
+  const origin = page.getByRole("combobox", { name: "Origen", exact: true });
+  await origin.selectOption("/dev/video2");
+  await expect(profile).toHaveValue("profile-2");
+  await expect(origin).toHaveValue("/dev/video2");
+  expect((await appliedSources(page)).at(-1)).toMatchObject({ source: "camera", cameraPath: "/dev/video2" });
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-2", source: "camera" });
+  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await expect(origin).toBeEnabled();
+  await expect(origin.locator('option[value="/dev/video0"]')).toHaveJSProperty("disabled", true);
+  await expect(origin.locator('option[value="veadotube"]')).toHaveJSProperty("disabled", false);
+});
+
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
   await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
   const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
   await brightness.press("End");
   for (let index = 0; index < 6; index++) await brightness.press("ArrowLeft");
@@ -712,8 +732,8 @@ test("inicio y detención pendientes conservan navegación y bloquean solicitude
     await expect(page.getByRole("button", { name: "Espera…" })).toBeDisabled();
     await page.getByRole("tab", { name: "Recorte", exact: true }).click();
     await expect(page.getByRole("combobox", { name: "Modelo de segmentación" })).toBeDisabled();
-    await page.getByRole("tab", { name: "Cámara", exact: true }).click();
-    await expect(page.getByRole("tab", { name: "Cámara", exact: true })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Origen", exact: true }).click();
+    await expect(page.getByRole("tab", { name: "Origen", exact: true })).toHaveAttribute("aria-selected", "true");
     await page.evaluate(() => { window.__MASKI_TEST__.holdEngine = null; window.__MASKI_TEST__.releaseEngine(); });
     await expect(page.getByRole("button", { name: command === "start_engine" ? "Detener cámara" : "Iniciar cámara" })).toBeEnabled();
   }
@@ -725,7 +745,7 @@ test("inicio y detención pendientes conservan navegación y bloquean solicitude
 test("los avisos de dispositivos actualizan cámaras sin sondeo periódico", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  const camera = page.getByRole("combobox", { name: "Cámara", exact: true });
+  const camera = page.getByRole("combobox", { name: "Origen", exact: true });
   await expect(camera).toHaveValue("/dev/video0");
   await page.evaluate(() => window.__MASKI_TEST__.emit("video-devices-changed", []));
   await expect(camera).toHaveValue("");
@@ -774,7 +794,7 @@ test("la descarga muestra progreso de bytes y conserva la navegación", async ({
   const progress = page.getByRole("progressbar", { name: "Progreso de descarga del modelo" });
   await expect(progress).toHaveAttribute("value", "40");
   await expect(progress).toHaveAttribute("max", "100");
-  await page.getByRole("tab", { name: "Cámara", exact: true }).click();
+  await page.getByRole("tab", { name: "Origen", exact: true }).click();
   await page.getByRole("tab", { name: "Recorte", exact: true }).click();
   await page.evaluate(() => window.__MASKI_TEST__.emit("model-download-progress", { modelId: "rvm-fp32", downloadedBytes: 100, totalBytes: 100, stage: "verifying" }));
   await expect(page.getByText("Verificando SHA-256…", { exact: true })).toBeVisible();
@@ -819,7 +839,7 @@ test("la biblioteca carga sin retrasar cámaras, modelos ni perfiles", async ({ 
   await page.addInitScript(() => { window.__MASKI_TEST__.holdLibrary = true; });
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: "Cámara", exact: true })).toHaveValue("/dev/video0");
+  await expect(page.getByRole("combobox", { name: "Origen", exact: true })).toHaveValue("/dev/video0");
   await expect(page.getByRole("status").filter({ hasText: "Cargando biblioteca y preparando miniaturas…" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeDisabled();

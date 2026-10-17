@@ -14,7 +14,7 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
 - Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Cámara.
 - Espejo independiente de la composición completa, de la cámara y su recorte
-  (**Cámara → Espejar cámara**), del fondo habitual y del fondo de espera.
+  (**Origen → Espejar cámara**), del fondo habitual y del fondo de espera.
   Los cuatro ajustes se guardan por perfil y se aplican en vivo; el espejo de
   composición también invierte la salida en espera.
 - Modo de espera con un segundo fondo o video en bucle por perfil. Configúralo
@@ -192,12 +192,15 @@ En veadotube:
 
 En Maski:
 
-- **Cámara → Origen del video**: elige «veadotube». Con la cámara en marcha
-  cambia en vivo, sin cortar la cámara virtual de la llamada. Con veadotube
-  no se abre la webcam ni se carga el modelo, y se puede iniciar sin webcam
-  conectada.
-- **Expresión**: bajo el selector aparecen las miniaturas de los estados del
-  avatar; un clic cambia la expresión en veadotube (unos 100 ms).
+- **Origen** (abajo, junto a resolución y FPS): elige tu webcam o
+  «veadotube». Con la cámara en marcha cambia en vivo entre la webcam en uso y
+  veadotube, sin cortar la cámara virtual de la llamada. Con veadotube no se
+  abre la webcam ni se carga el modelo, se puede iniciar sin webcam conectada
+  y resolución y FPS son los de la salida.
+- **Pestaña Origen**: muestra sólo las opciones del origen elegido. Con
+  veadotube, su estado, las miniaturas de las expresiones del avatar (un clic
+  la cambia en veadotube en unos 100 ms) y el espejo del avatar; con la
+  webcam, sus ajustes de imagen y Fluidez.
 - **Perfiles**: cada perfil guarda su fuente y la última expresión elegida en
   la cuadrícula. Al aplicarlo cambia de fuente y pone esa expresión si existe
   en el avatar; si no existe lo avisa y el perfil la conserva. Los perfiles

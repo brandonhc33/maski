@@ -28,7 +28,8 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const [devicesBusy, setDevicesBusy] = useState(false);
   const [operationBusy, setOperationBusy] = useState(false);
   const [previewError, setPreviewError] = useState("");
-  const [actualFormat, setActualFormat] = useState("");
+  // Modo con el que se inició; el formato de píxel sólo cuenta con la webcam.
+  const [startedFormat, setStartedFormat] = useState<{ mode: string; pixelFormats: string[] } | null>(null);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
   const [modelSwitching, setModelSwitching] = useState(false);
   const [modelDownloading, setModelDownloading] = useState(false);
@@ -233,7 +234,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     try {
       if (previewActive) {
         setEngine(await stopEngine());
-        setActualFormat("");
+        setStartedFormat(null);
         previewImageRef.current?.removeAttribute("src");
       } else {
         // Con veadotube no hace falta webcam; sin ella tampoco hay perfil que guardar.
@@ -242,7 +243,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
         await profiles.persistCurrentProfile(physicalCameras);
         await setProcessingOptions(options);
         setEngine(await startEngine(camera.cameraPath, width, height, Number(camera.fps), camera.modelId || null));
-        setActualFormat(`${width}×${height} · ${camera.fps} FPS${selectedPixelFormats.length ? ` · ${selectedPixelFormats.join(" / ")}` : ""}`);
+        setStartedFormat({ mode: `${width}×${height} · ${camera.fps} FPS`, pixelFormats: selectedPixelFormats });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -329,6 +330,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     } catch (error) { setDiagnosticsError(String(error)); }
     finally { setDiagnosticsBusy(false); }
   }
+  const actualFormat = startedFormat ? `${startedFormat.mode}${engine.source === "camera" && startedFormat.pixelFormats.length ? ` · ${startedFormat.pixelFormats.join(" / ")}` : ""}` : "";
   const downloadableModel = models.some((model) => model.available && model.compatible)
     ? undefined : models.find((model) => !model.available && model.compatible);
   return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
