@@ -24,6 +24,8 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
     const resting = "Motor detenido · la cámara virtual muestra la imagen de espera";
     let engine = { state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", idleOutput: true, cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: resting };
     const libraries = ["background", "standby"];
+    // El archivo de autoarranque; `autostart` lo cambia como si lo editara otro programa.
+    let autostart = { enabled: false, path: "/home/prueba/.config/autostart/maski.desktop", otherExecutable: null };
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     // Lo que publica el cliente de veadotube; `veadotube` lo cambia como si avisara Rust.
     let expressions = { connected: false, message: "", groups: [] };
@@ -46,6 +48,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
       window.__MASKI_TEST__.emit("profile-selected", store);
       return store;
     };
+    window.__MASKI_TEST__.autostart = (changes) => { autostart = { ...autostart, ...changes }; };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
       transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
@@ -86,6 +89,16 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             return model;
           }
           case "get_virtual_camera_command": return "sudo ./scripts/load-virtual-camera.sh";
+          case "get_autostart": return autostart;
+          case "set_autostart": {
+            if (window.__MASKI_TEST__.failNextAutostart) {
+              window.__MASKI_TEST__.failNextAutostart = false;
+              throw `No se pudo borrar ${autostart.path}: Permiso denegado (os error 13)`;
+            }
+            // Activar escribe el ejecutable en uso.
+            autostart = { ...autostart, enabled: args.enabled, otherExecutable: null };
+            return autostart;
+          }
           case "list_video_devices": return devices;
           case "list_video_formats": return [{ pixelFormat: "MJPG", description: "Motion JPEG", width: 1280, height: 720, frameRates: [30, 15] }, { pixelFormat: "YUYV", description: "YUYV", width: 640, height: 480, frameRates: [30] }];
           // Cada biblioteca tiene sus fondos: 30 habituales y 3 de espera.
@@ -307,6 +320,63 @@ test("el diálogo de perfil selecciona el nombre, cancela y devuelve el foco", a
   await expect(dialog).not.toBeVisible();
   await expect(create).toBeFocused();
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(saves);
+});
+
+test("la configuración activa y desactiva abrir Maski al iniciar sesión", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  const open = page.getByRole("button", { name: "Configuración", exact: true });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Configuración" });
+  const checkbox = dialog.getByRole("checkbox", { name: "Abrir Maski al iniciar sesión, en la bandeja" });
+  // Desactivada por defecto, con su ayuda y el archivo donde se guarda.
+  await expect(checkbox).toBeEnabled();
+  await expect(checkbox).not.toBeChecked();
+  await expect(checkbox).toHaveAccessibleDescription(/disponible antes de abrir Chrome, Zen, Discord o Zoom\..*\/home\/prueba\/\.config\/autostart\/maski\.desktop/);
+  await checkbox.click();
+  await expect(checkbox).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await expect(open).toBeFocused();
+  // Al volver a abrirla se lee del archivo.
+  await open.click();
+  await expect(checkbox).toBeChecked();
+  await checkbox.click();
+  await expect(checkbox).not.toBeChecked();
+  await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls.map((call) => call.command));
+  expect(calls.filter((command) => command.endsWith("_autostart")).map(String)).toEqual(["get_autostart", "set_autostart", "get_autostart", "set_autostart"]);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_autostart").map((call) => call.args.enabled))).toEqual([true, false]);
+  expect(calls).not.toContain("start_engine");
+  expect(calls).not.toContain("stop_engine");
+});
+
+test("la configuración avisa de otro ejecutable y conserva la casilla si falla", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.evaluate(() => window.__MASKI_TEST__.autostart({ enabled: true, otherExecutable: "/home/prueba/proyectos/maski/target/debug/maski-app" }));
+  await page.getByRole("button", { name: "Configuración", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configuración" });
+  const checkbox = dialog.getByRole("checkbox", { name: "Abrir Maski al iniciar sesión, en la bandeja" });
+  const note = dialog.getByRole("status");
+  await expect(checkbox).toBeChecked();
+  await expect(note).toHaveText("Ahora abre otro ejecutable: /home/prueba/proyectos/maski/target/debug/maski-app. Desactívala y vuelve a activarla para usar este.");
+  // Un error deja la casilla como está el archivo y permite reintentar.
+  await page.evaluate(() => window.__MASKI_TEST__.failNextAutostart = true);
+  await checkbox.click();
+  await expect(dialog.getByRole("alert")).toHaveText("No se pudo borrar /home/prueba/.config/autostart/maski.desktop: Permiso denegado (os error 13)");
+  await expect(checkbox).toBeChecked();
+  await expect(checkbox).toBeEnabled();
+  await expect(note).toBeVisible();
+  await checkbox.click();
+  await expect(checkbox).not.toBeChecked();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+  // Reactivarla escribe el ejecutable en uso: sin aviso.
+  await checkbox.click();
+  await expect(checkbox).toBeChecked();
+  await expect(note).toHaveCount(0);
 });
 
 test("el diálogo conserva el error de guardado y permite crear con Enter", async ({ page }) => {

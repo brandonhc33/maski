@@ -1,10 +1,11 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Settings } from "lucide-react";
 import { BackgroundTab } from "./components/BackgroundTab";
 import { CaptureControls } from "./components/CaptureControls";
 import { Preview } from "./components/Preview";
 import { ProfileBar } from "./components/ProfileBar";
 import { SegmentationTab } from "./components/SegmentationTab";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { SourceTab } from "./components/SourceTab";
 import { SystemFooter } from "./components/SystemFooter";
 import { WindowControls } from "./components/WindowControls";
@@ -19,6 +20,7 @@ function App() {
   const library = useBackgrounds(profiles.options, profiles.updateOptions);
   const runtime = useEngine(profiles, library);
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>("Fondo");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -48,6 +50,9 @@ function App() {
         <button className="icon-button" onClick={() => void runtime.refresh()} disabled={runtime.busy} title="Actualizar todo" aria-label="Actualizar todo">
           <RefreshCw size={17} className={runtime.busy ? "spin" : ""} />
         </button>
+        <button className="icon-button" onClick={() => setSettingsOpen(true)} title="Configuración" aria-label="Configuración" aria-haspopup="dialog">
+          <Settings size={17} />
+        </button>
         <WindowControls />
       </div>
     </header>
@@ -70,6 +75,7 @@ function App() {
       </aside>
     </div>
     <SystemFooter runtime={runtime} />
+    {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
   </main>;
 }
 

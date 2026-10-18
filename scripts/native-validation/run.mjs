@@ -2,7 +2,7 @@
 // Validación nativa de Maski en Tauri/WebKitGTK mediante WebKitWebDriver.
 //
 // Uso: node scripts/native-validation/run.mjs <escenario...>
-// Escenarios: engine, cycles, tray, errors, diagnostics, download, library, video, csp, hmr, browsers.
+// Escenarios: engine, cycles, tray, autostart, errors, diagnostics, download, library, video, csp, hmr, browsers.
 // `hmr` usa el binario de depuración (MASKI_BINARY=target/debug/maski-app) y Vite.
 // Requisitos: `npx tauri build --no-bundle` (o `cargo build -p maski-app` para
 // `hmr`), WebKitWebDriver, v4l2-ctl, ffmpeg, gdbus, python3 con Pillow/numpy y,
@@ -232,7 +232,7 @@ if (!window.__mv) {
   };
 }`;
 
-async function launch({ env = {}, prepare } = {}) {
+async function launch({ env = {}, prepare, args = [] } = {}) {
   const dirs = Object.fromEntries(["data", "config", "cache", "downloads"].map((name) => [name, path.join(work, name)]));
   for (const directory of Object.values(dirs)) fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(path.join(dirs.config, "user-dirs.dirs"), `XDG_DOWNLOAD_DIR="${dirs.downloads}"\n`);
@@ -254,7 +254,7 @@ async function launch({ env = {}, prepare } = {}) {
   }
   const launchedAt = performance.now();
   const session = await wd("POST", "/session", {
-    capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary, args: [] } } },
+    capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary, args } } },
   });
   const id = session.sessionId;
   fs.writeFileSync(path.join(work, "webdriver-session.json"), JSON.stringify({ id, driverPort }));
@@ -323,6 +323,9 @@ async function waitReady(app, { camera: needsCamera = true } = {}) {
   return (performance.now() - app.launchedAt) / 1000;
 }
 
+async function windowVisible(app) {
+  return app.run("return await __mv.invoke('plugin:window|is_visible', { label: 'main' });");
+}
 async function engineState(app) {
   return app.run("return await __mv.state();");
 }
@@ -340,6 +343,8 @@ async function engineScenario() {
   try {
     log(`Interfaz lista en ${(await waitReady(app)).toFixed(1)} s (pid ${app.pid}, RSS ${rssKiB(app.pid)} KiB)`);
     await app.exec("return true;");
+    // Se crea oculta y `setup` la muestra salvo con `--bandeja`.
+    check("Sin --bandeja la ventana se muestra al abrir", await windowVisible(app));
     const start = await app.run(`
       for (const key of Object.keys(__mv.counts)) delete __mv.counts[key];
       const button = __mv.button("Iniciar cámara");
@@ -1256,6 +1261,26 @@ async function trayScenario() {
   check("Controles restaurados tras la bandeja", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
 }
 
+// `--bandeja`, como al iniciar sesión: la ventana queda oculta, con el icono en
+// la bandeja y la cámara virtual en reposo; abrir Maski otra vez la muestra.
+async function autostartScenario() {
+  requireIdleHardware();
+  const app = await launch({ args: ["--bandeja"] });
+  try {
+    const tray = await app.tray();
+    const resting = await app.run("return await __mv.until(async () => (await __mv.invoke('get_engine_status')).idleOutput, 15000);");
+    check("Con --bandeja la ventana queda oculta", (await windowVisible(app)) === false);
+    check("Con --bandeja, el icono en la bandeja y la cámara virtual en reposo", resting && nodesFree(app.pid),
+      `${trayItems(tray).map((item) => item.label).join(" | ")} · descriptores de la salida ${descriptorsTo(app.pid, output)}`);
+    // La instancia única muestra la ventana y termina.
+    const opener = spawn(binary, [], { env: { ...process.env, XDG_DATA_HOME: app.dirs.data, XDG_CONFIG_HOME: app.dirs.config, XDG_CACHE_HOME: app.dirs.cache }, stdio: "ignore" });
+    await new Promise((resolve) => opener.once("exit", resolve));
+    let shown = false;
+    for (let attempt = 0; attempt < 50 && !shown; attempt++) { shown = await windowVisible(app); if (!shown) await sleep(100); }
+    check("Abrir Maski otra vez muestra la ventana", shown && processesWithExe(binary).length === 1);
+  } finally { await app.close(); }
+}
+
 // Desarrollo: binario de depuración con Vite en 127.0.0.1:1420, devCsp y HMR.
 // Modifica temporalmente src/styles.css y restaura su contenido exacto.
 async function hmrScenario() {
@@ -1468,7 +1493,7 @@ async function videoScenario() {
   }
 }
 
-const scenarios = { video: videoScenario, engine: engineScenario, cycles: cyclesScenario, tray: trayScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
+const scenarios = { video: videoScenario, engine: engineScenario, cycles: cyclesScenario, tray: trayScenario, autostart: autostartScenario, errors: errorsScenario, diagnostics: diagnosticsScenario, download: downloadScenario, library: libraryScenario, csp: cspScenario, hmr: hmrScenario, browsers: browsersScenario };
 const selected = process.argv.slice(2);
 if (!selected.length || selected.some((name) => !scenarios[name])) {
   console.error(`Escenarios: ${Object.keys(scenarios).join(", ")}`);

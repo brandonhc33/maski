@@ -102,6 +102,15 @@ export type CameraProfile = ProcessingOptions & {
   modelId: string;
 };
 
+/** Abrir Maski al iniciar sesión: el archivo de autoarranque es el estado. */
+export type AutostartStatus = {
+  enabled: boolean;
+  /** El archivo `.desktop`, exista o no. */
+  path: string;
+  /** Activado con otro ejecutable; volver a activarlo pone el que está en uso. */
+  otherExecutable: string | null;
+};
+
 export type PreferencesStore = {
   version: number;
   profiles: CameraProfile[];

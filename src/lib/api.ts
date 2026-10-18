@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BackgroundAsset, BackgroundLibrary, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
+import type { AutostartStatus, BackgroundAsset, BackgroundLibrary, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -191,6 +191,16 @@ export async function deleteProfile(profileId: string): Promise<PreferencesStore
   return isTauri
     ? invoke("delete_profile", { profileId })
     : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
+}
+
+const mockAutostart: AutostartStatus = { enabled: false, path: "~/.config/autostart/maski.desktop", otherExecutable: null };
+
+export async function getAutostart(): Promise<AutostartStatus> {
+  return isTauri ? invoke("get_autostart") : mockAutostart;
+}
+
+export async function setAutostart(enabled: boolean): Promise<AutostartStatus> {
+  return isTauri ? invoke("set_autostart", { enabled }) : { ...mockAutostart, enabled };
 }
 
 export async function exportDiagnostics(): Promise<string> {

@@ -1,4 +1,5 @@
 use crate::{
+    autostart::{self, AutostartStatus},
     background_cache::safe_background_id,
     background_library::BackgroundLibrary,
     background_video::{VIDEO_EXTENSION, VideoSource},
@@ -1494,6 +1495,21 @@ pub fn get_virtual_camera_command() -> String {
         && maski_linux::maski_virtual_camera()
             .is_none_or(|path| maski_linux::virtual_camera_exclusive_caps(&path) == Ok(false));
     virtual_camera_command(reload)
+}
+
+/// Abrir Maski al iniciar sesión, en la bandeja (ver `autostart`).
+#[tauri::command]
+pub fn get_autostart() -> Result<AutostartStatus, String> {
+    let (directory, executable) = autostart::environment()?;
+    autostart::status(&directory, &executable)
+}
+
+/// Activar escribe el autoarranque con el ejecutable en uso; desactivar lo
+/// borra.
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+    let (directory, executable) = autostart::environment()?;
+    autostart::set(&directory, &executable, enabled)
 }
 
 #[cfg(test)]

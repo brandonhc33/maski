@@ -53,6 +53,7 @@ desktop_file="${data_home}/applications/maski.desktop"
 icon_file="${data_home}/icons/hicolor/128x128/apps/maski.png"
 app_data_dir="${data_home}/cl.brandonhc.maski"
 app_config_dir="${config_home}/cl.brandonhc.maski"
+autostart_file="${config_home}/autostart/maski.desktop"
 
 # Sólo quitamos el enlace si aún apunta a la instalación que administra este script.
 if [[ -L "$command_path" ]]; then
@@ -64,6 +65,15 @@ if [[ -L "$command_path" ]]; then
   fi
 elif [[ -e "$command_path" ]]; then
   echo "Aviso: $command_path no es un enlace administrado por Maski; se conservó."
+fi
+
+# El autoarranque sólo se quita si abre esta instalación, como lo escribe Maski.
+if [[ -f "$autostart_file" ]]; then
+  if grep -qxF -- "Exec=\"${installed_binary}\" --bandeja" "$autostart_file"; then
+    rm -f -- "$autostart_file"
+  else
+    echo "Aviso: $autostart_file abre otro ejecutable de Maski; se conservó."
+  fi
 fi
 
 rm -f -- "$installed_binary" "$desktop_file" "$icon_file"

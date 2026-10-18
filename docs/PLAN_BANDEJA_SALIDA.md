@@ -2,8 +2,8 @@
 
 Fecha: 17-10-2026. Rama `bandeja-salida`, creada desde `main` (`2961aa6`, que
 ya incluye `fondos-separados`).
-Estado: decisiones tomadas (sección 3); punto 1 hecho (17-10-2026) y punto 2
-hecho (18-10-2026).
+Estado: decisiones tomadas (sección 3); punto 1 hecho (17-10-2026) y puntos 2
+y 3 hechos (18-10-2026).
 
 Objetivo:
 
@@ -239,13 +239,46 @@ salida.
    Maski cuenta la llamada, con la misma pista Iniciar pasa al verde y
    Detener vuelve a la espera sin cortarla, y después las 5 rondas en marcha.
    **No se ejecutó**: necesita tu permiso y la cámara libre.
-3. **Abrir al iniciar sesión.** `--bandeja`, ventana creada oculta, comandos
-   `get_autostart` y `set_autostart`, diálogo «Configuración» y
-   `uninstall-local.sh`. Pruebas: unitarias en carpetas temporales (contenido
-   del `.desktop`, `Exec` con espacios, `$APPIMAGE`, `XDG_CONFIG_HOME`,
-   activar y desactivar dos veces), `npm run test:ui` (diálogo, casilla y
-   error) y capturas del diálogo a 1280×720 y 960×640. Las pruebas no
-   escriben en tu `~/.config/autostart`.
+3. **Abrir al iniciar sesión** (hecho). Módulo `autostart.rs`, con la
+   carpeta y el ejecutable como parámetros (sólo `environment` lee
+   `XDG_CONFIG_HOME`, `HOME`, `APPIMAGE` y `current_exe`): activar escribe
+   `maski.desktop` por un temporal en la misma carpeta, con
+   `Exec="<ejecutable>" --bandeja` según las reglas de la especificación
+   (comillas, barras invertidas dobles y `%%`); desactivar lo borra y
+   repetir cualquiera de los dos no cambia nada. `XDG_CONFIG_HOME` vacía o
+   relativa se ignora, como manda la especificación. Al leerlo, `Hidden=true`
+   o `X-GNOME-Autostart-enabled=false` (cómo lo desactivan KDE y GNOME sin
+   borrarlo) cuentan como desactivado, y un ejecutable distinto, también a
+   través de enlaces, se devuelve en `otherExecutable`. Comandos
+   `get_autostart` y `set_autostart`. La ventana se crea oculta
+   (`visible: false`) y `setup` la muestra salvo con `--bandeja`, que además
+   desactiva la vista previa como al ocultarla. Botón «Configuración»
+   (engranaje) tras «Actualizar todo»: el diálogo (`SettingsDialog`) tiene la
+   casilla, la ayuda con la ruta del archivo, el aviso de otro ejecutable
+   («Desactívala y vuelve a activarla para usar este») y el error; mientras
+   escribe muestra lo elegido y, si falla, vuelve a lo que dice el archivo.
+   `uninstall-local.sh` borra el autoarranque si abre esa instalación y, si
+   abre otro ejecutable, lo conserva con un aviso, como el enlace de
+   `~/.local/bin`.
+   Comprobado el 18-10-2026: 7 unitarias en carpetas temporales (contenido
+   del `.desktop` sin temporales; `Exec` con espacios, `ñ`, comillas, `$`,
+   `` ` ``, `%` y barras invertidas de ida y vuelta, y una ruta con salto de
+   línea rechazada; `$APPIMAGE` frente a la copia montada, vacía o relativa;
+   `XDG_CONFIG_HOME` vacía, relativa o sin `HOME`; activar y desactivar dos
+   veces, sin carpeta; otro ejecutable y reactivar; un `.desktop` de otra
+   herramienta con un enlace, `%U` y otro grupo, y los dos desactivados por el
+   escritorio); tu `~/.config/autostart` quedó sin tocar. `npm run test:ui`
+   con 42 pruebas, dos nuevas: el diálogo (desactivada por defecto, ayuda con
+   la ruta, activar, Escape devuelve el foco, se relee al abrir, desactivar,
+   sin `start_engine` ni `stop_engine`) y otro ejecutable con un error al
+   desactivar (alerta, la casilla y el aviso siguen, reintentar, reactivar
+   sin aviso). Capturas a 1280×720 y 960×640: la cabecera, el diálogo
+   desactivado y con otro ejecutable y un error. `uninstall-local.sh` en un
+   `HOME` temporal con espacios: borra el autoarranque de esa instalación y
+   conserva el de otro ejecutable. Arnés: escenario `autostart` (con
+   `--bandeja` la ventana queda oculta, con la bandeja y la cámara virtual en
+   reposo; abrir Maski otra vez la muestra) y, en `engine`, la ventana se
+   muestra sin `--bandeja`. **No se ejecutó**.
 4. **Documentación y cierre.** ARCHITECTURE («Captura y salida» y la bandeja
    en «Estado y comunicación con React»), README (bandeja, Detener y Salir,
    reposo, autoarranque y «Fondo / Recorte / Cámara» → «Origen» en la línea
