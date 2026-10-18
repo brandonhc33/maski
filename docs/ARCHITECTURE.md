@@ -28,6 +28,8 @@ Capa específica de Linux:
 
 - Enumeración de `/sys/class/video4linux` con QUERYCAP y avisos inotify de `/dev`.
 - Identificación de cámaras físicas y virtuales.
+- `DeviceOpenWatcher`: avisos inotify `IN_OPEN | IN_CLOSE` sobre un nodo, para
+  la detección de consumidores de la cámara virtual.
 - Detección de `v4l2loopback`: la salida es el nodo cuyo nombre es exactamente
   `Maski Virtual Camera` (o `MASKI_VIRTUAL_CAMERA_LABEL`); otros loopback no se
   usan. `exclusive_caps` se comprueba por QUERYCAP abriendo en sólo escritura:
@@ -54,6 +56,8 @@ Orquestador de escritorio:
 - Comandos invocables desde React.
 - Inicio, detención y métricas del pipeline nativo.
 - Carga e intercambio en vivo de modelos.
+- Bandeja, cámara virtual en reposo (`idle_output`) y abrir al iniciar sesión
+  (`autostart`).
 - Empaquetado y configuración de permisos.
 
 Los comandos de inicio, detención, cambio de modelo, biblioteca y diagnóstico
@@ -85,7 +89,8 @@ ver el escritorio. El diagnóstico y sus límites están en
   constructor `createProcessingOptions` para cargar y normalizar los ajustes,
   también la fuente y la expresión de veadotube de cada perfil.
 - `useBackgrounds`: importación, selección y eliminación de fondos.
-- `App.tsx`: distribución y navegación entre Fondo / Recorte / Cámara.
+- `App.tsx`: distribución y navegación entre Fondo / Recorte / Origen, y el
+  diálogo «Configuración» (`SettingsDialog`).
 
 El frontend se limita a:
 
@@ -287,14 +292,63 @@ muerta. Soltar el control restaura el valor original: al volver a Sin
 cambios, al desconectar la webcam y al detener. «Brillo/Contraste de
 imagen», en cambio, sólo modifican la señal publicada.
 
-La salida virtual permanece abierta mientras el servicio está activo. Maski
-inspecciona los descriptores de lectura del nodo V4L2 para informar si existe un
-consumidor, excluyendo el descriptor propio del productor (abierto con
-`O_RDWR`). Si la captura física termina, el
+La salida virtual permanece abierta mientras Maski está abierto, también con el
+motor detenido (ver abajo). Si la captura física termina, el
 pipeline conserva la salida y vuelve a abrir la webcam cada segundo; la busca
 primero por su identidad canónica en sysfs, porque el número `/dev/videoN` puede
 cambiar al reconectarla. Al regresar la señal se reinician la máscara temporal y
 los cuatro estados recurrentes de RVM.
+
+**Cámara virtual en reposo** (`idle_output.rs`). Con `exclusive_caps=1`,
+v4l2loopback sólo anuncia `/dev/video10` como cámara mientras alguien escribe
+en él, y empezar o dejar de escribir no genera eventos udev: Chrome la ve en
+caliente (con `devicechange`) y Firefox sólo en una pestaña nueva. Por eso
+Maski la mantiene abierta con el motor detenido: al abrirse
+(`open_at_launch`, en `setup` tras la migración de fondos y fuera del hilo
+principal; aplica los ajustes del último perfil si la ventana aún no envió los
+suyos), al detener y si falla un inicio (`resume`). El hilo `maski-reposo`
+publica la vista de espera del último perfil a los FPS de la salida, con el
+formato de ese perfil (1280×720 a 30 FPS sin perfiles).
+`OutputCompositor::in_standby` empieza sin fundido y `compose_standby_into` no
+prepara el fondo habitual: un video habitual ni arranca su decodificador.
+`StandbyFrames` sólo recompone y convierte a YUYV si cambia lo que se ve (el
+fondo de espera, su espejo o el de composición), mientras avanza un video de
+espera porque alguien mira (como en Pausa) o hasta que el fondo está listo; si
+no, reescribe el último frame convertido (0,5 % de CPU a 1280×720 y 30 FPS con
+una imagen). Sin `exclusive_caps=1` no hay reposo: los navegadores no la listan
+igualmente y tenerla abierta impediría recargar el módulo como propone la
+ventana; con ella abierta, recargarlo exige salir de Maski. Sin «Maski Virtual
+Camera» se reintenta cuando `device_watch` avisa de cambios en `/dev`, por
+ejemplo al cargar el módulo.
+
+**Entrega del descriptor.** Iniciar no cierra la salida: `check_start`
+comprueba el formato antes de cargar el modelo y `claim`, justo antes de
+`service::start`, detiene el reposo y pasa la salida en `OutputConfig.device`,
+para que la imagen de espera se congele lo menos posible. Las reglas comparan
+ancho, alto y FPS (`OutputFormat`): con el mismo formato el servicio recibe el
+descriptor; con otro y sin lector, la salida se cierra y el servicio la abre
+con el suyo; con otro y una llamada leyendo, el inicio se rechaza («Una llamada
+está usando la cámara virtual a 1280×720 a 30 FPS. Ciérrala o usa un perfil
+con ese formato…»), porque cambiarlo la cortaría. `has_readers` responde que
+sí ante la duda. El hilo `maski-output` devuelve la salida al terminar
+(`ServiceHandle::stop`) o en un inicio fallido (`StartError`), salvo si falló
+una escritura, y vuelve al reposo. Sólo «Salir» (`quit_impl`) la cierra; en
+`RunEvent::Exit` no se une el hilo del reposo, que podría estar esperando al
+principal para actualizar la bandeja. `EngineStatus.idle_output` lo indica y,
+detenido, el mensaje es «Motor detenido · la cámara virtual muestra la imagen
+de espera» o «… · una llamada ve la imagen de espera».
+
+**Consumidores.** El hilo `maski-consumer`, del servicio o del reposo,
+inspecciona en `/proc` los descriptores de lectura del nodo, excluyendo el
+propio del productor (abierto con `O_RDWR`), y `ConsumerTracker` confirma cada
+cambio con dos observaciones. Cada barrido cuesta ~17 ms de CPU: el hilo barre
+cuando `DeviceOpenWatcher` avisa de que alguien abrió o cerró el nodo, cada
+500 ms mientras confirma un cambio y cada 5 s como respaldo, porque los
+descriptores heredados o pasados entre procesos no avisan; sin inotify, cada
+500 ms. Con 1280×720 a 30 FPS pasó de 3,2–3,4 % a 0,9–1,3 % de CPU; cualquier
+apertura despierta un barrido, también la de quien sólo consulta el nodo (en el
+escritorio de prueba, otro proceso lo abría cuatro veces cada 3 s mientras se
+anunciaba).
 
 ## Fuente veadotube
 
@@ -439,6 +493,8 @@ React llama comandos de baja frecuencia:
   llega por evento cuando veadotube lo confirma (~100 ms).
 - `set_processing_options`
 - `save_preset`
+- `get_autostart` y `set_autostart`: abrir Maski al iniciar sesión (ver más
+  abajo).
 
 `EngineStatus.source` indica la fuente activa y `camera_connected` significa
 que la fuente tiene señal (la webcam entrega frames o llega video de
@@ -475,11 +531,55 @@ elegirlo, al cambiar de cámara, al borrar el activo y al abrir Maski, pero
 no con «Actualizar todo») llama a `apply_profile_source` con su fuente y su
 expresión; con el motor en marcha cambia en caliente.
 
-**Bandeja**: el submenú «Fuente» marca la fuente actual y sólo la cambia,
-con la lógica de `set_source`: para volver a la cámara usa la cámara y el
-modelo del perfil activo (`preferences::last_active`, el último guardado) y
-guarda la elección en ese perfil. «Iniciar» aplica ese perfil entero: sus
-efectos, su fuente y su expresión.
+**Bandeja**: Abrir Maski · Iniciar · Pausar · Detener · Perfil · Origen ·
+Salir. «Detener» apaga la webcam y el modelo y deja la cámara virtual en
+reposo; sólo «Salir» la cierra. «Iniciar» aplica el perfil activo entero
+(`preferences::last_active`, el último elegido o guardado): sus efectos, su
+fuente y su expresión.
+
+- **Perfil**: un `CheckMenuItem` por cada perfil de la cámara del último
+  perfil (la misma lista que el selector de la ventana), con id `profile:<id>`
+  y el nombre con `&` escapado (el menú nativo lo usa para los atajos); sin
+  perfiles, «Sin perfiles guardados» desactivado. Elegir uno
+  (`select_tray_profile_impl`, bajo `engine_operation`) guarda `lastProfileId`
+  y `activeProfileIds` sin reescribir el perfil (`preferences::select`),
+  aplica ajustes y fondos, la fuente con `set_source_locked` y la expresión, y
+  emite `profile-selected` con el `PreferencesStore`. Queda elegido aunque
+  falle un fondo o la fuente, como en la ventana, y el fallo abre la ventana.
+  En marcha cambia en caliente sin cerrar la cámara virtual; modelo,
+  resolución y FPS cuentan al siguiente Iniciar. Detenido, actualiza la imagen
+  en reposo. La ventana lo sigue con `followTrayProfile`, como al abrirse pero
+  sin `apply_profile_source`, y un autoguardado que termina después de la
+  elección ya no vuelve a marcar el perfil anterior.
+- `save_profile` y `delete_profile` releen los perfiles en otro hilo (en el
+  principal se bloquearían con `sync_tray`) y el submenú sólo se rehace si
+  cambian la lista o los nombres. La marca, y el desactivado de los dos
+  submenús durante un inicio o una detención, los pone `sync_tray`.
+- **Origen** (antes «Fuente»): marca la fuente actual y sólo la cambia, con la
+  lógica de `set_source`: para volver a la cámara usa la cámara y el modelo
+  del perfil activo y guarda la elección en ese perfil.
+- La bandeja guarda desde otro hilo que la ventana: `profiles.json` tiene un
+  candado de proceso (`preferences::lock_store`) para que cada lectura y cada
+  cambio completo se hagan sin que otro se cuele.
+- El tooltip dice si la cámara está activa, en espera o detenida y, detenida,
+  si una llamada ve la imagen de espera.
+
+**Abrir al iniciar sesión** (`autostart.rs`): el diálogo «Configuración»
+(engranaje junto a «Actualizar todo») tiene la casilla «Abrir Maski al iniciar
+sesión, en la bandeja», desactivada por defecto. `set_autostart` escribe o
+borra `$XDG_CONFIG_HOME/autostart/maski.desktop` (por defecto
+`~/.config/autostart`), que es el estado, sin una preferencia aparte. Lo
+escribe por un temporal en la misma carpeta con el ejecutable en uso
+(`$APPIMAGE` dentro de un AppImage, no su copia montada) y `--bandeja`, con
+`Exec` entre comillas según la especificación. `get_autostart` lo lee: con
+`Hidden=true` o `X-GNOME-Autostart-enabled=false` (cómo lo desactivan KDE y
+GNOME) cuenta como desactivado, y si abre otro ejecutable (por ejemplo, el de
+`tauri dev`), el diálogo lo indica y volver a activarla lo cambia. Las
+funciones reciben la carpeta y el ejecutable; sólo `environment` lee el
+entorno. La ventana se crea oculta (`visible: false`) y `setup` la muestra
+salvo con `--bandeja`, que la deja oculta con la vista previa desactivada: el
+icono en la bandeja y la cámara virtual en reposo. Abrir Maski otra vez la
+muestra (instancia única).
 
 Con la fuente veadotube, la pestaña «Origen» muestra la cuadrícula
 «Expresión» (`ExpressionGrid`) con la miniatura y el nombre de cada estado del

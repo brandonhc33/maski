@@ -12,7 +12,7 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
 ## Lo que contiene este proyecto
 
-- Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Cámara.
+- Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Origen.
 - Espejo independiente de la composición completa, de la cámara y su recorte
   (**Origen → Espejar cámara**), del fondo habitual y del fondo de espera.
   Los cuatro ajustes se guardan por perfil y se aplican en vivo; el espejo de
@@ -27,8 +27,25 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   1080p o Máxima). La cámara virtual
   permanece abierta y publica sólo el fondo de espera, incluso si la webcam
   deja de entregar cuadros; la segmentación queda en pausa. La captura física
-  sigue abierta para poder volver de inmediato. **Detener** detiene
-  la salida por completo; **Salir** detiene la cámara y cierra Maski.
+  sigue abierta para poder volver de inmediato.
+- Cámara virtual disponible desde que se abre Maski: con la cámara detenida,
+  «Maski Virtual Camera» sigue abierta y publica la imagen de espera del
+  último perfil, así que los navegadores la ven sin cerrarlos: Chrome en la
+  misma página o al recargar; Firefox y Zen, en una pestaña nueva (Discord y
+  Zoom, sin comprobar). **Detener** apaga la webcam y el modelo, pero Maski sigue en las
+  llamadas con la imagen de espera; al **Iniciar** la llamada pasa a tu
+  cámara sin cortarse. Sólo **Salir** cierra la cámara virtual. Si una llamada
+  la está leyendo, un perfil con otra resolución o FPS no se puede iniciar
+  hasta cerrarla. El estado de la ventana y el tooltip de la bandeja dicen si
+  una llamada ve la imagen de espera.
+- Bandeja: Abrir Maski · Iniciar · Pausar · Detener · **Perfil** · **Origen** ·
+  Salir. **Perfil** elige el perfil activo, también con la cámara en marcha y
+  sin cortarla (modelo, resolución y FPS cuentan al siguiente Iniciar); con la
+  cámara detenida queda elegido para Iniciar. **Origen** cambia entre la
+  webcam y veadotube.
+- Abrir Maski al iniciar sesión, oculto en la bandeja: en **Configuración**
+  (el engranaje de la cabecera), desactivado por defecto (ver
+  [Instalar y actualizar](#instalar-y-actualizar-en-este-equipo)).
 - Fuente alternativa a la webcam: el avatar de veadotube mini por PipeWire,
   con sus expresiones elegibles desde Maski, guardado por perfil y
   intercambiable en vivo (ver [Avatar con veadotube](#avatar-con-veadotube)).
@@ -210,8 +227,9 @@ En Maski:
   en el avatar; si no existe lo avisa y el perfil la conserva. Los perfiles
   siguen ligados a una webcam: sin ninguna conectada, la fuente se elige en
   cada sesión.
-- **Bandeja**: el submenú **Fuente** (Cámara · veadotube) cambia de fuente y
-  guarda la elección en el perfil activo.
+- **Bandeja**: el submenú **Origen** (Cámara · veadotube) cambia de fuente y
+  guarda la elección en el perfil activo; **Perfil** aplica un perfil entero,
+  con su fuente y su expresión.
 - Con veadotube cerrado se publica el fondo de espera con «veadotube no está
   abierto», y al volver a abrirlo Maski se reconecta solo. Con varias
   instancias abiertas usa la más reciente.
@@ -238,7 +256,8 @@ sudo ./scripts/load-virtual-camera.sh
 # exclusive_caps=1 (elimina también sus otras cámaras virtuales)
 sudo ./scripts/load-virtual-camera.sh --reload
 
-# Descargar la cámara virtual
+# Descargar la cámara virtual. Maski la mantiene abierta incluso detenido:
+# para recargar o descargar el módulo, primero «Salir» en la bandeja.
 sudo ./scripts/unload-virtual-camera.sh
 
 # Descargar modelo
@@ -311,13 +330,23 @@ el renderizador DMABUF de WebKitGTK para evitar el error de protocolo que puede
 cerrar la aplicación al iniciar. Un valor definido manualmente en
 `WEBKIT_DISABLE_DMABUF_RENDERER` siempre tiene prioridad.
 
+Para que Maski se abra al iniciar sesión, oculto en la bandeja y con la cámara
+virtual ya disponible, activa en **Configuración** (el engranaje junto a
+«Actualizar todo») la casilla **Abrir Maski al iniciar sesión, en la
+bandeja**. Escribe `~/.config/autostart/maski.desktop` (o el de
+`$XDG_CONFIG_HOME`) con el ejecutable en uso: actívala desde la versión
+instalada, no desde `npm run tauri:dev`. En un AppImage apunta al propio
+`.AppImage`; si lo mueves, desactívala y vuelve a activarla. Si el archivo abre
+otro ejecutable, el diálogo lo indica. Abrir Maski otra vez muestra la ventana.
+
 Para desinstalar la aplicación local sin borrar esos datos:
 
 ```bash
 npm run uninstall:local
 ```
 
-Usa `npm run uninstall:local -- --purge` únicamente si también quieres borrar
+También borra el autoarranque si abre esa instalación. Usa
+`npm run uninstall:local -- --purge` únicamente si también quieres borrar
 perfiles, fondos, preferencias y modelos. La configuración de la cámara virtual
 se administra por separado con
 `sudo ./scripts/uninstall-virtual-camera-autoload.sh`.

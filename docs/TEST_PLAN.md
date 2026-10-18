@@ -51,6 +51,11 @@ Objetivo MVP en RTX 3060 Ti:
 
 - [x] Chrome/Chromium (preview WebRTC) (08-10-2026, Google Chrome 154 con
   perfil temporal, escenario `browsers`; detección del consumidor < 1 s).
+- [ ] Navegadores con Maski detenido (cámara virtual en reposo). Con el
+  binario de `measures_the_idle_output_cpu` como emisor (17-10-2026), Chrome
+  155 la ve en la misma página sin recargar (con `devicechange`), al recargar
+  y en una pestaña nueva, y la pierde al cerrarse; Firefox, sólo en una
+  pestaña nueva. Falta el escenario `browsers` con la aplicación.
 - [ ] Google Meet en Chromium (preview y llamada de prueba).
 - [ ] Discord (preview y llamada de prueba).
 - [ ] Zoom (preview y llamada de prueba).
@@ -122,9 +127,27 @@ Exige Maski cerrado y los nodos libres; no compilar durante la ejecución.
 ```bash
 npx tauri build --no-bundle
 node scripts/native-validation/run.mjs library csp engine cycles errors diagnostics download
+node scripts/native-validation/run.mjs tray autostart browsers
 cargo build -p maski-app
 MASKI_BINARY=target/debug/maski-app node scripts/native-validation/run.mjs hmr
 ```
+
+Con Maski abierto y el motor detenido la salida sigue abierta en reposo:
+`nodesFree(pid)` exige la webcam libre y la salida sólo en manos de Maski, con
+un descriptor; sin pid, con la aplicación ya cerrada, ambas libres. `errors`
+espera la salida en reposo tras el error de inicio. `tray` acciona los
+submenús «Perfil» y «Origen» (antes «Fuente») con el motor detenido y en
+marcha: el submenú se rehace al guardar un perfil, elegir detenido no arranca
+nada ni vuelve a aplicar la fuente, y en marcha la salida publica el fondo
+del perfil con un solo descriptor. `autostart` abre Maski con `--bandeja`
+(ventana oculta, icono en la bandeja y cámara virtual en reposo) y comprueba
+que abrirlo otra vez muestra la ventana; `engine` comprueba que sin
+`--bandeja` se muestra. `browsers` abre Google Chrome antes de Iniciar: lista
+«Maski Virtual Camera» y recibe la imagen de espera (`#171923`), Maski cuenta
+la llamada, con esa misma pista Iniciar pasa al color publicado y Detener
+vuelve a la espera sin cortarla; después mide en marcha la detección del
+consumidor en 5 aperturas. El perfil del arnés usa 1280×720 a 30 FPS, el
+formato del reposo: con otro, el inicio se rechazaría con Chrome leyendo.
 
 `MASKI_NATIVE_LIBRARY` (200), `MASKI_NATIVE_SWITCHES` (60),
 `MASKI_NATIVE_CYCLES` (20), `MASKI_NATIVE_RATE` y `MASKI_NATIVE_CUT_BYTES`
@@ -145,11 +168,12 @@ necesite y las revisiones visuales.
 
 Además de las pruebas automáticas, revisar en Tauri nativo:
 
-1. Iniciar y detener mientras se navega entre Fondo, Recorte y Cámara. La
+1. Iniciar y detener mientras se navega entre Fondo, Recorte y Origen. La
    ventana debe responder durante la carga ONNX y la espera del pipeline;
    los controles de inicio y modelo deben impedir solicitudes duplicadas.
 2. Alternar operaciones desde ventana y bandeja; debe existir como máximo
-   un pipeline y los nodos deben quedar libres al detener. Repetir 20 ciclos.
+   un pipeline y, al detener, la webcam libre y la salida sólo en manos de
+   Maski, con un descriptor (el reposo). Repetir 20 ciclos.
 3. Provocar un error de inicio, consultar el estado y volver a iniciar con una
    configuración válida. No debe quedar un estado de transición atascado.
 
@@ -246,6 +270,8 @@ los soaks y las de veadotube). Entre paréntesis, el valor por defecto.
 | `maski-linux`: `reads_exclusive_caps_from_the_real_virtual_camera` | v4l2loopback con la cámara virtual de Maski | `MASKI_EXPECT_EXCLUSIVE_CAPS` (`1`: espera `exclusive_caps=1`) |
 | `maski-linux`: `detects_a_real_v4l2_consumer` | v4l2loopback y FFmpeg; ocupa la cámara virtual | `MASKI_VIRTUAL_CAMERA` (`/dev/video10`) |
 | `output::tests::publishes_frames_and_ignores_its_own_descriptor` | v4l2loopback y FFmpeg; ocupa la cámara virtual | `MASKI_VIRTUAL_CAMERA` (`/dev/video10`) |
+| `idle_output::tests::keeps_the_virtual_camera_announced_from_idle_to_running_and_back` | v4l2loopback con `exclusive_caps=1`, PipeWire y FFmpeg; ocupa la cámara virtual. Muestrea el anuncio cada 5 ms de reposo a marcha y de vuelta con el mismo descriptor | `MASKI_VIRTUAL_CAMERA` (la «Maski Virtual Camera») |
+| `idle_output::tests::measures_the_idle_output_cpu` | v4l2loopback y FFmpeg; ocupa la cámara virtual el doble de la duración. CPU de `maski-reposo` y `maski-consumer` sin y con un lector (en release) | `MASKI_IDLE_SECONDS` (20), `MASKI_VIRTUAL_CAMERA` |
 | `capture::tests::applies_and_restores_automatic_exposure` | Una webcam libre con exposición automática | — |
 | `pipeline::tests::fp32_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP32, CUDA, cuBLAS y cuDNN | — |
 | `pipeline::tests::fp16_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP16, CUDA, cuBLAS y cuDNN | — |
@@ -348,10 +374,11 @@ los dos árboles; la CPU por hilo de esa variante no vale.
 
 ### Pendiente manual
 
-- El submenú **Fuente** de la bandeja (Cámara · veadotube, marcado el
-  actual, guarda la elección en el perfil activo) no se probó en el
-  escritorio: la lógica tiene pruebas en Rust, pero no se abrió la interfaz
-  de Maski en la sesión del usuario.
+- El submenú **Origen** de la bandeja (antes **Fuente**; Cámara ·
+  veadotube, marcado el actual, guarda la elección en el perfil activo) y el
+  submenú **Perfil** no se probaron en el escritorio: la lógica tiene pruebas
+  en Rust y en la interfaz, y el escenario `tray` del arnés los acciona por
+  dbusmenu, pero no se abrió la interfaz de Maski en la sesión del usuario.
 - En una llamada real (Meet, Discord o Zoom): cambiar Cámara ↔ veadotube con
   la llamada abierta, elegir expresiones, aplicar un perfil con veadotube e
   iniciar sin webcam conectada.

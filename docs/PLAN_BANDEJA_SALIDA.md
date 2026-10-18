@@ -2,8 +2,9 @@
 
 Fecha: 17-10-2026. Rama `bandeja-salida`, creada desde `main` (`2961aa6`, que
 ya incluye `fondos-separados`).
-Estado: decisiones tomadas (sección 3); punto 1 hecho (17-10-2026) y puntos 2
-y 3 hechos (18-10-2026).
+Estado: **cerrado** (18-10-2026). Punto 1 hecho el 17-10-2026 y puntos 2, 3 y
+4 el 18-10-2026; fusionado en `main` por avance rápido, sin subir. Quedan tus
+pruebas (sección 6), entre ellas el arnés nativo.
 
 Objetivo:
 
@@ -279,12 +280,21 @@ salida.
    `--bandeja` la ventana queda oculta, con la bandeja y la cámara virtual en
    reposo; abrir Maski otra vez la muestra) y, en `engine`, la ventana se
    muestra sin `--bandeja`. **No se ejecutó**.
-4. **Documentación y cierre.** ARCHITECTURE («Captura y salida» y la bandeja
-   en «Estado y comunicación con React»), README (bandeja, Detener y Salir,
-   reposo, autoarranque y «Fondo / Recorte / Cámara» → «Origen» en la línea
-   de las pestañas) y TEST_PLAN (pruebas ignoradas nuevas, arnés, «Fondo,
-   Recorte y Cámara» → «Origen» y el submenú «Fuente» → «Origen»). Marcar el
-   plan como cerrado y fusionar en `main`, sin subir.
+4. **Documentación y cierre** (hecho). ARCHITECTURE: en «Captura y salida»,
+   el reposo, la entrega del descriptor, las reglas de formato y la detección
+   de consumidores con inotify; en «Estado y comunicación con React», la
+   bandeja (submenús «Perfil» y «Origen», `profile-selected`,
+   `followTrayProfile`, el candado de `profiles.json` y el tooltip), abrir al
+   iniciar sesión y los comandos `get_autostart` y `set_autostart`;
+   `DeviceOpenWatcher` en `maski-linux`, y «Fondo / Recorte / Origen» y el
+   diálogo «Configuración» en `App.tsx`. README: el reposo (Detener frente a
+   Salir y el formato con una llamada leyendo), la bandeja, el autoarranque
+   en la instalación y la desinstalación, «Fondo / Recorte / Origen», el
+   submenú «Origen» y que recargar o descargar v4l2loopback exige salir de
+   Maski. TEST_PLAN: las dos ignoradas nuevas (`MASKI_IDLE_SECONDS` y
+   `MASKI_VIRTUAL_CAMERA`), `nodesFree` y los escenarios `tray`, `autostart`
+   y `browsers` en el arnés, los navegadores en reposo en Compatibilidad,
+   «Fondo, Recorte y Origen» y el submenú «Fuente» → «Origen».
 
 ## 5. Ideas aparte (fuera de este plan)
 
@@ -301,4 +311,9 @@ salida.
 - Elegir perfiles desde la bandeja con la cámara detenida y en marcha (Zoom
   pasa a veadotube; Reunión y Meet, a la cámara).
 - Activar «Abrir Maski al iniciar sesión» desde la versión instalada y cerrar
-  e iniciar sesión.
+  e iniciar sesión: la ventana no aparece, el icono sí y la cámara virtual ya
+  está en Chrome; abrir Maski desde el menú muestra la ventana.
+- El arnés nativo, con Maski cerrado y `/dev/video0` y `/dev/video10` libres
+  (`npx tauri build --no-bundle` antes): `tray`, `autostart` y `browsers`,
+  nuevos o cambiados, y los que usan `nodesFree` (`engine`, `cycles`,
+  `errors`, `library` y `video`).
