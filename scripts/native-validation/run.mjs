@@ -13,6 +13,7 @@
 // ni modifica las preferencias, modelos ni la biblioteca personal. Los escenarios
 // con cámara exigen Maski cerrado y la webcam y la salida virtual libres; siempre
 // detienen el motor antes de cerrar para restaurar los controles de la webcam.
+// Con Maski abierto y el motor detenido, la salida sigue abierta en reposo.
 // Los fotogramas capturados de la salida se borran al terminar salvo con
 // MASKI_NATIVE_KEEP_FRAMES=1: contienen la imagen de la persona.
 import { execFileSync, spawn } from "node:child_process";
@@ -88,8 +89,14 @@ function cameraControls() {
   return Object.fromEntries(text.trim().split("\n").map((line) => line.split(":").map((part) => part.trim())).map(([key, value]) => [key, Number.parseInt(value, 10)]));
 }
 const controlsText = (controls) => `brillo ${controls.brightness}, exposición ${controls.auto_exposure}, tiempo ${controls.exposure_time_absolute}`;
-function nodesFree() {
-  return processesUsing(camera).length === 0 && processesUsing(output).length === 0;
+// La webcam, libre. La salida, con Maski abierto (`maskiPid`) y el motor
+// detenido, sólo en sus manos y con un descriptor: el reposo; con Maski
+// cerrado, libre.
+function nodesFree(maskiPid) {
+  const outputUsers = processesUsing(output);
+  const outputReleased = maskiPid === undefined ? outputUsers.length === 0
+    : outputUsers.length === 1 && outputUsers[0] === maskiPid && descriptorsTo(maskiPid, output) === 1;
+  return processesUsing(camera).length === 0 && outputReleased;
 }
 // Procesos maski-app vivos (sin contar zombis pendientes de recolectar).
 function runningMaski() {
@@ -394,7 +401,7 @@ async function engineScenario() {
       return { ...metrics, seconds: (performance.now() - started) / 1000, counts: { ...__mv.counts } };`);
     check("Detención desde la ventana", stop.counts.stop_engine === 1, `${stop.seconds.toFixed(2)} s · pestañas ${summary(stop.tabs)} · temporizador ${summary(stop.lates)}`);
     await sleep(500);
-    check("Nodos libres tras detener", nodesFree());
+    check("Tras detener: webcam libre y la salida en reposo", nodesFree(app.pid));
     const after = cameraControls();
     check("Controles de la webcam restaurados", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
   } finally { await app.close(); }
@@ -454,7 +461,7 @@ async function cyclesScenario() {
       }
       const afterStop = await stable();
       await sleep(200);
-      const free = nodesFree();
+      const free = nodesFree(app.pid);
       const stopConsistent = await consistent(afterStop);
       rss.push(rssKiB(app.pid));
       const expectedStart = startBy === "both" ? ["running", "idle"].includes(afterStart) : afterStart === "running";
@@ -505,7 +512,8 @@ async function errorsScenario() {
       `${report.recentErrors.length} errores en el JSON · desplegable «${app.lastShownError.slice(0, 80)}»`);
     const orphans = childrenOf(app.pid).filter((child) => child.comm === "ffmpeg");
     check("Sin procesos FFmpeg huérfanos de Maski", orphans.length === 0, orphans.map((child) => child.pid).join(", "));
-    check("Maski no retiene la webcam ni la salida tras el error", descriptorsTo(app.pid, camera) === 0 && descriptorsTo(app.pid, output) === 0);
+    check("Tras el error, Maski suelta la webcam y la salida vuelve al reposo", descriptorsTo(app.pid, camera) === 0 && descriptorsTo(app.pid, output) === 1,
+      `webcam ${descriptorsTo(app.pid, camera)}, salida ${descriptorsTo(app.pid, output)}`);
     holder.kill("SIGINT");
     await new Promise((resolve) => holder.exitCode !== null ? resolve() : holder.once("exit", resolve));
     holder = undefined;
@@ -520,7 +528,7 @@ async function errorsScenario() {
     check("Se vuelve a iniciar con la webcam libre", recovered === "running");
     await app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
     await sleep(500);
-    check("Nodos libres al final", nodesFree());
+    check("Al final: webcam libre y la salida en reposo", nodesFree(app.pid));
     const after = cameraControls();
     check("Controles restaurados al final", JSON.stringify(after) === JSON.stringify(before), controlsText(after));
   } finally {
@@ -995,8 +1003,10 @@ async function cspScenario() {
 }
 
 // Matriz de compatibilidad: Google Chrome del sistema, con un perfil temporal,
-// abre la salida por WebRTC mientras Maski publica
-// un color conocido. Mide la detección del consumidor al abrir y al cerrar.
+// abre la salida por WebRTC. Con el motor detenido ya la lista y recibe la
+// imagen de espera del reposo; con esa misma pista abierta, Iniciar pasa al
+// color publicado y Detener vuelve a la espera sin cortarla. En marcha mide la
+// detección del consumidor al abrir y al cerrar.
 async function browsersScenario() {
   requireIdleHardware();
   const before = cameraControls();
@@ -1006,30 +1016,44 @@ async function browsersScenario() {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const pageUrl = `http://127.0.0.1:${server.address().port}/`;
   const color = [32, 192, 64];
+  // Sin fondo de espera elegido, el reposo publica el oscuro #171923.
+  const standbyColor = [23, 25, 35];
   const app = await launch();
   try {
     await waitReady(app);
-    await app.run(`
+    // El fondo habitual de color no se ve en reposo. Chrome lee la salida
+    // desde antes de Iniciar con el formato del reposo (sin perfiles,
+    // 1280×720 a 30 FPS): con otro, el inicio se rechazaría.
+    const idle = await app.run(`
       await __mv.selectTab("Fondo");
       __mv.button("Color").click();
       await __mv.until(() => document.querySelector("input.color-picker"), 5000);
       const input = document.querySelector("input.color-picker");
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "#20c040");
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      __mv.button("Iniciar cámara").click();
-      return await __mv.until(async () => (await __mv.state()) === "running");`);
-    await sleep(2000);
-    const consumer = () => app.run("return (await __mv.invoke('get_engine_status')).consumerConnected;");
-    const waitConsumer = async (expected) => {
+      const [, resolution, fps] = document.querySelectorAll(".capture-fields select");
+      __mv.setSelect(resolution, "1280x720");
+      __mv.setSelect(fps, "30");
+      await __mv.until(async () => (await __mv.invoke("get_engine_status")).idleOutput, 10000);
+      const engine = await __mv.invoke("get_engine_status");
+      return { resolution: resolution.value, fps: fps.value, state: engine.state, idleOutput: engine.idleOutput, message: engine.message };`);
+    check("Detenido: la cámara virtual queda en reposo", idle.state === "idle" && idle.idleOutput && nodesFree(app.pid),
+      `«${idle.message}» · descriptores de la salida ${descriptorsTo(app.pid, output)}`);
+    check("El perfil del arnés usa el formato del reposo", idle.resolution === "1280x720" && idle.fps === "30", `${idle.resolution} a ${idle.fps} FPS`);
+    const status = () => app.run("return await __mv.invoke('get_engine_status');");
+    const consumer = async () => (await status()).consumerConnected;
+    const until = async (predicate, timeout = 5000) => {
       const started = performance.now();
-      while (performance.now() - started < 5000) {
-        if ((await consumer()) === expected) return performance.now() - started;
-        await sleep(25);
-      }
+      while (performance.now() - started < timeout) { if (await predicate()) return performance.now(); await sleep(10); }
       return null;
     };
-    // Firefox sólo expone sus cámaras tras conceder permiso a una; con la webcam
-    // ocupada por Maski hace falta elegir la salida en su diálogo (prueba manual).
+    const start = () => app.run(`
+      await __mv.until(() => __mv.button("Iniciar cámara") && !__mv.button("Iniciar cámara").disabled, 10000);
+      __mv.button("Iniciar cámara").click();
+      return await __mv.until(async () => ["running", "error"].includes(await __mv.state()), 60000);`);
+    const stop = () => app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+    // Firefox sólo expone sus cámaras tras conceder permiso a una y guarda la
+    // lista por pestaña; elegir la salida en su diálogo es una prueba manual.
     const browsers = [
       ["Google Chrome", () => chromium.launch({ channel: "chrome", args: ["--use-fake-ui-for-media-stream"] })],
     ];
@@ -1039,8 +1063,8 @@ async function browsersScenario() {
       try {
         const page = await browser.newPage();
         await page.goto(pageUrl);
-        // La webcam la usa Maski: sin permiso concedido Firefox no expone etiquetas,
-        // así que se abre cada dispositivo para leer la etiqueta de su pista.
+        // Sin permiso concedido Firefox no expone etiquetas, así que se abre
+        // cada dispositivo para leer la etiqueta de su pista.
         const listed = await page.evaluate(async () => {
           const probe = await navigator.mediaDevices.getUserMedia({ video: true }).catch((error) => error);
           if (probe instanceof MediaStream) probe.getTracks().forEach((track) => track.stop());
@@ -1058,47 +1082,86 @@ async function browsersScenario() {
         });
         await sleep(1500);
         const target = listed.devices.find((device) => device.label.includes("Maski Virtual Camera"));
-        check(`${name} lista «Maski Virtual Camera»`, Boolean(target),
+        check(`${name} lista «Maski Virtual Camera» con el motor detenido`, Boolean(target),
           `${listed.devices.map((device) => device.label || "(sin etiqueta)").join(" | ")}${listed.probe ? ` · cámara predeterminada: ${listed.probe}` : ""}`);
         if (!target) continue;
+        const openStream = () => page.evaluate(async (deviceId) => {
+          const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+          window.__stream = stream;
+          window.__ended = false;
+          stream.getVideoTracks()[0].addEventListener("ended", () => { window.__ended = true; });
+          const video = document.querySelector("video");
+          video.srcObject = stream;
+          await video.play();
+          return stream.getVideoTracks()[0].getSettings();
+        }, target.id);
+        const closeStream = () => page.evaluate(() => { window.__stream.getTracks().forEach((track) => track.stop()); document.querySelector("video").srcObject = null; });
+        // Frames de la pista abierta durante `ms`, las esquinas superiores del
+        // último y si la pista sigue viva. Sin frames termina a los 2 s.
+        const sample = (ms = 3000) => page.evaluate(async (ms) => {
+          const video = document.querySelector("video");
+          let frames = 0; const started = performance.now();
+          await new Promise((resolve) => {
+            const count = () => { frames++; if (performance.now() - started < ms) video.requestVideoFrameCallback(count); else resolve(); };
+            video.requestVideoFrameCallback(count);
+            setTimeout(resolve, ms + 2000);
+          });
+          const canvas = document.createElement("canvas");
+          canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+          const context = canvas.getContext("2d");
+          context.drawImage(video, 0, 0);
+          const pixel = (x, y) => [...context.getImageData(x, y, 1, 1).data.slice(0, 3)];
+          return { fps: frames / ((performance.now() - started) / 1000), size: [video.videoWidth, video.videoHeight],
+            corners: [pixel(20, 20), pixel(video.videoWidth - 20, 20)],
+            live: window.__stream.getVideoTracks()[0].readyState === "live" && !window.__ended };
+        }, ms);
+        // Hasta 10 s a que la misma pista muestre `expected`.
+        const showing = async (expected, tolerance) => {
+          const started = performance.now();
+          let frame;
+          while (performance.now() - started < 10000) {
+            frame = await sample(250);
+            if (frame.corners.every((pixel) => near(pixel, expected, tolerance))) return { ...frame, ms: performance.now() - started };
+          }
+          return { ...frame, ms: null };
+        };
+
+        // En reposo: la imagen de espera, y Maski lo cuenta como una llamada.
+        let settings = await openStream();
+        const resting = await sample();
+        const restingConsumer = await until(consumer);
+        const restingMessage = (await status()).message;
+        check(`${name} recibe la imagen de espera en reposo`, resting.corners.every((pixel) => near(pixel, standbyColor, 30)) && resting.fps > 5,
+          `${resting.size.join("×")} · ${resting.fps.toFixed(1)} FPS · esquinas ${JSON.stringify(resting.corners)} · ajustes ${settings.width}×${settings.height}@${settings.frameRate}`);
+        check(`En reposo, Maski ve a ${name} como una llamada`, restingConsumer !== null && restingMessage.includes("una llamada ve la imagen de espera"), `«${restingMessage}»`);
+        // Con la misma pista abierta, Iniciar y Detener no la cortan.
+        await start();
+        const running = await showing(color, 45);
+        const runningStatus = await status();
+        check(`Con ${name} leyendo, Iniciar pasa al color publicado en la misma pista`, runningStatus.state === "running" && running.ms !== null && running.live,
+          `${runningStatus.state} · «${runningStatus.message}» · ${running.ms?.toFixed(0) ?? "sin cambio en"} ms · esquinas ${JSON.stringify(running.corners)} · descriptores de la salida ${descriptorsTo(app.pid, output)}`);
+        if (runningStatus.state === "running") await stop();
+        const stopped = await showing(standbyColor, 30);
+        check(`Detener vuelve a la imagen de espera y la pista de ${name} sigue viva`, stopped.ms !== null && stopped.live
+          && descriptorsTo(app.pid, camera) === 0 && descriptorsTo(app.pid, output) === 1,
+          `${stopped.ms?.toFixed(0) ?? "sin cambio en"} ms · esquinas ${JSON.stringify(stopped.corners)} · webcam/salida ${descriptorsTo(app.pid, camera)}/${descriptorsTo(app.pid, output)}`);
+        await closeStream();
+        await until(async () => (await consumer()) === false);
+
+        // En marcha: la detección del consumidor al abrir y al cerrar.
+        await start();
+        await sleep(2000);
         // Referencia: el descriptor del navegador sobre la salida, visto en /proc (~17 ms por escaneo).
         const browserReading = () => processesUsing(output).some((pid) => pid !== app.pid);
-        const until = async (predicate) => {
-          const started = performance.now();
-          while (performance.now() - started < 5000) { if (await predicate()) return performance.now(); await sleep(10); }
-          return null;
-        };
-        const opens = []; const closes = []; let frame; let settings;
+        const opens = []; const closes = []; let frame;
         for (let round = 0; round < 5; round++) {
-          const opening = page.evaluate(async (deviceId) => {
-            const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } });
-            window.__stream = stream;
-            const video = document.querySelector("video");
-            video.srcObject = stream;
-            await video.play();
-            return stream.getVideoTracks()[0].getSettings();
-          }, target.id);
+          const opening = openStream();
           const fdOpened = await until(browserReading);
           const consumerOn = await until(async () => (await consumer()) === true);
           settings = await opening;
-          if (round === 0) {
-            frame = await page.evaluate(async () => {
-              const video = document.querySelector("video");
-              let frames = 0; const started = performance.now();
-              await new Promise((resolve) => {
-                const count = () => { frames++; if (performance.now() - started < 3000) video.requestVideoFrameCallback(count); else resolve(); };
-                video.requestVideoFrameCallback(count);
-              });
-              const canvas = document.createElement("canvas");
-              canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-              const context = canvas.getContext("2d");
-              context.drawImage(video, 0, 0);
-              const pixel = (x, y) => [...context.getImageData(x, y, 1, 1).data.slice(0, 3)];
-              return { fps: frames / ((performance.now() - started) / 1000), size: [video.videoWidth, video.videoHeight],
-                corners: [pixel(20, 20), pixel(video.videoWidth - 20, 20)] };
-            });
-          } else await sleep(1200);
-          await page.evaluate(() => { window.__stream.getTracks().forEach((track) => track.stop()); document.querySelector("video").srcObject = null; });
+          if (round === 0) frame = await sample();
+          else await sleep(1200);
+          await closeStream();
           const fdClosed = await until(() => !browserReading());
           const consumerOff = await until(async () => (await consumer()) === false);
           opens.push(fdOpened !== null && consumerOn !== null ? consumerOn - fdOpened : NaN);
@@ -1111,8 +1174,9 @@ async function browsersScenario() {
         check(`${name}: Maski vuelve a «En espera» < 1 s tras cerrarla`, closes.every((value) => value < 1000), summary(closes));
       } finally { await browser.close(); }
     }
-    check("El motor sigue activo tras los navegadores", (await engineState(app)) === "running");
-    await app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+    const running = (await engineState(app)) === "running";
+    check("El motor sigue activo tras los navegadores", running);
+    if (running) await stop();
   } finally {
     await app.close();
     server.close();
@@ -1161,7 +1225,7 @@ async function trayScenario() {
     check("Detenido: la bandeja elige el perfil y la ventana lo sigue", await chosen(base), `ventana ${await windowProfile()}`);
     await sleep(800);
     const idleCounts = await app.exec("return { ...__mv.counts };");
-    check("Detenido: elegir no arranca el motor ni vuelve a aplicar la fuente", (await engineState(app)) === "idle" && nodesFree()
+    check("Detenido: elegir no arranca el motor ni vuelve a aplicar la fuente", (await engineState(app)) === "idle" && nodesFree(app.pid)
       && !idleCounts.start_engine && !idleCounts.apply_profile_source && !idleCounts.set_source, JSON.stringify(idleCounts));
 
     // En marcha: en caliente, sin cerrar la cámara virtual.

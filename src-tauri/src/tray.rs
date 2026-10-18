@@ -1,7 +1,7 @@
 use crate::{
     commands::{
-        select_tray_profile_impl, set_tray_source_impl, start_last_profile_impl, stop_engine_impl,
-        toggle_standby_impl,
+        quit_impl, select_tray_profile_impl, set_tray_source_impl, start_last_profile_impl,
+        stop_engine_impl, toggle_standby_impl,
     },
     preferences::{self, TrayProfiles},
     state::{AppState, TrayUi},
@@ -312,7 +312,8 @@ fn quit_app(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        if stop_engine_impl(&app, &state).is_ok() {
+        // Sólo «Salir» cierra la cámara virtual.
+        if quit_impl(&app, &state).is_ok() {
             app.exit(0);
         } else {
             show_main_window(&app);
@@ -373,6 +374,10 @@ pub fn sync_tray(app: &AppHandle, state: &AppState, engine: &EngineStatus) {
             "Maski · en espera · cámara virtual activa"
         } else if active {
             "Maski · cámara activa"
+        } else if engine.idle_output && engine.consumer_connected {
+            "Maski · cámara detenida · una llamada ve la imagen de espera"
+        } else if engine.idle_output {
+            "Maski · cámara detenida · la cámara virtual muestra la imagen de espera"
         } else {
             "Maski · cámara detenida"
         };

@@ -149,6 +149,8 @@ export type EngineStatus = {
   standby: boolean;
   selectedCamera: string | null;
   virtualCamera: string | null;
+  /** Detenido, la cámara virtual sigue abierta con la imagen de espera. */
+  idleOutput: boolean;
   cameraConnected: boolean;
   consumerConnected: boolean;
   fps: number;

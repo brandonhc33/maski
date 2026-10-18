@@ -2,7 +2,8 @@
 
 Fecha: 17-10-2026. Rama `bandeja-salida`, creada desde `main` (`2961aa6`, que
 ya incluye `fondos-separados`).
-Estado: decisiones tomadas (sección 3); punto 1 hecho (17-10-2026).
+Estado: decisiones tomadas (sección 3); punto 1 hecho (17-10-2026) y punto 2
+hecho (18-10-2026).
 
 Objetivo:
 
@@ -137,6 +138,10 @@ Inicio de sesión y configuración:
 5. **Git:** `fondos-separados` fusionado en `main` por avance rápido (sin
    subir) y esta rama creada desde ahí. Un commit por punto y, al cerrar, la
    fusión en `main`, sin subir.
+6. **Reposo** (18-10-2026): sin `exclusive_caps=1` no hay reposo (los
+   navegadores no la listan igualmente y tenerla abierta impediría recargar el
+   módulo como propone la ventana); la detección de consumidores con avisos de
+   inotify también en marcha; un cambio sólo de FPS cuenta como otro formato.
 
 ## 4. Puntos
 
@@ -180,17 +185,60 @@ salida.
    bandeja y elegir en marcha (la salida publica el fondo del perfil, la
    cámara virtual sigue con un solo descriptor y sin reiniciar el motor).
    **No se ejecutó**: necesita tu permiso y la cámara libre.
-2. **Cámara virtual en reposo.** Módulo `idle_output.rs`, entrega de la salida
-   al servicio y vuelta, reglas de formato, reintento, estado y tooltip.
-   Pruebas: unitarias (imagen en reposo con fondo, espejos y sin fondo;
-   reutilizar, reabrir o rechazar según formato y consumidor); ignoradas con
-   v4l2loopback (`/dev/video10` se anuncia como captura en reposo, lo sigue
-   haciendo con el mismo descriptor durante Iniciar y Detener, un lector
-   recibe la imagen de espera y deja de anunciarse al cerrar); el experimento
-   de navegadores contra esa prueba (Chrome sin recargar, Firefox en pestaña
-   nueva) y la CPU del reposo 20 s con y sin consumidor. Arnés: `nodesFree`
-   distingue la webcam libre de la salida en manos de Maski y `browsers` abre
-   los navegadores antes de Iniciar; no se ejecuta sin avisarte.
+2. **Cámara virtual en reposo** (hecho). Módulo `idle_output.rs`: con el
+   motor detenido, el hilo `maski-reposo` mantiene abierta «Maski Virtual
+   Camera» y publica la vista de espera a los FPS de la salida.
+   `StandbyFrames` usa `OutputCompositor::in_standby` (sin fundido inicial) y
+   `compose_standby_into`, que no prepara el fondo habitual (un video habitual
+   ni arranca); sólo recompone y convierte si cambia lo que se ve (fondo de
+   espera, sus espejos y el de composición), si avanza un video de espera
+   porque alguien mira o mientras el fondo no está listo; si no, reescribe el
+   último frame convertido. Se abre en `setup` (`open_at_launch`, en
+   `spawn_blocking`, con los ajustes del último perfil si la ventana aún no
+   envió los suyos), al detener y si falla un inicio (`resume`), con el
+   formato del último perfil (1280×720 a 30 FPS sin perfiles);
+   `device_watch` lo reintenta al cambiar `/dev`. Al Iniciar, `check_start`
+   (antes de cargar el modelo) y `claim` (justo antes de `service::start`,
+   para congelar la imagen lo menos posible) aplican las reglas con ancho,
+   alto y FPS: el mismo formato pasa el descriptor al servicio
+   (`OutputConfig.device`); otro sin lector la reabre; otro con una llamada
+   leyendo rechaza el inicio («Una llamada está usando la cámara virtual a
+   1280×720 a 30 FPS. Ciérrala o usa un perfil con ese formato…»). El hilo
+   `maski-output` devuelve la salida al terminar (`ServiceHandle::stop` y
+   `StartError`), salvo si falló una escritura. Sólo «Salir» (`quit_impl`)
+   la cierra. `EngineStatus.idle_output`, el mensaje «Motor detenido · la
+   cámara virtual muestra la imagen de espera» (o «· una llamada ve la imagen
+   de espera») y el tooltip de la bandeja lo indican. La detección de
+   consumidores, compartida por el servicio y el reposo, barre `/proc` cuando
+   `DeviceOpenWatcher` avisa (inotify `IN_OPEN|IN_CLOSE` sobre el propio
+   nodo; `nix` gana la feature `poll`), cada 500 ms mientras confirma un
+   cambio y cada 5 s como respaldo; sin inotify, cada 500 ms como antes.
+   Comprobado el 17-10-2026: unitarias de la tabla de formatos y el mensaje,
+   de la imagen de espera (sin fondo `#171923`, con imagen, espejo de espera
+   y espejo de composición), de que una vista sin cambios se convierte una
+   sola vez y, en `maski-linux`, de los avisos de apertura y cierre. Con
+   `/dev/video0` y `/dev/video10` libres, las ignoradas
+   `keeps_the_virtual_camera_announced_from_idle_to_running_and_back` en
+   debug y release (480–492 muestras cada 5 ms sin un hueco en el anuncio; el
+   mismo descriptor de reposo a marcha y de vuelta; la imagen de espera en los
+   tres momentos; la detección de consumidores en reposo, con y sin llamada;
+   deja de anunciarse al cerrarla) y `measures_the_idle_output_cpu` en
+   release, 20 s a 1280×720 y 30 FPS con una imagen de 1920×1080:
+   `maski-reposo` 0,5 %; `maski-consumer` 3,2–3,4 % con el barrido cada
+   500 ms y 0,9–1,3 % con los avisos; el lector recibe 30,0 FPS. Otro
+   proceso, quizá Discord, abre el nodo cuatro veces cada 3 s mientras se
+   anuncia. Experimento de navegadores con el binario de esa prueba como
+   emisor: Chrome ve el reposo en la misma página sin recargar (con
+   `devicechange`), al recargar y en pestaña nueva, y lo pierde al cerrarse;
+   Firefox, sólo en pestaña nueva. El 18-10-2026, `cargo test --workspace`,
+   clippy y `npm run test:ui` (40 pruebas; detenido, el mock queda en reposo
+   con su mensaje). Arnés: `nodesFree(pid)` acepta la salida en manos de
+   Maski con un descriptor (sin pid, con la app cerrada, la exige libre);
+   `errors` espera la salida en reposo tras el error, y `browsers` abre
+   Chrome antes de Iniciar: lista la cámara y recibe la espera en reposo,
+   Maski cuenta la llamada, con la misma pista Iniciar pasa al verde y
+   Detener vuelve a la espera sin cortarla, y después las 5 rondas en marcha.
+   **No se ejecutó**: necesita tu permiso y la cámara libre.
 3. **Abrir al iniciar sesión.** `--bandeja`, ventana creada oculta, comandos
    `get_autostart` y `set_autostart`, diálogo «Configuración» y
    `uninstall-local.sh`. Pruebas: unitarias en carpetas temporales (contenido

@@ -27,6 +27,7 @@ const mockEngine: EngineStatus = {
   standby: false,
   selectedCamera: null,
   virtualCamera: null,
+  idleOutput: false,
   cameraConnected: false,
   consumerConnected: false,
   fps: 0,

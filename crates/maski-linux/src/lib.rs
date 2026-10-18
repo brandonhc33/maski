@@ -449,6 +449,48 @@ impl VideoDeviceWatcher {
     }
 }
 
+/// Avisa cuando alguien abre o cierra un nodo: inotify sobre el propio nodo,
+/// no sobre `/dev`, así que no cuesta nada mientras nadie lo toca. Los
+/// descriptores heredados o pasados entre procesos no generan avisos.
+pub struct DeviceOpenWatcher {
+    watch: nix::sys::inotify::Inotify,
+}
+
+impl DeviceOpenWatcher {
+    pub fn new(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        use nix::sys::inotify::{AddWatchFlags as Flags, InitFlags, Inotify};
+        let watch = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
+        watch.add_watch(path.as_ref(), Flags::IN_OPEN | Flags::IN_CLOSE)?;
+        Ok(Self { watch })
+    }
+
+    /// Espera hasta `timeout` a que se abra o se cierre el nodo; devuelve si
+    /// ocurrió y descarta los avisos acumulados.
+    pub fn wait(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
+        use nix::{
+            errno::Errno,
+            poll::{PollFd, PollFlags, PollTimeout, poll},
+        };
+        use std::os::fd::AsFd;
+        let mut descriptors = [PollFd::new(self.watch.as_fd(), PollFlags::POLLIN)];
+        let timeout = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
+        match poll(&mut descriptors, timeout) {
+            Ok(0) | Err(Errno::EINTR) => return Ok(false),
+            Ok(_) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let mut changed = false;
+        loop {
+            match self.watch.read_events() {
+                Ok(events) => changed |= !events.is_empty(),
+                Err(Errno::EAGAIN) => return Ok(changed),
+                Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
 fn is_video_node(name: &str) -> bool {
     name.strip_prefix("video").is_some_and(|suffix| {
         !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
@@ -577,6 +619,23 @@ mod tests {
         assert!(watcher.has_changes().unwrap());
         drop(watcher);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn notices_opens_and_closes_of_the_watched_node() {
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!("maski-aperturas-{}", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let watcher = super::DeviceOpenWatcher::new(&path).unwrap();
+        assert!(!watcher.wait(Duration::from_millis(20)).unwrap());
+        let file = std::fs::File::open(&path).unwrap();
+        assert!(watcher.wait(Duration::from_millis(500)).unwrap());
+        // Los avisos acumulados se descartan juntos.
+        assert!(!watcher.wait(Duration::from_millis(20)).unwrap());
+        drop(file);
+        assert!(watcher.wait(Duration::from_millis(500)).unwrap());
+        drop(watcher);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -87,6 +87,9 @@ pub struct EngineStatus {
     pub standby: bool,
     pub selected_camera: Option<String>,
     pub virtual_camera: Option<String>,
+    /// Con el motor detenido, la cámara virtual sigue abierta y publica la
+    /// imagen de espera (`idle_output`).
+    pub idle_output: bool,
     pub camera_connected: bool,
     pub consumer_connected: bool,
     pub fps: u32,
@@ -137,6 +140,7 @@ impl Default for EngineStatus {
             standby: false,
             selected_camera: None,
             virtual_camera: maski_linux::maski_virtual_camera(),
+            idle_output: false,
             camera_connected: false,
             consumer_connected: false,
             fps: 0,

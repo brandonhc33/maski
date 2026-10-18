@@ -9,6 +9,7 @@ mod device_watch;
 mod diagnostics;
 mod ffmpeg_stderr;
 mod frame_pool;
+mod idle_output;
 mod models;
 mod output;
 mod pipeline;
@@ -59,6 +60,10 @@ pub fn run() {
                 }
                 Err(error) => diagnostics::record_error(&error),
             }
+            // La cámara virtual en reposo, con los fondos ya migrados y fuera
+            // del hilo principal: cargar el fondo de espera no retrasa la ventana.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || idle_output::open_at_launch(&handle));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -112,6 +117,9 @@ pub fn run() {
                 if let Ok(mut client) = state.veadotube.lock() {
                     client.take();
                 }
+                // «Salir» ya cerró la cámara virtual en reposo. Aquí no se une
+                // su hilo: podría estar esperando a este, el principal, para
+                // actualizar la bandeja; el proceso la cierra al terminar.
             }
         });
 }

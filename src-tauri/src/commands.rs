@@ -3,7 +3,9 @@ use crate::{
     background_library::BackgroundLibrary,
     background_video::{VIDEO_EXTENSION, VideoSource},
     camera_source::CameraConfig,
+    idle_output,
     models::{self, ModelDescriptor},
+    output::OutputFormat,
     pipeline::{BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings},
     preferences::{
         self, CameraBrightnessMode, CameraProfile, PreferencesStore, PreferredExpression,
@@ -434,6 +436,10 @@ fn start_engine_locked(
         return Err(format!("Resolución inválida: {width}x{height}"));
     }
     let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(missing_virtual_camera)?;
+    let format = OutputFormat { width, height, fps };
+    // Antes de cargar el modelo: con una llamada viendo la imagen de espera en
+    // otro formato no se inicia.
+    idle_output::check_start(state, format)?;
     // Validar también el modelo antes de retirar una sesión que funciona.
     let model = match source_kind {
         SourceKind::Camera => Some(resolve_model(model_id)?),
@@ -444,13 +450,16 @@ fn start_engine_locked(
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .take();
+    // La salida de un servicio anterior (uno que terminó por un error) vuelve
+    // al reposo hasta que el nuevo la reciba.
     if let Some(previous) = previous {
         state
             .engine
             .lock()
             .map_err(|_| "No se pudo leer el estado del motor")?
             .state = EngineState::Stopping;
-        previous.stop();
+        let output = previous.stop();
+        idle_output::resume(app, state, output);
     }
     let starting_status = {
         let mut engine = state
@@ -474,6 +483,16 @@ fn start_engine_locked(
         engine.clone()
     };
     publish_engine_status(app, state, &starting_status);
+    let fail = |error: String| {
+        if let Ok(mut engine) = state.engine.lock() {
+            engine.state = EngineState::Error;
+            engine.message = error.clone();
+            let status = engine.clone();
+            drop(engine);
+            publish_engine_status(app, state, &status);
+        }
+        error
+    };
     let (source, backend) = match &model {
         Some((_, descriptor, model_path)) => {
             let loaded = match LoadedModel::load(
@@ -482,16 +501,7 @@ fn start_engine_locked(
                 maski_linux::cuda_available(),
             ) {
                 Ok(model) => model,
-                Err(error) => {
-                    if let Ok(mut engine) = state.engine.lock() {
-                        engine.state = EngineState::Error;
-                        engine.message = error.clone();
-                        let status = engine.clone();
-                        drop(engine);
-                        publish_engine_status(app, state, &status);
-                    }
-                    return Err(error);
-                }
+                Err(error) => return Err(fail(error)),
             };
             let backend = format!("{} · {}", descriptor.name, loaded.backend);
             (
@@ -507,8 +517,11 @@ fn start_engine_locked(
             VEADOTUBE_BACKEND.to_string(),
         ),
     };
+    // Con el modelo ya cargado: la imagen de espera se congela lo menos posible.
+    let device = idle_output::claim(app, state, &virtual_camera, format).map_err(fail)?;
     let service = match service::start(ServiceConfig {
         output: OutputConfig {
+            device,
             virtual_camera_path: virtual_camera.clone(),
             width,
             height,
@@ -523,14 +536,9 @@ fn start_engine_locked(
     }) {
         Ok(service) => service,
         Err(error) => {
-            if let Ok(mut engine) = state.engine.lock() {
-                engine.state = EngineState::Error;
-                engine.message = error.clone();
-                let status = engine.clone();
-                drop(engine);
-                publish_engine_status(app, state, &status);
-            }
-            return Err(error);
+            let service::StartError { message, output } = *error;
+            idle_output::resume(app, state, output);
+            return Err(fail(message));
         }
     };
     *state
@@ -574,10 +582,27 @@ pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<Engi
         .engine_operation
         .lock()
         .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
-    stop_engine_locked(app, state)
+    stop_engine_locked(app, state, true)
 }
 
-fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
+/// «Salir»: detiene el motor y cierra también la cámara virtual en reposo.
+pub(crate) fn quit_impl(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    stop_engine_locked(app, state, false)?;
+    idle_output::close(state);
+    Ok(())
+}
+
+/// `rest`: la cámara virtual queda en reposo con la imagen de espera; sin él
+/// (al salir) se cierra.
+fn stop_engine_locked(
+    app: &AppHandle,
+    state: &AppState,
+    rest: bool,
+) -> Result<EngineStatus, String> {
     let stopping_status = {
         let mut engine = state
             .engine
@@ -593,9 +618,8 @@ fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus,
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .take();
-    if let Some(service) = service {
-        service.stop();
-    }
+    let output = service.and_then(service::ServiceHandle::stop);
+    let resting = rest && idle_output::resume(app, state, output);
     let mut engine = state
         .engine
         .lock()
@@ -608,7 +632,11 @@ fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus,
     engine.fps = 0;
     engine.latency = StageLatencies::default();
     engine.backend = "NoopSegmenter".to_string();
-    engine.message = "Motor detenido".to_string();
+    engine.message = if resting {
+        idle_output::idle_message(false)
+    } else {
+        "Motor detenido".to_string()
+    };
     let status = engine.clone();
     drop(engine);
     publish_engine_status(app, state, &status);
@@ -1330,12 +1358,7 @@ pub(crate) fn select_tray_profile_impl(
     // Queda elegido aunque falle un fondo o la fuente, como en la ventana: el
     // perfil conserva su fuente y la ventana muestra el error del fondo.
     let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
-    let options = apply_processing_options(
-        ProcessingOptionsRequest::from(&profile),
-        app,
-        state,
-        revision,
-    );
+    let options = apply_profile_options(app, state, &profile, revision);
     let source = set_source_locked(
         app,
         state,
@@ -1391,15 +1414,26 @@ pub(crate) fn start_last_profile_impl(
     result
 }
 
-fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
-    let profile = preferences::last_active(app)?;
-    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+/// Ajustes y fondos de un perfil, como si la ventana los enviara con
+/// `revision`.
+pub(crate) fn apply_profile_options(
+    app: &AppHandle,
+    state: &AppState,
+    profile: &CameraProfile,
+    revision: u64,
+) -> Result<(), String> {
     apply_processing_options(
-        ProcessingOptionsRequest::from(&profile),
+        ProcessingOptionsRequest::from(profile),
         app,
         state,
         revision,
-    )?;
+    )
+}
+
+fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
+    let profile = preferences::last_active(app)?;
+    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+    apply_profile_options(app, state, &profile, revision)?;
     // Como al aplicar el perfil en la ventana: su fuente y su expresión.
     // Con el motor detenido sólo se elige la fuente.
     set_source_locked(

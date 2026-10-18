@@ -20,7 +20,9 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
     const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
-    let engine = { state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido" };
+    // Detenido, Rust deja la cámara virtual en reposo con la imagen de espera.
+    const resting = "Motor detenido · la cámara virtual muestra la imagen de espera";
+    let engine = { state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", idleOutput: true, cameraConnected: false, consumerConnected: false, fps: 0, latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: resting };
     const libraries = ["background", "standby"];
     window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     // Lo que publica el cliente de veadotube; `veadotube` lo cambia como si avisara Rust.
@@ -142,8 +144,8 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             store = { ...store, profiles: [...store.profiles.filter((item) => item.id !== saved.id), saved], lastProfileId: saved.id, activeProfileIds: { [saved.cameraPath]: saved.id } };
             return store;
           }
-          case "start_engine": engine = { ...engine, state: "running", selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
-          case "stop_engine": engine = { ...engine, state: "idle", standby: false, cameraConnected: false, fps: 0, message: "Motor detenido" }; return engine;
+          case "start_engine": engine = { ...engine, state: "running", idleOutput: false, selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
+          case "stop_engine": engine = { ...engine, state: "idle", idleOutput: true, standby: false, cameraConnected: false, fps: 0, message: resting }; return engine;
           case "set_source": {
             engine = { ...engine, source: args.source, cameraConnected: false,
               message: engine.state === "running" && args.source === "veadotube" ? "veadotube no está abierto · se muestra el fondo de espera" : engine.message };

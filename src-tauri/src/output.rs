@@ -11,14 +11,38 @@ use yuvutils_rs::{
     YuvRange, YuvStandardMatrix, rgba_to_yuv422, yuv422_to_yuyv422,
 };
 
+/// Formato con que se abre la cámara virtual: los consumidores lo leen al
+/// abrirla y no puede cambiar mientras uno la usa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OutputFormat {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl std::fmt::Display for OutputFormat {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}×{} a {} FPS",
+            self.width, self.height, self.fps
+        )
+    }
+}
+
 /// Productor de `/dev/video10`. Se usa `write()` y no el `OutputStream` mmap de
 /// `v4l`: ese stream encola cada buffer recién al pedir el siguiente, lo que
 /// retrasaría un frame cada publicación (y el primero hasta el segundo). En
 /// v4l2loopback, `write()` copia al siguiente buffer del anillo y lo publica en
 /// el acto, sin bloquear.
+///
+/// Con `exclusive_caps=1` el nodo se anuncia como cámara mientras este
+/// descriptor sigue abierto: el reposo y el servicio se lo pasan sin cerrarlo.
 pub(crate) struct VirtualCameraOutput {
     device: Device,
     converter: YuyvConverter,
+    path: String,
+    format: OutputFormat,
 }
 
 impl VirtualCameraOutput {
@@ -44,7 +68,28 @@ impl VirtualCameraOutput {
         Ok(Self {
             device,
             converter: YuyvConverter::new(width, height, format.stride),
+            path: path.to_string(),
+            format: OutputFormat { width, height, fps },
         })
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(crate) fn format(&self) -> OutputFormat {
+        self.format
+    }
+
+    /// Productor que la detección de consumidores debe ignorar.
+    pub(crate) fn producer(&self) -> (u32, Option<c_int>) {
+        (std::process::id(), Some(self.descriptor()))
+    }
+
+    /// Si alguien lee la cámara virtual. Ante la duda (no se pudo
+    /// inspeccionar `/proc`) se supone que sí: cerrarla cortaría una llamada.
+    pub(crate) fn has_readers(&self) -> bool {
+        maski_linux::video_device_has_readers(&self.path, &[self.producer()]).unwrap_or(true)
     }
 
     /// Descriptor propio sobre la cámara virtual. Está abierto con `O_RDWR`, así

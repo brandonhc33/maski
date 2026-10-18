@@ -36,6 +36,8 @@ pub struct AppState {
     pub device_monitor: Mutex<Option<crate::device_watch::DeviceMonitor>>,
     pub engine: Arc<Mutex<EngineStatus>>,
     pub service: Mutex<Option<ServiceHandle>>,
+    /// La cámara virtual con el motor detenido; nunca a la vez que `service`.
+    pub idle_output: Mutex<Option<crate::idle_output::IdleOutput>>,
     /// Fuente elegida; el selector y la bandeja la guardan también en el
     /// perfil activo y aplicar un perfil la cambia.
     pub source: Mutex<SourceKind>,
@@ -59,6 +61,7 @@ impl Default for AppState {
             device_monitor: Mutex::new(None),
             engine: Arc::new(Mutex::new(EngineStatus::default())),
             service: Mutex::new(None),
+            idle_output: Mutex::new(None),
             source: Mutex::new(SourceKind::Camera),
             veadotube: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),

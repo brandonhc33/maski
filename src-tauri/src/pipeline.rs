@@ -236,6 +236,11 @@ pub(crate) struct ConsumerTracker {
 }
 
 impl ConsumerTracker {
+    /// Hay un cambio sin confirmar: hace falta otra observación.
+    pub(crate) fn pending(&self) -> bool {
+        self.candidate != self.connected
+    }
+
     pub(crate) fn observe(&mut self, candidate: bool) -> Option<bool> {
         if candidate == self.connected {
             self.candidate = candidate;
@@ -2885,6 +2890,15 @@ impl OutputCompositor {
         }
     }
 
+    /// Para la cámara virtual en reposo: empieza ya en espera, sin fundido
+    /// desde el color inicial.
+    pub(crate) fn in_standby(width: u32, height: u32) -> Self {
+        Self {
+            requested_standby: true,
+            ..Self::new(width, height)
+        }
+    }
+
     pub(crate) fn set_video_active(&mut self, active: bool) {
         self.video_active = active;
         self.live
@@ -2912,6 +2926,33 @@ impl OutputCompositor {
         );
     }
 
+    /// Sólo la vista de espera, para la cámara virtual en reposo. `blank` es un
+    /// primer plano del tamaño de salida que nunca se ve. Devuelve si la
+    /// imagen quedó estable (fondo listo y sin fundido): mientras no cambien
+    /// los ajustes, repetirla basta.
+    pub(crate) fn compose_standby_into(
+        &mut self,
+        blank: &[u8],
+        settings: &NativeEffectSettings,
+        now: Instant,
+        output: &mut [u8],
+    ) -> bool {
+        // El fondo habitual no se ve: sin prepararlo, un video habitual ni
+        // siquiera arranca su decodificador.
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Transparent,
+            ..settings.clone()
+        };
+        self.compose_view_into(
+            blank,
+            ForegroundAlpha::Mask(None),
+            &settings,
+            true,
+            now,
+            output,
+        )
+    }
+
     /// Avatar de veadotube: RGBA premultiplicado al tamaño de salida. Se
     /// mezcla como `avatar + fondo·(1−α)`; mezclarlo como la webcam
     /// multiplicaría dos veces por el alfa y oscurecería los bordes.
@@ -2934,6 +2975,8 @@ impl OutputCompositor {
         );
     }
 
+    /// Devuelve si la salida es la definitiva: el fondo está listo y no hay
+    /// un fundido en curso.
     fn compose_view_into(
         &mut self,
         foreground: &[u8],
@@ -2942,7 +2985,7 @@ impl OutputCompositor {
         standby: bool,
         now: Instant,
         output: &mut [u8],
-    ) {
+    ) -> bool {
         if standby != self.requested_standby {
             self.requested_standby = standby;
             self.transition_pending = true;
@@ -2965,7 +3008,7 @@ impl OutputCompositor {
             output.copy_from_slice(&self.last_output);
             // El tiempo de carga no cuenta como parte del fundido.
             self.fade_started = None;
-            return;
+            return false;
         }
         if standby {
             self.standby
@@ -2997,6 +3040,7 @@ impl OutputCompositor {
             }
         }
         self.last_output.copy_from_slice(output);
+        !self.transition_pending
     }
 }
 
