@@ -559,6 +559,37 @@ const miniExpressions = { connected: true, message: "", groups: [{ id: "mini", n
   { id: "sin miniatura", name: "sin miniatura", thumbnail: null },
 ] }] };
 
+test("con veadotube no aparece la pestaña Recorte ni el aviso del modelo", async ({ page }) => {
+  await mockTauri(page, { modelAvailable: false });
+  await page.goto("/");
+  const tab = (name) => page.getByRole("tab", { name, exact: true });
+  const missingModel = page.getByText("Sin modelo cargado. Descarga uno desde Recorte para activar los efectos.", { exact: true });
+  await expect(missingModel).toBeVisible();
+  // Abierta en Recorte, elegir veadotube abajo pasa a Origen.
+  await tab("Recorte").click();
+  const source = page.getByRole("combobox", { name: "Origen", exact: true });
+  await source.selectOption("veadotube");
+  await expect(tab("Recorte")).toHaveCount(0);
+  await expect(tab("Origen")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", await tab("Origen").getAttribute("id"));
+  await expect(page.getByRole("tabpanel").getByRole("heading", { name: "veadotube" })).toBeVisible();
+  await expect(missingModel).toHaveCount(0);
+  // El teclado recorre sólo las dos que quedan.
+  await tab("Fondo").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("Origen")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("Fondo")).toBeFocused();
+  await tab("Origen").click();
+  // Con la webcam vuelve, sin cambiar la pestaña abierta.
+  await source.selectOption("/dev/video0");
+  await expect(tab("Recorte")).toBeVisible();
+  await expect(tab("Origen")).toHaveAttribute("aria-selected", "true");
+  await expect(missingModel).toBeVisible();
+  await tab("Recorte").click();
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", await tab("Recorte").getAttribute("id"));
+});
+
 test("las expresiones de veadotube aparecen en la pestaña Origen y se activan con un clic", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);

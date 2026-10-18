@@ -517,7 +517,9 @@ origen elegido: con la webcam, espejo, brillo de la webcam, brillo y
 contraste de imagen y Fluidez; con veadotube, el mensaje de estado, la
 cuadrícula de expresiones y el espejo del avatar. Con veadotube, resolución y
 FPS del selector de abajo son los de la salida, y la vista previa no muestra
-el formato de píxel de la webcam.
+el formato de píxel de la webcam. Tampoco aparecen la pestaña «Recorte» (no
+hay webcam ni modelo; si estaba abierta, se pasa a «Origen») ni el aviso de
+modelo ausente.
 
 **Perfiles**: cada perfil guarda su fuente (`source`, Cámara en los
 anteriores a la versión 7) y su expresión preferida (`expression`: `group`,

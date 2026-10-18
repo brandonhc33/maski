@@ -95,7 +95,7 @@ h1 { margin: 0; font-size: 20px; letter-spacing: -.04em; }
 .primary-button.danger:focus-visible { outline-color: #ff91a2; }
 
 .control-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.panel-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 5px; gap: 4px; border-bottom: 1px solid #242833; }
+.panel-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 5px; gap: 4px; border-bottom: 1px solid #242833; }
 .panel-tabs button { padding: 10px 5px; border: 0; border-radius: 8px; background: transparent; color: #939aab; font-size: 12px; font-weight: 600; }
 .panel-tabs button:hover { background: #1b202c; }
 .panel-tabs button[aria-selected="true"] { background: #2b2241; color: #d1bbff; }

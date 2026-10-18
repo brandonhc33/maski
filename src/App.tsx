@@ -13,18 +13,24 @@ import { useBackgrounds } from "./hooks/useBackgrounds";
 import { useEngine } from "./hooks/useEngine";
 import { useProfiles } from "./hooks/useProfiles";
 
-const tabs = ["Fondo", "Recorte", "Origen"] as const;
+const allTabs = ["Fondo", "Recorte", "Origen"] as const;
+type Tab = (typeof allTabs)[number];
 
 function App() {
   const profiles = useProfiles();
   const library = useBackgrounds(profiles.options, profiles.updateOptions);
   const runtime = useEngine(profiles, library);
-  const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>("Fondo");
+  const [activeTab, setActiveTab] = useState<Tab>("Fondo");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);
+  // Con veadotube no hay webcam ni modelo: «Recorte» no aplica. Si estaba
+  // abierta, pasa a «Origen», donde están las opciones del avatar.
+  const avatar = runtime.engine.source === "veadotube";
+  const tabs = avatar ? allTabs.filter((tab) => tab !== "Recorte") : allTabs;
+  if (avatar && activeTab === "Recorte") setActiveTab("Origen");
 
-  function selectTab(tab: (typeof tabs)[number]) {
+  function selectTab(tab: Tab) {
     setActiveTab(tab);
     panelRef.current?.scrollTo(0, 0);
   }
@@ -63,11 +69,11 @@ function App() {
       </div>
       <aside className="control-panel" aria-label="Ajustes de efectos">
         <div className="panel-tabs" role="tablist" aria-label="Ajustes">
-          {tabs.map((tab, index) => <button key={tab} ref={(element) => { tabRefs.current[index] = element; }} id={`tab-${index}`} role="tab"
+          {tabs.map((tab, index) => <button key={tab} ref={(element) => { tabRefs.current[index] = element; }} id={`tab-${allTabs.indexOf(tab)}`} role="tab"
             aria-selected={activeTab === tab} aria-controls="settings-panel" tabIndex={activeTab === tab ? 0 : -1}
             onClick={() => selectTab(tab)} onKeyDown={(event) => onTabKey(event, index)}>{tab}</button>)}
         </div>
-        <div id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tabs.indexOf(activeTab)}`} ref={panelRef} className={`panel-scroll ${activeTab === "Fondo" ? "background-panel" : ""}`} tabIndex={0}>
+        <div id="settings-panel" role="tabpanel" aria-labelledby={`tab-${allTabs.indexOf(activeTab)}`} ref={panelRef} className={`panel-scroll ${activeTab === "Fondo" ? "background-panel" : ""}`} tabIndex={0}>
           {activeTab === "Fondo" && <BackgroundTab profiles={profiles} library={library} />}
           {activeTab === "Recorte" && <SegmentationTab profiles={profiles} runtime={runtime} />}
           {activeTab === "Origen" && <SourceTab profiles={profiles} runtime={runtime} />}

@@ -11,7 +11,7 @@ export function Preview({ runtime, options, optionsError }: { runtime: EngineCon
       <div className="preview-badge"><span className={previewActive ? (engine.standby ? "standby-dot" : "live-dot") : "idle-dot"} />{previewActive ? (engine.standby ? "EN ESPERA · SEÑAL ACTIVA" : "EFECTOS NATIVOS ACTIVOS") : "VISTA PREVIA"}</div>
       {(operationBusy || engine.state === "starting") && <div className="preview-connecting"><RefreshCw className="spin" size={22} />{previewActive ? "Actualizando cámara…" : "Conectando cámara…"}</div>}
       {optionsError || previewError || engine.state === "error" ? <div role="alert" className="preview-message is-error"><CircleAlert size={18} />{optionsError || previewError || engine.message}</div>
-        : !system.modelAvailable && <div className="preview-message"><CircleAlert size={18} />Sin modelo cargado. Descarga uno desde Recorte para activar los efectos.</div>}
+        : !system.modelAvailable && engine.source !== "veadotube" && <div className="preview-message"><CircleAlert size={18} />Sin modelo cargado. Descarga uno desde Recorte para activar los efectos.</div>}
     </div>
     <div className="preview-toolbar">
       <strong title={engine.message}>{engine.message}</strong>

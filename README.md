@@ -221,7 +221,8 @@ En Maski:
 - **Pestaña Origen**: muestra sólo las opciones del origen elegido. Con
   veadotube, su estado, las miniaturas de las expresiones del avatar (un clic
   la cambia en veadotube en unos 100 ms) y el espejo del avatar; con la
-  webcam, sus ajustes de imagen y Fluidez.
+  webcam, sus ajustes de imagen y Fluidez. La pestaña **Recorte** sólo
+  aparece con la webcam: el avatar no usa el modelo.
 - **Perfiles**: cada perfil guarda su fuente y la última expresión elegida en
   la cuadrícula. Al aplicarlo cambia de fuente y pone esa expresión si existe
   en el avatar; si no existe lo avisa y el perfil la conserva. Los perfiles
