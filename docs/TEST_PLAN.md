@@ -51,11 +51,12 @@ Objetivo MVP en RTX 3060 Ti:
 
 - [x] Chrome/Chromium (preview WebRTC) (08-10-2026, Google Chrome 154 con
   perfil temporal, escenario `browsers`; detección del consumidor < 1 s).
-- [ ] Navegadores con Maski detenido (cámara virtual en reposo). Con el
-  binario de `measures_the_idle_output_cpu` como emisor (17-10-2026), Chrome
-  155 la ve en la misma página sin recargar (con `devicechange`), al recargar
-  y en una pestaña nueva, y la pierde al cerrarse; Firefox, sólo en una
-  pestaña nueva. Falta el escenario `browsers` con la aplicación.
+- [x] Chrome con Maski detenido (cámara virtual en reposo) (18-10-2026,
+  escenario `browsers`): la lista, recibe la imagen de espera y la misma pista
+  sigue viva al Iniciar y al Detener. Con el binario de
+  `measures_the_idle_output_cpu` como emisor (17-10-2026), Chrome 155 la ve en
+  la misma página sin recargar (con `devicechange`), al recargar y en una
+  pestaña nueva, y la pierde al cerrarse; Firefox, sólo en una pestaña nueva.
 - [ ] Google Meet en Chromium (preview y llamada de prueba).
 - [ ] Discord (preview y llamada de prueba).
 - [ ] Zoom (preview y llamada de prueba).
@@ -123,6 +124,8 @@ aislados en `/tmp/maski-native`; nunca usa la biblioteca ni los perfiles
 personales. Acciona la bandeja por StatusNotifierItem/dbusmenu y comprueba
 nodos, descriptores y controles de la webcam con `/proc` y `v4l2-ctl`.
 Exige Maski cerrado y los nodos libres; no compilar durante la ejecución.
+Usa `python3` con Pillow y numpy: si el de mise o pyenv no los tiene, poner
+delante en `PATH` una carpeta con un enlace `python3` a `/usr/bin/python3`.
 
 ```bash
 npx tauri build --no-bundle
@@ -376,9 +379,9 @@ los dos árboles; la CPU por hilo de esa variante no vale.
 
 - El submenú **Origen** de la bandeja (antes **Fuente**; Cámara ·
   veadotube, marcado el actual, guarda la elección en el perfil activo) y el
-  submenú **Perfil** no se probaron en el escritorio: la lógica tiene pruebas
-  en Rust y en la interfaz, y el escenario `tray` del arnés los acciona por
-  dbusmenu, pero no se abrió la interfaz de Maski en la sesión del usuario.
+  submenú **Perfil** no se han usado a mano: la lógica tiene pruebas en Rust
+  y en la interfaz, y el escenario `tray` del arnés los acciona por dbusmenu
+  (pasa el 18-10-2026).
 - En una llamada real (Meet, Discord o Zoom): cambiar Cámara ↔ veadotube con
   la llamada abierta, elegir expresiones, aplicar un perfil con veadotube e
   iniciar sin webcam conectada.

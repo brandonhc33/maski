@@ -1198,7 +1198,9 @@ async function trayScenario() {
   const before = cameraControls();
   const color = [32, 192, 64];
   const frame = path.join(work, "salida-perfil-bandeja.png");
-  const app = await launch();
+  // Sin los perfiles de otras ejecuciones: `library` cambia el fondo del
+  // último y dos «Color & prueba» harían ambiguo el clic por nombre.
+  const app = await launch({ prepare: (dirs) => fs.rmSync(path.join(dirs.config, "cl.brandonhc.maski/profiles.json"), { force: true }) });
   try {
     await waitReady(app);
     const tray = await app.tray();
@@ -1210,7 +1212,9 @@ async function trayScenario() {
     // Al perfil predeterminado que guarda la ventana se suma otro con fondo de color.
     const store = await app.run(`
       await __mv.until(async () => (await __mv.invoke("get_preferences")).profiles.length === 1, 10000);
-      const base = (await __mv.invoke("get_preferences")).profiles[0];
+      const { profiles } = await __mv.invoke("get_preferences");
+      if (profiles.length !== 1) throw new Error("Se esperaba sólo el perfil predeterminado y hay " + profiles.length);
+      const base = profiles[0];
       return await __mv.invoke("save_profile", { profile: { ...base, id: "", name: "Color & prueba", mode: "color", color: "#20c040", source: "camera", expression: null } });`);
     const base = store.profiles.find((profile) => profile.mode !== "color");
     const colored = store.profiles.find((profile) => profile.mode === "color");
@@ -1409,7 +1413,11 @@ async function videoScenario() {
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, "video.json"), "utf8"));
       const sizes = manifest.variants.map((variant) => ({ ...variant, bytes: fs.statSync(path.join(dir, variant.file)).size }));
       log(`${path.basename(source)} · original ${bytes.length} bytes · normalización/sondeo ${outcome.normalizingMs?.toFixed(0)} ms · importación con copia ${ms.toFixed(0)} ms · variantes ${JSON.stringify(sizes)}`);
-      check("Dos variantes, miniatura e insignia", asset.videoHeights.join() === "720,1080" && outcome.thumbnail === 320 && Boolean(outcome.badge));
+      // Como `video_import`: 720 y 1080 y, si el original supera 1920×1080, también él.
+      const [sourceWidth, sourceHeight] = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", source], { encoding: "utf8" }).trim().split(",").map(Number);
+      const larger = sourceWidth > 1920 || sourceHeight > 1080;
+      check(`${larger ? "Tres" : "Dos"} variantes, miniatura e insignia`, asset.videoHeights.slice(0, 2).join() === "720,1080" && asset.videoHeights.length === (larger ? 3 : 2)
+        && outcome.thumbnail === 320 && Boolean(outcome.badge), `${sourceWidth}×${sourceHeight} · alturas ${asset.videoHeights.join(", ")}`);
       check("Progreso de normalización recibido", outcome.progress.length >= 2 && outcome.progress.includes(1));
       check("Subida y temporales retirados", fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0 && !temporaries());
       for (const variant of sizes) {

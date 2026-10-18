@@ -3,8 +3,9 @@
 Fecha: 17-10-2026. Rama `bandeja-salida`, creada desde `main` (`2961aa6`, que
 ya incluye `fondos-separados`).
 Estado: **cerrado** (18-10-2026). Punto 1 hecho el 17-10-2026 y puntos 2, 3 y
-4 el 18-10-2026; fusionado en `main` por avance rápido, sin subir. Quedan tus
-pruebas (sección 6), entre ellas el arnés nativo.
+4 el 18-10-2026; fusionado en `main` por avance rápido, sin subir. El arnés
+nativo pasó el 18-10-2026 (sección 4, al final); quedan tus pruebas a mano
+(sección 6).
 
 Objetivo:
 
@@ -185,7 +186,7 @@ salida.
    el motor sigue detenido y sin `apply_profile_source`), Iniciar desde la
    bandeja y elegir en marcha (la salida publica el fondo del perfil, la
    cámara virtual sigue con un solo descriptor y sin reiniciar el motor).
-   **No se ejecutó**: necesita tu permiso y la cámara libre.
+   El arnés se ejecutó el 18-10-2026 (ver al final de la sección).
 2. **Cámara virtual en reposo** (hecho). Módulo `idle_output.rs`: con el
    motor detenido, el hilo `maski-reposo` mantiene abierta «Maski Virtual
    Camera» y publica la vista de espera a los FPS de la salida.
@@ -239,7 +240,7 @@ salida.
    Chrome antes de Iniciar: lista la cámara y recibe la espera en reposo,
    Maski cuenta la llamada, con la misma pista Iniciar pasa al verde y
    Detener vuelve a la espera sin cortarla, y después las 5 rondas en marcha.
-   **No se ejecutó**: necesita tu permiso y la cámara libre.
+   El arnés se ejecutó el 18-10-2026 (ver al final de la sección).
 3. **Abrir al iniciar sesión** (hecho). Módulo `autostart.rs`, con la
    carpeta y el ejecutable como parámetros (sólo `environment` lee
    `XDG_CONFIG_HOME`, `HOME`, `APPIMAGE` y `current_exe`): activar escribe
@@ -279,7 +280,7 @@ salida.
    conserva el de otro ejecutable. Arnés: escenario `autostart` (con
    `--bandeja` la ventana queda oculta, con la bandeja y la cámara virtual en
    reposo; abrir Maski otra vez la muestra) y, en `engine`, la ventana se
-   muestra sin `--bandeja`. **No se ejecutó**.
+   muestra sin `--bandeja`. El arnés se ejecutó el 18-10-2026 (ver abajo).
 4. **Documentación y cierre** (hecho). ARCHITECTURE: en «Captura y salida»,
    el reposo, la entrega del descriptor, las reglas de formato y la detección
    de consumidores con inotify; en «Estado y comunicación con React», la
@@ -295,6 +296,19 @@ salida.
    `MASKI_VIRTUAL_CAMERA`), `nodesFree` y los escenarios `tray`, `autostart`
    y `browsers` en el arnés, los navegadores en reposo en Compatibilidad,
    «Fondo, Recorte y Origen» y el submenú «Fuente» → «Origen».
+
+**Arnés nativo, 18-10-2026** (lo ejecutaste tú, con la versión de `main`):
+pasan `engine`, `cycles` y `errors` (con la salida en reposo tras detener y
+tras el error, y la ventana visible al abrir), `library`, `tray`, `autostart`,
+`browsers` (Chrome lista Maski en reposo y recibe la imagen de espera, y la
+misma pista sigue viva al Iniciar y al Detener) y `video` (35 de 36). Dos
+fallos fueron del arnés y se corrigieron después: `tray` partía de los perfiles
+de ejecuciones anteriores en `/tmp/maski-native` (`library` cambia el fondo
+del último y con dos «Color & prueba» el clic por nombre elegía el otro), así
+que ahora borra `profiles.json` al empezar; `video` exigía dos variantes,
+pero un video mayor que 1920×1080 guarda también la original desde
+`7978da0`. El arnés necesita el `python3` del sistema: el de mise no tiene
+numpy ni Pillow.
 
 ## 5. Ideas aparte (fuera de este plan)
 
@@ -313,7 +327,3 @@ salida.
 - Activar «Abrir Maski al iniciar sesión» desde la versión instalada y cerrar
   e iniciar sesión: la ventana no aparece, el icono sí y la cámara virtual ya
   está en Chrome; abrir Maski desde el menú muestra la ventana.
-- El arnés nativo, con Maski cerrado y `/dev/video0` y `/dev/video10` libres
-  (`npx tauri build --no-bundle` antes): `tray`, `autostart` y `browsers`,
-  nuevos o cambiados, y los que usan `nodesFree` (`engine`, `cycles`,
-  `errors`, `library` y `video`).
