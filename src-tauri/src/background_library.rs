@@ -7,6 +7,7 @@ use crate::{
 };
 use image::RgbaImage;
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -181,7 +182,72 @@ fn asset(directory: &Path, id: &str, thumbnail: &Path) -> BackgroundAsset {
     }
 }
 
+/// Nombres puestos a mano, por id. El id no cambia: es el del archivo, y lo
+/// usan los perfiles y los fondos fijados.
+const NAMES: &str = "names.json";
+const MAX_NAME_CHARS: usize = 80;
+
+fn read_names(directory: &Path) -> Result<BTreeMap<String, String>, String> {
+    match fs::read(directory.join(NAMES)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Los nombres de los fondos están dañados: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(format!(
+            "No se pudieron leer los nombres de los fondos: {error}"
+        )),
+    }
+}
+
+fn write_names(directory: &Path, names: &BTreeMap<String, String>) -> Result<(), String> {
+    let temporary = directory.join(format!("{NAMES}.tmp"));
+    serde_json::to_vec_pretty(names)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| fs::write(&temporary, bytes))
+        .and_then(|()| fs::rename(&temporary, directory.join(NAMES)))
+        .map_err(|error| {
+            let _ = fs::remove_file(&temporary);
+            format!("No se pudo guardar el nombre del fondo: {error}")
+        })
+}
+
+/// Cambia el nombre que se muestra y lo devuelve como quedó.
+pub(crate) fn rename(directory: &Path, id: &str, name: &str) -> Result<String, String> {
+    let id = safe_background_id(id)?;
+    if !is_background(&directory.join(id)) {
+        return Err("Ese fondo ya no está en la biblioteca".into());
+    }
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("Escribe un nombre para el fondo".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+        return Err(format!(
+            "El nombre admite hasta {MAX_NAME_CHARS} caracteres"
+        ));
+    }
+    let mut names = read_names(directory)?;
+    names.insert(id.into(), name.clone());
+    write_names(directory, &names)?;
+    Ok(name)
+}
+
 pub(crate) fn list(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
+    let mut assets = list_files(directory)?;
+    match read_names(directory) {
+        Ok(mut names) => {
+            for asset in &mut assets {
+                if let Some(name) = names.remove(&asset.id) {
+                    asset.name = name;
+                }
+            }
+        }
+        // Se ven con el nombre de su archivo.
+        Err(error) => crate::diagnostics::record_error(&error),
+    }
+    Ok(assets)
+}
+
+fn list_files(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
     let mut paths: Vec<_> = fs::read_dir(directory)
         .map_err(|error| format!("No se pudo abrir la biblioteca de fondos: {error}"))?
         .filter_map(Result::ok)
@@ -270,6 +336,14 @@ pub(crate) fn delete(directory: &Path, id: &str) -> Result<(), String> {
         crate::diagnostics::record_error(&format!(
             "No se pudo eliminar la miniatura de {id}: {error}"
         ));
+    }
+    // El fondo ya no está: un nombre que sobra no es un fallo al eliminarlo.
+    if let Err(error) = read_names(directory).and_then(|mut names| {
+        names
+            .remove(id)
+            .map_or(Ok(()), |_| write_names(directory, &names))
+    }) {
+        crate::diagnostics::record_error(&error);
     }
     Ok(())
 }
@@ -502,6 +576,40 @@ mod tests {
         let longest = save(&directory.0, &format!("{}.webp", "ñ".repeat(200)), &png()).unwrap();
         assert!(Path::new(&longest.thumbnail_path).is_file());
         assert!(format!("{}.png.tmp", longest.id).len() <= 255);
+    }
+
+    #[test]
+    fn renaming_changes_only_the_shown_name_and_goes_with_the_background() {
+        let directory = TempDirectory::new();
+        let first = save(&directory.0, "gemini_generated_image_1.png", &png()).unwrap();
+        let second = save(&directory.0, "playa.png", &png()).unwrap();
+        let name_of = |id: &str| {
+            let assets = list(&directory.0).unwrap();
+            assets
+                .into_iter()
+                .find(|asset| asset.id == id)
+                .unwrap()
+                .name
+        };
+        assert_eq!(
+            rename(&directory.0, &first.id, "  Oficina   Zen ✨ ").unwrap(),
+            "Oficina Zen ✨"
+        );
+        assert_eq!(name_of(&first.id), "Oficina Zen ✨");
+        assert_eq!(name_of(&second.id), "playa");
+        assert!(directory.0.join(&first.id).is_file());
+        for name in ["", "   ", "\u{7}", &"a".repeat(MAX_NAME_CHARS + 1)] {
+            assert!(rename(&directory.0, &first.id, name).is_err(), "{name:?}");
+        }
+        assert!(rename(&directory.0, "falta.png", "Otro").is_err());
+        assert!(rename(&directory.0, "../playa.png", "Otro").is_err());
+        assert_eq!(name_of(&first.id), "Oficina Zen ✨");
+
+        delete(&directory.0, &first.id).unwrap();
+        assert!(read_names(&directory.0).unwrap().is_empty());
+        // Con el archivo dañado se listan con el nombre del suyo.
+        fs::write(directory.0.join(NAMES), b"{").unwrap();
+        assert_eq!(name_of(&second.id), "playa");
     }
 
     #[test]

@@ -298,6 +298,27 @@ pub async fn delete_background_image(
     .map_err(|error| format!("La eliminación se interrumpió: {error}"))?
 }
 
+/// Cambia el nombre que se muestra; el archivo y su id siguen igual.
+#[tauri::command]
+pub async fn rename_background_image(
+    background_id: String,
+    library: BackgroundLibrary,
+    name: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        let directory = background_directory(&app, library)?;
+        crate::background_library::rename(&directory, &background_id, &name)
+    })
+    .await
+    .map_err(|error| format!("El cambio de nombre se interrumpió: {error}"))?
+}
+
 #[tauri::command]
 pub async fn get_system_status() -> Result<SystemStatus, String> {
     tauri::async_runtime::spawn_blocking(system_status)

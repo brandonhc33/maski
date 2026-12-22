@@ -95,8 +95,9 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   nada (registro en `backgrounds/migracion.log`). Videos H.264 sin audio,
   hasta 60 s/200 MiB, variantes 720/1080 y resolución de origen para videos
   mayores, con compresión CRF 18 y escalado Lanczos; calidad independiente por
-  fondo y por perfil, decodificación NVDEC/VAAPI con respaldo CPU y pausa
-  cuando no hay consumidor ni vista previa.
+  fondo y por perfil, decodificación por CPU hasta 1080p y NVDEC/VAAPI por
+  encima, y pausa cuando no hay consumidor ni vista previa. Cada fondo se puede
+  renombrar.
 - Detección de NVIDIA/CUDA mediante `nvidia-smi`.
 - Detección de `v4l2loopback` y cámara virtual Maski.
 - Contrato `SegmentationEngine` para intercambiar modelos.

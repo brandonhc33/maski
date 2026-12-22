@@ -3,6 +3,7 @@ import { ChevronDown, Film, FlipHorizontal2, Pin, Plus, RefreshCw, Trash2 } from
 import { MAX_PINNED, type BackgroundsController } from "../hooks/useBackgrounds";
 import type { ProfilesController } from "../hooks/useProfiles";
 import type { BackgroundLibrary, VideoResolution } from "../lib/types";
+import { BackgroundName, nameTitle, SlidingName } from "./BackgroundName";
 import { ControlSlider } from "./ControlSlider";
 
 const colors = [
@@ -19,7 +20,7 @@ export function EffectTile({ name, active, onClick, disabled, children }: { name
 
 export function BackgroundTab({ profiles, library }: { profiles: ProfilesController; library: BackgroundsController }) {
   const { options, updateOptions } = profiles;
-  const { backgroundsLoading, fileInputRef, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, chooseImport, importBackground, removeBackground, pinned, togglePin } = library;
+  const { backgroundsLoading, fileInputRef, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, chooseImport, importBackground, renameBackground, removeBackground, pinned, togglePin } = library;
   const [target, setTarget] = useState<BackgroundLibrary>("background");
   const standby = target === "standby";
   // Cada sección sólo ve su biblioteca: un id de la otra no está aquí.
@@ -72,13 +73,13 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
               const isPinned = !standby && pinned.includes(background.id);
               const pinLabel = `${isPinned ? "Quitar del" : "Fijar en el"} modo mini: ${background.name}`;
               return <div className="background-tile" key={background.id}>
-                <button type="button" className={active ? "background-item active" : "background-item"} title={background.name} aria-pressed={active}
+                <button type="button" className={active ? "background-item active" : "background-item"} title={nameTitle(background.name)} aria-pressed={active}
                   onClick={() => updateOptions(standby ? { standbyBackgroundId: background.id } : { mode: "image", backgroundId: background.id })}>
                   <span className="tile-art"><img crossOrigin="anonymous" loading="lazy" decoding="async" src={background.dataUrl} alt="" />
                     {background.kind === "video" && <span className="video-badge" role="img" aria-label={`Video, ${Math.round(background.durationSeconds ?? 0)} segundos`}>
                       <Film size={12} />{Math.floor((background.durationSeconds ?? 0) / 60)}:{String(Math.floor((background.durationSeconds ?? 0) % 60)).padStart(2, "0")}
                     </span>}</span>
-                  <span className="tile-name">{background.name}</span>
+                  <SlidingName name={background.name} />
                 </button>
                 {!standby && (isPinned || pinned.length < MAX_PINNED) && <button type="button" className="pin-button" aria-pressed={isPinned}
                   aria-label={pinLabel} title={pinLabel} onClick={() => togglePin(background.id)}><Pin size={14} /></button>}
@@ -96,25 +97,27 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
           </div>}
           {selected && <div className="selected-background">
             <div className="selected-row">
-              <strong>{selected.name}</strong>
-              <button type="button" className="quick-button" aria-label="Voltear fondo" aria-pressed={mirrored}
-                onClick={() => updateOptions(standby ? { mirrorStandbyBackground: !mirrored } : { mirrorBackground: !mirrored })}>
-                <FlipHorizontal2 size={16} />Voltear</button>
+              <BackgroundName key={selected.id} name={selected.name} onRename={(name) => renameBackground(selected, target, name)} />
               <button type="button" className="icon-button" onClick={() => void removeBackground(selected, target)} disabled={backgroundDeletingId === selected.id}
                 title={`Eliminar ${selected.name}`} aria-label={`Eliminar ${selected.name}`}>
                 {backgroundDeletingId === selected.id ? <RefreshCw className="spin" size={16} /> : <Trash2 size={16} />}
               </button>
             </div>
-            {selected.kind === "video" && <label>Calidad del video
-              <select value={resolution} title={`Salida actual: ${width}×${height}`} onChange={(event) => {
-                const value = event.target.value as VideoResolution;
-                updateOptions(standby ? { standbyVideoResolution: value } : { videoResolution: value });
-              }}>
-                <option value="auto">Automática, según la salida</option><option value="720">720p, menor consumo</option>
-                <option value="1080" disabled={!selected.videoHeights.includes(1080)}>1080p, alta calidad</option>
-                <option value="original">Máxima{largest ? ` · ${largest.width}×${largest.height}` : ", la mejor disponible"}</option>
-              </select>
-            </label>}
+            <div className="selected-options">
+              {selected.kind === "video" && <label>Calidad del video
+                <select value={resolution} title={`Salida actual: ${width}×${height}`} onChange={(event) => {
+                  const value = event.target.value as VideoResolution;
+                  updateOptions(standby ? { standbyVideoResolution: value } : { videoResolution: value });
+                }}>
+                  <option value="auto">Automática, según la salida</option><option value="720">720p, menor consumo</option>
+                  <option value="1080" disabled={!selected.videoHeights.includes(1080)}>1080p, alta calidad</option>
+                  <option value="original">Máxima{largest ? ` · ${largest.width}×${largest.height}` : ", la mejor disponible"}</option>
+                </select>
+              </label>}
+              <button type="button" className="quick-button" aria-label="Voltear fondo" aria-pressed={mirrored}
+                onClick={() => updateOptions(standby ? { mirrorStandbyBackground: !mirrored } : { mirrorBackground: !mirrored })}>
+                <FlipHorizontal2 size={16} />Voltear</button>
+            </div>
           </div>}
           {backgroundError && <p role="alert" className="field-error">{backgroundError}</p>}
         </div>}

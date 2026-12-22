@@ -183,6 +183,12 @@ export async function saveBackgroundVideo(file: File, library: BackgroundLibrary
   }
 }
 
+/** Devuelve el nombre como quedó guardado. */
+export async function renameBackgroundImage(backgroundId: string, library: BackgroundLibrary, name: string): Promise<string> {
+  if (!isTauri) return name;
+  return invoke("rename_background_image", { backgroundId, library, name });
+}
+
 export async function deleteBackgroundImage(backgroundId: string, library: BackgroundLibrary): Promise<void> {
   if (!isTauri) return;
   return invoke("delete_background_image", { backgroundId, library });

@@ -675,6 +675,15 @@ imágenes, y `styles.css` quita la selección de texto en toda la ventana. Queda
 fuera el campo de texto (seleccionar, cortar, copiar y pegar) y lo que conviene
 copiar: comandos, rutas y el último error.
 
+## Nombres de los fondos
+
+El id de un fondo es el nombre de su archivo y no cambia: lo usan los perfiles y
+los fijados. `rename_background_image` guarda el nombre puesto a mano en el
+`names.json` de su biblioteca, `list` lo aplica y `delete` lo retira. Bajo la
+miniatura, `SlidingName` lo desliza al pasar el ratón sólo si no cabe: es CSS,
+el desplazamiento sale de `100cqw - 100%`. Con el movimiento reducido no se
+mueve y lo enseña el globo del sistema.
+
 ## Modo mini y guía de primer uso
 
 `set_mini_window` guarda el tamaño, encoge la ventana y pide «siempre encima».

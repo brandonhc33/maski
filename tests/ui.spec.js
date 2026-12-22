@@ -164,6 +164,10 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
               ...window.__MASKI_TEST__.videoOnly720 ? [] : [{ resolution: "1080", width: 1920, height: 1080 }],
             ] };
           }
+          case "rename_background_image": {
+            if (args.name === "Repetido") throw "No se pudo guardar el nombre del fondo: disco lleno";
+            return args.name;
+          }
           case "delete_background_image": if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida"; return;
           case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet, longpipe];
           case "get_preferences": return store;
@@ -263,6 +267,7 @@ async function expectOrigin(page, value) {
   await openOrigin(page);
   await expect(originChoice(page, value)).toHaveAttribute("aria-pressed", "true");
 }
+const tile = (page, name) => page.locator(".background-item").filter({ has: page.getByText(name, { exact: true }) });
 const profileChip = (page, id) => page.locator(`[data-profile="${id}"]`);
 const activeProfile = (page) => page.locator('[data-profile][aria-pressed="true"]');
 const chooseProfile = (page, id) => profileChip(page, id).click();
@@ -1282,19 +1287,19 @@ test("importa un video de espera sin cambiar el fondo habitual y sincroniza la p
   await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
-  await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(tile(page, "Parque")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Calidad del video")).toHaveValue("original");
   await page.getByRole("button", { name: "Fondo oscuro", exact: true }).click();
   await expect(page.getByRole("button", { name: "Fondo oscuro", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(tile(page, "Parque")).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByLabel("Calidad del video")).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.standbyBackgroundId)).toBe(null);
-  await page.getByTitle("Parque", { exact: true }).click();
+  await tile(page, "Parque").click();
   await expect(page.getByLabel("Calidad del video")).toHaveValue("original");
   await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
   // El video se importó en la biblioteca de espera y no aparece en la habitual.
-  await expect(page.getByTitle("Parque", { exact: true })).toHaveCount(0);
+  await expect(tile(page, "Parque")).toHaveCount(0);
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.find(({ command }) => command === "import_background_video").args.library)).toBe("standby");
   await page.getByRole("button", { name: "Encender", exact: true }).click();
   await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
@@ -1491,10 +1496,10 @@ test("los subpaneles conservan calidad y espejo independientes con opciones visi
   await expect(mirror).toHaveAttribute("aria-pressed", "false");
   await mirror.click();
   // El video de espera no está en Habitual: se importa otra copia.
-  await expect(page.getByTitle("Parque", { exact: true })).toHaveCount(0);
+  await expect(tile(page, "Parque")).toHaveCount(0);
   await page.getByRole("button", { name: "Importar imagen o video", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
-  await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(tile(page, "Parque")).toHaveAttribute("aria-pressed", "true");
   await expect(quality).toHaveValue("auto");
   await assertBackgroundPanelFits(page);
   await quality.selectOption("1080");
@@ -2066,6 +2071,60 @@ test("un modelo de entrada fija se descarga con su licencia y bloquea la calidad
   expect(license).toContain("licencia MIT");
   await expect(quality).toBeDisabled();
   await expect(page.getByText("Longpipe Large usa siempre 640×400; la calidad sólo cambia los modelos RVM.")).toBeVisible();
+});
+
+test("el nombre de un fondo se desliza sólo si no cabe, y se puede cambiar", async ({ page }) => {
+  const long = { id: "bg-largo.png", name: "Oficina Zen GreenSoft con vista al jardín", kind: "image", videoHeights: [], videoVariants: [], thumbnailPath: "/library/x.png" };
+  await mockTauri(page, { profile: { backgroundId: long.id } });
+  await page.addInitScript((extra) => { window.__MASKI_TEST__.extraBackgrounds = extra; }, [long, { ...long, id: "bg-corto.png", name: "Mar" }]);
+  await page.goto("/");
+  const card = page.locator(".selected-background");
+  // En la tarjeta del elegido se lee entero, sin puntos suspensivos.
+  const full = card.getByText(long.name, { exact: true });
+  await expect(full).toBeVisible();
+  expect(await full.evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
+
+  // El final de la animación: el desplazamiento que deja ver la última letra.
+  const shift = (name) => tile(page, name).locator(".tile-name > span").evaluate((text) => {
+    const [animation] = text.getAnimations();
+    if (!animation) return null;
+    animation.pause();
+    animation.currentTime = animation.effect.getComputedTiming().delay + animation.effect.getComputedTiming().duration - 1;
+    const gap = text.parentElement.getBoundingClientRect().right - text.getBoundingClientRect().right;
+    return { moved: new DOMMatrix(getComputedStyle(text).transform).e, gap };
+  });
+  expect(await shift(long.name)).toBeNull();
+  await tile(page, long.name).hover();
+  const slid = await shift(long.name);
+  expect(slid.moved).toBeLessThan(-50);
+  expect(Math.abs(slid.gap)).toBeLessThan(1.5);
+  await tile(page, "Mar").hover();
+  expect((await shift("Mar")).moved).toBe(0);
+
+  // Cambiarlo: Escape lo deja igual, un fallo conserva lo escrito y Enter lo guarda.
+  const renames = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "rename_background_image").map((call) => call.args));
+  const pencil = card.getByRole("button", { name: /^Cambiar el nombre de/ });
+  const field = card.getByRole("textbox", { name: "Nombre del fondo" });
+  await pencil.click();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(long.name);
+  await field.fill("Otro");
+  await page.keyboard.press("Escape");
+  await expect(full).toBeVisible();
+  await expect(pencil).toBeFocused();
+  expect(await renames()).toEqual([]);
+  await pencil.click();
+  await field.fill("Repetido");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("No se pudo guardar el nombre");
+  await expect(field).toHaveValue("Repetido");
+  await field.fill("  Zen GreenSoft ");
+  await card.getByRole("button", { name: "Guardar el nombre" }).click();
+  await expect(card.getByText("Zen GreenSoft", { exact: true })).toBeVisible();
+  await expect(tile(page, "Zen GreenSoft")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect((await renames()).at(-1)).toEqual({ backgroundId: long.id, library: "background", name: "Zen GreenSoft" });
+  await assertWindowFits(page);
 });
 
 test("los nombres largos no ensanchan el panel Fondo", async ({ page }) => {

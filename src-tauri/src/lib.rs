@@ -32,9 +32,9 @@ use commands::{
     get_engine_status, get_preferences, get_recent_errors, get_system_status,
     get_veadotube_expressions, get_virtual_camera_command, import_background_video,
     list_background_images, list_models, list_video_devices, list_video_formats, minimize_window,
-    next_preview_frame, reorder_profiles, save_background_image, save_profile, select_model,
-    set_autostart, set_mini_window, set_processing_options, set_source, set_standby,
-    set_veadotube_expression, start_engine, stop_engine,
+    next_preview_frame, rename_background_image, reorder_profiles, save_background_image,
+    save_profile, select_model, set_autostart, set_mini_window, set_processing_options, set_source,
+    set_standby, set_veadotube_expression, start_engine, stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
@@ -133,6 +133,7 @@ pub fn run() {
             append_video_upload,
             import_background_video,
             delete_background_image,
+            rename_background_image,
             get_preferences,
             save_profile,
             delete_profile,

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { deleteBackgroundImage, saveBackgroundImage, saveBackgroundVideo } from "../lib/api";
+import { deleteBackgroundImage, renameBackgroundImage, saveBackgroundImage, saveBackgroundVideo } from "../lib/api";
 import type { BackgroundAsset, BackgroundLibrary, ProcessingOptions } from "../lib/types";
 
 /** Una lista por biblioteca: cada pestaña de Fondo sólo muestra, importa y borra en la suya. */
@@ -71,6 +71,17 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
+  async function renameBackground(background: BackgroundAsset, library: BackgroundLibrary, name: string): Promise<boolean> {
+    setBackgroundError("");
+    try {
+      const saved = await renameBackgroundImage(background.id, library, name);
+      setBackgrounds((current) => ({ ...current, [library]: current[library].map((item) => item.id === background.id ? { ...item, name: saved } : item) }));
+      return true;
+    } catch (error) {
+      setBackgroundError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }
   async function removeBackground(background: BackgroundAsset, library: BackgroundLibrary) {
     if (!window.confirm(`¿Eliminar el fondo “${background.name}”? Esta acción no se puede deshacer.`)) return;
     setBackgroundDeletingId(background.id);
@@ -88,6 +99,6 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
     } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
     finally { setBackgroundDeletingId(""); }
   }
-  return { backgrounds, pinned, togglePin, backgroundsLoading, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, chooseImport, importBackground, removeBackground };
+  return { backgrounds, pinned, togglePin, backgroundsLoading, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, chooseImport, importBackground, renameBackground, removeBackground };
 }
 export type BackgroundsController = ReturnType<typeof useBackgrounds>;
