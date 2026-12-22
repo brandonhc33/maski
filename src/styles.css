@@ -240,6 +240,9 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; appearanc
 
 /* Modo mini: la misma vista previa y el mismo botón, en una columna. */
 .app-shell.is-mini { padding: 6px 12px 12px; }
+.is-mini .topbar { gap: 12px; }
+.is-mini .topbar-actions { flex-shrink: 0; }
+.profile-select { flex: 1; width: 0; height: 36px; font-weight: 600; }
 .is-mini .content-grid { grid-template-columns: minmax(0, 1fr); }
 .is-mini .stage-bar { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
 .is-mini .stage-status { flex-basis: 100%; }

@@ -1609,6 +1609,33 @@ test("el modo mini deja la vista previa, los fondos y la pausa, y vuelve", async
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_mini_window").map((call) => call.args.enabled))).toEqual([true, false]);
 });
 
+test("el modo mini cambia de perfil sin apagar la cámara", async ({ page }) => {
+  const long = "Reuniones con clientes y proveedores de los lunes por la mañana";
+  await mockTauri(page, { profiles: [{ id: "profile-zoom", name: long, source: "veadotube", mode: "color", color: "#20c040" }] });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.setViewportSize({ width: 380, height: 460 });
+  const select = page.getByRole("combobox", { name: "Perfil" });
+  await expect(select).toHaveValue("profile-1");
+  await select.selectOption({ label: long });
+  await expect(select).toHaveValue("profile-zoom");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-zoom", mode: "color", color: "#20c040", source: "veadotube" });
+  expect((await appliedSources(page)).at(-1)).toMatchObject({ source: "veadotube" });
+  // Un nombre largo no empuja «Ampliar» fuera ni ensancha la ventana.
+  for (const control of [select, page.getByRole("button", { name: "Ampliar" })]) await expect(control).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.querySelector(".app-shell").scrollWidth <= innerWidth)).toBe(true);
+  // Ida y vuelta: la ventana completa marca el mismo perfil y el motor no se reinicia.
+  await expect(select).toBeEnabled();
+  await select.selectOption("profile-1");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", mode: "image" });
+  await page.getByRole("button", { name: "Ampliar" }).click();
+  await expectProfile(page, "profile-1");
+  const calls = await page.evaluate(() => window.__MASKI_TEST__.calls.map((call) => call.command));
+  expect(calls.filter((command) => command === "start_engine")).toHaveLength(1);
+  expect(calls).not.toContain("stop_engine");
+});
+
 test("la guía de primer uso avanza sola y no vuelve a aparecer", async ({ page }) => {
   await mockTauri(page, { modelAvailable: false, setupDone: false, system: { virtualCameraDevice: null } });
   await page.goto("/");

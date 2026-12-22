@@ -648,6 +648,7 @@ guardar, cada app queda en un solo perfil por webcam.
 
 `set_mini_window` guarda el tamaño, encoge la ventana y pide «siempre encima».
 React conserva el mismo árbol (`.is-mini`), así que la vista previa no se corta.
+`ProfileSelect` cambia de perfil por el mismo camino que la cabecera completa.
 La guía (`SetupGuide`) cubre la ventana sin desmontarla cuando falta la cámara
 virtual o el modelo; `maski-setup-done` en `localStorage` recuerda que ya pasó.
 Consulta el sistema cada 2 s sólo mientras espera la cámara virtual; el comando

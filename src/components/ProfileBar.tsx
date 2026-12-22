@@ -29,3 +29,15 @@ export function ProfileBar({ profiles, models, currentApp }: { profiles: Profile
       onClose={() => setDialog(null)} error={profileError} saving={profileSaving} />}
   </>;
 }
+
+/** Los mismos perfiles en el ancho del modo mini; crear y editar quedan en la ventana completa. */
+export function ProfileSelect({ profiles, models }: { profiles: ProfilesController; models: ModelDescriptor[] }) {
+  const { activeProfileId, deviceProfiles, profileSaving, profileError } = profiles;
+  if (!deviceProfiles.length) return null;
+  const active = deviceProfiles.find((profile) => profile.id === activeProfileId);
+  return <select className="profile-select" aria-label="Perfil" title={profileError || active?.name} value={active?.id ?? ""}
+    onChange={(event) => profiles.changeProfile(event.target.value, models)} disabled={profileSaving}>
+    {!active && <option value="" disabled>Elegir perfil</option>}
+    {deviceProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+  </select>;
+}

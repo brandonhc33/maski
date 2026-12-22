@@ -3,7 +3,7 @@ import { PictureInPicture2, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { BackgroundTab } from "./components/BackgroundTab";
 import { MiniBackgrounds } from "./components/MiniBackgrounds";
 import { Preview } from "./components/Preview";
-import { ProfileBar } from "./components/ProfileBar";
+import { ProfileBar, ProfileSelect } from "./components/ProfileBar";
 import { QuickBar } from "./components/QuickBar";
 import { SegmentationTab } from "./components/SegmentationTab";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -84,7 +84,8 @@ function App() {
       <div className="title-lockup" data-tauri-drag-region>
         <img src="/brand/maski-simbolo.png" alt="" /><h1>Maski</h1>
       </div>
-      {!mini && <ProfileBar profiles={profiles} models={runtime.models} currentApp={runtime.engine.consumerApp} />}
+      {mini ? <ProfileSelect profiles={profiles} models={runtime.models} />
+        : <ProfileBar profiles={profiles} models={runtime.models} currentApp={runtime.engine.consumerApp} />}
       {mini ? <div className="topbar-actions"><button type="button" className="mini-expand" onClick={() => void changeMini(false)}>Ampliar</button></div> : <div className="topbar-actions">
         <button className="icon-button" onClick={() => void changeMini(true)} title="Modo mini: una ventana pequeña con lo justo" aria-label="Modo mini">
           <PictureInPicture2 size={18} />

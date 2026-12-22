@@ -62,8 +62,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   se queda puesto, y sólo cambia entre perfiles de la misma webcam.
 - Modelos en Recorte: Longpipe Large (MIT) es el predeterminado; también hay
   Longpipe Medium y XL, RVM (GPL-3.0) y MediaPipe Selfie (Apache-2.0). Comparación en `docs/MODELS.md`.
-- Modo mini: una ventana de 380×460 con la vista previa, la pausa y cuatro
-  fondos. Pide quedar siempre encima; en Wayland lo decide el escritorio.
+- Modo mini: una ventana de 380×460 con la vista previa, la pausa, el
+  selector de perfil y cuatro fondos. Pide quedar siempre encima; en Wayland lo decide el escritorio.
 - Guía de primer uso: crear la cámara virtual, descargar el modelo y elegir el
   desenfoque. Sólo aparece si falta algo, y una vez.
 - Ventana sin scroll desde 960×640, con perfiles en la cabecera y vista previa
