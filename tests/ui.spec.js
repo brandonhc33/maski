@@ -1651,6 +1651,60 @@ test("sin miniaturas las expresiones son botones de texto y el modo mini tambié
   expect((await grid.getByRole("button", { name: "Neutral" }).boundingBox()).height).toBeLessThanOrEqual(40);
 });
 
+test("arrastrar no selecciona la ventana y el clic derecho no abre el menú del navegador", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await sendPreview(page, "#7451aa");
+  await expect.poll(() => previewColor(page)).not.toBeNull();
+  await page.evaluate(() => {
+    window.__menus = [];
+    // Después del manejador de la app: anota si alguien lo evitó.
+    window.addEventListener("contextmenu", (event) => { window.__menus.push(event.defaultPrevented); event.preventDefault(); });
+    window.__drags = [];
+    window.addEventListener("dragstart", (event) => window.__drags.push(event.defaultPrevented));
+  });
+  const selection = () => page.evaluate(() => getSelection().toString().trim());
+  const drag = async (from, to) => {
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 8 });
+    await page.mouse.up();
+  };
+  const sweep = async () => {
+    const { width, height } = page.viewportSize();
+    // Desde la vista previa, desde el texto de estado y de vuelta hacia arriba.
+    await drag([width / 3, 120], [width - 20, height - 20]);
+    const title = await page.getByText("Lista, nadie te ve todavía").boundingBox();
+    await drag([title.x + 2, title.y + 4], [width - 20, height - 10]);
+    await drag([title.x + title.width - 2, title.y + 4], [20, 90]);
+    expect(await selection()).toBe("");
+    await page.keyboard.press("Control+a");
+    expect(await selection()).toBe("");
+  };
+  const rightClick = async (locator) => {
+    await locator.click({ button: "right" });
+    return page.evaluate(() => window.__menus.at(-1));
+  };
+  await sweep();
+  expect(await rightClick(page.locator(".effect-preview"))).toBe(true);
+  expect(await rightClick(page.getByRole("tab", { name: "Fondo", exact: true }))).toBe(true);
+  // Donde se escribe se sigue pudiendo seleccionar, y pegar con el clic derecho.
+  await page.getByRole("button", { name: "Editar perfil" }).click();
+  const name = page.getByRole("dialog").getByRole("textbox");
+  await name.fill("Reunión larga");
+  await name.dblclick({ position: { x: 24, y: 20 } });
+  expect(await name.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd).trim())).toBe("Reunión");
+  expect(await rightClick(name)).toBe(false);
+  expect(await rightClick(page.getByRole("dialog").getByRole("heading"))).toBe(true);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.setViewportSize({ width: 380, height: 460 });
+  await sweep();
+  expect(await rightClick(page.getByRole("button", { name: "Desenfoque" }))).toBe(true);
+  expect(await page.evaluate(() => window.__drags.every(Boolean))).toBe(true);
+});
+
 test("el modo mini cambia de perfil sin apagar la cámara", async ({ page }) => {
   const long = "Reuniones con clientes y proveedores de los lunes por la mañana";
   await mockTauri(page, { profiles: [{ id: "profile-zoom", name: long, source: "veadotube", mode: "color", color: "#20c040" }] });

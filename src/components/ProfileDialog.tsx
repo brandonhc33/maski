@@ -57,7 +57,7 @@ export function ProfileDialog({ mode, initialName, initialApps, currentApp, onSa
     if (removed) onClose();
   }
 
-  // Fuera de la cabecera para no heredar su región de arrastre ni user-select.
+  // Fuera de la cabecera para no heredar su región de arrastre.
   return createPortal(<dialog ref={dialogRef} className="profile-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-help`}
     onCancel={(event) => { event.preventDefault(); if (!submitting) onClose(); }}>
     <form onSubmit={(event) => void submit(event)} aria-busy={submitting}>

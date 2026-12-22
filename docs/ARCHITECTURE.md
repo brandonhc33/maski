@@ -646,6 +646,13 @@ como si se eligiera en la bandeja. Se atiende una vez por apertura
 (`AppState.followed_app`): reiniciar el motor no deshace una elección manual. Al
 guardar, cada app queda en un solo perfil por webcam.
 
+## Gestos del navegador
+
+`preventBrowserGestures` anula el menú del clic derecho y el arrastre de
+imágenes, y `styles.css` quita la selección de texto en toda la ventana. Quedan
+fuera el campo de texto (seleccionar, cortar, copiar y pegar) y lo que conviene
+copiar: comandos, rutas y el último error.
+
 ## Modo mini y guía de primer uso
 
 `set_mini_window` guarda el tamaño, encoge la ventana y pide «siempre encima».

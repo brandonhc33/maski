@@ -29,6 +29,10 @@
 * { box-sizing: border-box; }
 html, body, #root { width: 100%; height: 100%; min-height: 0; overflow: hidden; background: transparent; }
 body, h1, h2, p, dl, dd, fieldset { margin: 0; }
+/* Arrastrar no selecciona la ventana; sí lo que se escribe o conviene copiar. */
+body { cursor: default; user-select: none; }
+input[type="text"], code, .diagnostics-error { cursor: text; user-select: text; }
+img { -webkit-user-drag: none; }
 button, select, input { font: inherit; color: inherit; }
 button { padding: 0; border: 0; background: none; cursor: pointer; }
 button:hover:not(:disabled) { filter: brightness(1.1); }
@@ -44,7 +48,7 @@ strong { font-weight: 600; }
 
 /* El alto lo fija la ventana; sólo los ajustes y la galería se desplazan. */
 .app-shell { width: 100%; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 4px; padding: 8px 16px 16px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
-.topbar { min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 18px; user-select: none; }
+.topbar { min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 18px; }
 .title-lockup { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .title-lockup > * { pointer-events: none; }
 .title-lockup img { width: 30px; height: 30px; object-fit: contain; }
@@ -110,7 +114,7 @@ h1 { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
 .diagnostics-popover p strong { color: var(--text); }
 .diagnostics-popover dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 16px; }
 .diagnostics-popover dt { color: var(--muted); }
-.diagnostics-popover code { display: block; margin-top: 8px; padding: 10px 12px; border-radius: 9px; background: var(--raised); font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.diagnostics-popover code { display: block; margin-top: 8px; padding: 10px 12px; border-radius: 9px; background: var(--raised); font-size: 13px; overflow-wrap: anywhere; }
 .diagnostics-error { max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
 .technical summary { color: var(--accent-text); font-weight: 600; cursor: pointer; }
 .technical p { margin-top: 6px; color: var(--muted); font-size: 13px; }
@@ -286,7 +290,7 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; appearanc
 .setup-detail { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 10px 0 2px 40px; }
 .setup-detail p { color: var(--muted); }
 .setup-detail p.field-error { color: var(--danger); }
-.setup-detail code { width: 100%; padding: 11px 13px; border-radius: 9px; background: var(--bg); font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.setup-detail code { width: 100%; padding: 11px 13px; border-radius: 9px; background: var(--bg); font-size: 13px; overflow-wrap: anywhere; }
 .setup-detail progress { width: 100%; accent-color: var(--accent); }
 .setup-finish { align-self: flex-start; height: 46px; padding: 0 22px; font-size: 16px; }
 .setup-skip { align-self: flex-start; height: 44px; color: var(--accent-text); font-size: 15px; font-weight: 600; }

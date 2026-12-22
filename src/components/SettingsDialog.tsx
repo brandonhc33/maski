@@ -50,7 +50,7 @@ export function SettingsDialog({ theme, onThemeChange, onClose }: Props) {
   }
 
   const loading = !autostart && !error;
-  // Fuera de la cabecera para no heredar su región de arrastre ni user-select.
+  // Fuera de la cabecera para no heredar su región de arrastre.
   return createPortal(<dialog ref={dialogRef} className="profile-dialog settings-dialog" aria-labelledby={`${id}-title`}
     onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <div className="settings-dialog-body" aria-busy={pending !== null || loading}>
