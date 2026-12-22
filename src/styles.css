@@ -184,6 +184,12 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; appearanc
 .tile-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .art-blur { background: radial-gradient(circle at 30% 35%, #a897ff, transparent 55%), radial-gradient(circle at 75% 70%, #4d7f8f, transparent 60%), #2d3343; }
 .tile-name { display: block; margin-top: 5px; overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.background-tile { position: relative; }
+/* Se ve al pasar por el fondo, en el elegido y en los fijados. */
+.pin-button { position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: #08070bb3; color: #fff; opacity: 0; }
+.background-tile:hover .pin-button, .background-item.active + .pin-button, .pin-button:focus-visible, .pin-button[aria-pressed="true"] { opacity: 1; }
+.pin-button[aria-pressed="true"] { background: var(--accent); }
+.pin-button[aria-pressed="true"] svg { fill: currentColor; }
 .background-item.active .tile-art { box-shadow: 0 0 0 3px var(--accent-text); }
 .background-item.active .tile-name { color: var(--accent-text); }
 .import-item .tile-art { border: 1.5px dashed var(--track); background: none; box-shadow: none; color: var(--muted); }
@@ -266,7 +272,7 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; appearanc
 .mini-expressions .expression-grid.is-text { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .mini-expressions .is-text .expression-item { height: 34px; border-radius: 9px; }
 .mini-expressions .expression-grid:not(.is-text) .expression-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.mini-backgrounds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 3px; }
+.mini-backgrounds { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 3px; }
 .mini-backgrounds button { height: 48px; overflow: hidden; border-radius: 9px; box-shadow: 0 0 0 1px var(--line); }
 .mini-backgrounds button[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--accent-text); }
 .mini-backgrounds img { display: block; width: 100%; height: 100%; object-fit: cover; }

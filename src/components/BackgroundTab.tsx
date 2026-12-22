@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { ChevronDown, Film, FlipHorizontal2, Plus, RefreshCw, Trash2 } from "lucide-react";
-import type { BackgroundsController } from "../hooks/useBackgrounds";
+import { ChevronDown, Film, FlipHorizontal2, Pin, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { MAX_PINNED, type BackgroundsController } from "../hooks/useBackgrounds";
 import type { ProfilesController } from "../hooks/useProfiles";
 import type { BackgroundLibrary, VideoResolution } from "../lib/types";
 import { ControlSlider } from "./ControlSlider";
@@ -19,7 +19,7 @@ export function EffectTile({ name, active, onClick, disabled, children }: { name
 
 export function BackgroundTab({ profiles, library }: { profiles: ProfilesController; library: BackgroundsController }) {
   const { options, updateOptions } = profiles;
-  const { backgroundsLoading, fileInputRef, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, chooseImport, importBackground, removeBackground } = library;
+  const { backgroundsLoading, fileInputRef, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, chooseImport, importBackground, removeBackground, pinned, togglePin } = library;
   const [target, setTarget] = useState<BackgroundLibrary>("background");
   const standby = target === "standby";
   // Cada sección sólo ve su biblioteca: un id de la otra no está aquí.
@@ -69,6 +69,8 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
             </button>
             {backgrounds.map((background) => {
               const active = usesLibrary && selectedId === background.id;
+              const isPinned = !standby && pinned.includes(background.id);
+              const pinLabel = `${isPinned ? "Quitar del" : "Fijar en el"} modo mini: ${background.name}`;
               return <div className="background-tile" key={background.id}>
                 <button type="button" className={active ? "background-item active" : "background-item"} title={background.name} aria-pressed={active}
                   onClick={() => updateOptions(standby ? { standbyBackgroundId: background.id } : { mode: "image", backgroundId: background.id })}>
@@ -78,10 +80,13 @@ export function BackgroundTab({ profiles, library }: { profiles: ProfilesControl
                     </span>}</span>
                   <span className="tile-name">{background.name}</span>
                 </button>
+                {!standby && (isPinned || pinned.length < MAX_PINNED) && <button type="button" className="pin-button" aria-pressed={isPinned}
+                  aria-label={pinLabel} title={pinLabel} onClick={() => togglePin(background.id)}><Pin size={14} /></button>}
               </div>;
             })}
           </div>
           {backgroundsLoading && <small className="field-help" role="status">Cargando biblioteca y preparando miniaturas…</small>}
+          {!standby && pinned.length === MAX_PINNED && <small className="field-help">{MAX_PINNED} de {MAX_PINNED} fijados. Quita uno para fijar otro.</small>}
           {!standby && options.mode === "blur" && <div className="selected-background"><ControlSlider label="Cuánto desenfocar" value={options.blurStrength}
             onChange={(blurStrength) => updateOptions({ blurStrength })} /></div>}
           {!standby && colorMode && <div className="selected-background color-swatches" role="group" aria-label="Color del fondo">

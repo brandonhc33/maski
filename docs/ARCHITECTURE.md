@@ -658,6 +658,8 @@ copiar: comandos, rutas y el último error.
 `set_mini_window` guarda el tamaño, encoge la ventana y pide «siempre encima».
 React conserva el mismo árbol (`.is-mini`), así que la vista previa no se corta.
 `ProfileSelect` cambia de perfil por el mismo camino que la cabecera completa.
+`MiniBackgrounds` muestra primero los fondos fijados (`useBackgrounds.pinned`,
+hasta cuatro, en `localStorage` como el tema) y rellena los puestos libres.
 Con veadotube, `ExpressionGrid` aparece también en mini y la ventana pasa de 460
 a 550 de alto, salvo que la persona le haya cambiado el tamaño.
 La guía (`SetupGuide`) cubre la ventana sin desmontarla cuando falta la cámara

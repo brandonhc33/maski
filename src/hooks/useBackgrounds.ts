@@ -5,6 +5,17 @@ import type { BackgroundAsset, BackgroundLibrary, ProcessingOptions } from "../l
 /** Una lista por biblioteca: cada pestaña de Fondo sólo muestra, importa y borra en la suya. */
 export type BackgroundLibraries = Record<BackgroundLibrary, BackgroundAsset[]>;
 
+/** Fondos a mano en el modo mini. Son de este equipo, no del perfil, como el tema. */
+export const MAX_PINNED = 4;
+const pinnedKey = "maski-pinned-backgrounds";
+
+function readPinned(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(pinnedKey) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [];
+  } catch { return []; }
+}
+
 export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch: Partial<ProcessingOptions>) => void) {
   const [backgrounds, setBackgrounds] = useState<BackgroundLibraries>({ background: [], standby: [] });
   const [backgroundsLoading, setBackgroundsLoading] = useState(true);
@@ -13,6 +24,9 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
   const [backgroundProgress, setBackgroundProgress] = useState("");
   const [backgroundDeletingId, setBackgroundDeletingId] = useState("");
   const [backgroundError, setBackgroundError] = useState("");
+  const [savedPins, setSavedPins] = useState(readPinned);
+  // Los fondos ya eliminados no ocupan un puesto.
+  const pinned = savedPins.filter((id) => backgrounds.background.some((item) => item.id === id)).slice(0, MAX_PINNED);
   const importTarget = useRef<BackgroundLibrary>("background");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const initialize = useCallback((libraries: BackgroundLibraries) => {
@@ -24,6 +38,13 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
     setBackgroundsLoading(false);
   }, []);
 
+  function togglePin(id: string) {
+    const next = pinned.includes(id) ? pinned.filter((item) => item !== id) : [...pinned, id];
+    if (next.length > MAX_PINNED) return;
+    setSavedPins(next);
+    try { localStorage.setItem(pinnedKey, JSON.stringify(next)); }
+    catch { /* Sin almacenamiento, duran lo que la ventana. */ }
+  }
   function chooseImport(target: BackgroundLibrary) {
     importTarget.current = target;
     fileInputRef.current?.click();
@@ -67,6 +88,6 @@ export function useBackgrounds(options: ProcessingOptions, updateOptions: (patch
     } catch (error) { setBackgroundError(error instanceof Error ? error.message : String(error)); }
     finally { setBackgroundDeletingId(""); }
   }
-  return { backgrounds, backgroundsLoading, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, chooseImport, importBackground, removeBackground };
+  return { backgrounds, pinned, togglePin, backgroundsLoading, backgroundImporting, backgroundImportTarget, backgroundProgress, backgroundDeletingId, backgroundError, fileInputRef, initialize, fail, chooseImport, importBackground, removeBackground };
 }
 export type BackgroundsController = ReturnType<typeof useBackgrounds>;

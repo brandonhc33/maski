@@ -1587,7 +1587,7 @@ test("el modo mini deja la vista previa, los fondos y la pausa, y vuelve", async
   await page.getByRole("button", { name: "Encender" }).click();
   await sendPreview(page, "#ff0000");
   await expect.poll(() => previewColor(page)).toBe("red");
-  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.getByRole("button", { name: "Modo mini", exact: true }).click();
   await page.setViewportSize({ width: 380, height: 460 });
   await expect(page.getByRole("tablist")).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Perfiles" })).toHaveCount(0);
@@ -1596,7 +1596,7 @@ test("el modo mini deja la vista previa, los fondos y la pausa, y vuelve", async
   await sendPreview(page, "#0000ff");
   await expect.poll(() => previewColor(page)).toBe("blue");
   const backgrounds = page.getByRole("group", { name: "Fondos" });
-  await expect(backgrounds.getByRole("button")).toHaveCount(4);
+  await expect(backgrounds.getByRole("button")).toHaveCount(5);
   await backgrounds.getByRole("button", { name: "Desenfoque" }).click();
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_processing_options").at(-1).args.options.mode)).toBe("blur");
   const box = await page.getByRole("region", { name: "Vista previa" }).boundingBox();
@@ -1618,7 +1618,7 @@ test("sin miniaturas las expresiones son botones de texto y el modo mini tambié
   await page.goto("/");
   await page.getByRole("button", { name: "Encender" }).click();
   const grid = page.getByRole("group", { name: "Expresiones de veadotube" });
-  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.getByRole("button", { name: "Modo mini", exact: true }).click();
   // Con la webcam no hay expresiones; al pasar al avatar la ventana pide más alto.
   await page.setViewportSize({ width: 380, height: 460 });
   await expect(grid).toHaveCount(0);
@@ -1698,11 +1698,66 @@ test("arrastrar no selecciona la ventana y el clic derecho no abre el menú del 
   expect(await rightClick(name)).toBe(false);
   expect(await rightClick(page.getByRole("dialog").getByRole("heading"))).toBe(true);
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.getByRole("button", { name: "Modo mini", exact: true }).click();
   await page.setViewportSize({ width: 380, height: 460 });
   await sweep();
   expect(await rightClick(page.getByRole("button", { name: "Desenfoque" }))).toBe(true);
   expect(await page.evaluate(() => window.__drags.every(Boolean))).toBe(true);
+});
+
+test("hasta cuatro fondos fijados quedan siempre en el mismo sitio del modo mini", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  const grid = page.getByRole("group", { name: "Fondos" });
+  const pin = (name) => grid.getByRole("button", { name: `Fijar en el modo mini: ${name}`, exact: true });
+  const unpin = (name) => grid.getByRole("button", { name: `Quitar del modo mini: ${name}`, exact: true });
+  const tile = (name) => grid.getByRole("button", { name, exact: true });
+  const mini = async () => {
+    await page.getByRole("button", { name: "Modo mini", exact: true }).click();
+    await page.setViewportSize({ width: 380, height: 460 });
+    return grid.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.title));
+  };
+  const expand = async () => {
+    await page.getByRole("button", { name: "Ampliar" }).click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+  };
+  // Sin fijados, los primeros y el elegido.
+  await tile("Fondo 9").click();
+  // El elegido enseña su botón sin pasar el ratón.
+  await expect(pin("Fondo 9")).toHaveCSS("opacity", "1");
+  expect(await mini()).toEqual(["Desenfoque", "Fondo 0", "Fondo 1", "Fondo 2", "Fondo 9"]);
+  await expand();
+  // Fijar no cambia el fondo en uso. Con dos, los puestos libres se rellenan.
+  for (const name of ["Fondo 7", "Fondo 3"]) await pin(name).click();
+  await expect(tile("Fondo 9")).toHaveAttribute("aria-pressed", "true");
+  expect(await mini()).toEqual(["Desenfoque", "Fondo 7", "Fondo 3", "Fondo 0", "Fondo 9"]);
+  await expand();
+  for (const name of ["Fondo 5", "Fondo 1"]) await pin(name).click();
+  await expect(page.getByText("4 de 4 fijados. Quita uno para fijar otro.")).toBeVisible();
+  await expect(grid.getByRole("button", { name: /^Fijar en el modo mini/ })).toHaveCount(0);
+  await assertWindowFits(page);
+  const fixed = ["Desenfoque", "Fondo 7", "Fondo 3", "Fondo 5", "Fondo 1"];
+  expect(await mini()).toEqual(fixed);
+  // Un clic lo pone y el orden no cambia; todos caben.
+  await tile("Fondo 5").click();
+  await expect(tile("Fondo 5")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ mode: "image", backgroundId: "bg-5" });
+  expect(await grid.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.title))).toEqual(fixed);
+  for (const name of fixed) await expect(tile(name)).toBeInViewport({ ratio: 1 });
+  // Se recuerdan al volver a abrir Maski.
+  await page.reload();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(unpin("Fondo 7")).toHaveAttribute("aria-pressed", "true");
+  // Quitar uno, o eliminar su fondo, libera el puesto.
+  await unpin("Fondo 7").click();
+  await expect(pin("Fondo 7")).toHaveCount(1);
+  page.on("dialog", (dialog) => void dialog.accept());
+  await tile("Fondo 3").click();
+  await page.getByRole("button", { name: "Eliminar Fondo 3", exact: true }).click();
+  await expect(tile("Fondo 3")).toHaveCount(0);
+  await pin("Fondo 8").click();
+  await pin("Fondo 7").click();
+  expect(await mini()).toEqual(["Desenfoque", "Fondo 5", "Fondo 1", "Fondo 8", "Fondo 7"]);
 });
 
 test("el modo mini cambia de perfil sin apagar la cámara", async ({ page }) => {
@@ -1710,7 +1765,7 @@ test("el modo mini cambia de perfil sin apagar la cámara", async ({ page }) => 
   await mockTauri(page, { profiles: [{ id: "profile-zoom", name: long, source: "veadotube", mode: "color", color: "#20c040" }] });
   await page.goto("/");
   await page.getByRole("button", { name: "Encender" }).click();
-  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.getByRole("button", { name: "Modo mini", exact: true }).click();
   await page.setViewportSize({ width: 380, height: 460 });
   const select = page.getByRole("combobox", { name: "Perfil" });
   await expect(select).toHaveValue("profile-1");
