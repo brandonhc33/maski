@@ -165,31 +165,40 @@ impl PartialEq for StandbyView {
     }
 }
 
+/// Sin nadie mirando, lo que se conserva abierto el decodificador del video.
+const VIDEO_RELEASE_DELAY: Duration = Duration::from_secs(10);
+
 /// La vista de espera del reposo. Sólo se recompone, y se vuelve a
-/// convertir, si cambia lo que se ve, si avanza un video con alguien mirando
-/// o mientras el fondo aún no está listo; si no, basta reescribir el último
-/// frame convertido.
+/// convertir, si cambia lo que se ve, si hay un frame nuevo del video con
+/// alguien mirando o mientras el fondo aún no está listo; si no, basta
+/// reescribir el último frame convertido.
 struct StandbyFrames {
+    height: u32,
     compositor: OutputCompositor,
     blank: Vec<u8>,
     frame: Vec<u8>,
-    converted: Option<StandbyView>,
+    /// Lo que muestra el último frame y cuántos del video se habían publicado.
+    converted: Option<(StandbyView, Option<u64>)>,
+    last_watched: Option<Instant>,
 }
 
 impl StandbyFrames {
     fn new(width: u32, height: u32) -> Self {
         let size = width as usize * height as usize * 4;
         Self {
+            height,
             compositor: OutputCompositor::in_standby(width, height),
             blank: vec![0; size],
             frame: vec![0; size],
             converted: None,
+            last_watched: None,
         }
     }
 
     /// El frame que hay que convertir, o `None` si el último convertido sigue
     /// valiendo. Como en Pausa, un video de espera sólo avanza si alguien
-    /// mira (`watched`).
+    /// mira (`watched`); si no, al rato se cierra su decodificador y queda la
+    /// última imagen.
     fn next(
         &mut self,
         settings: &NativeEffectSettings,
@@ -197,17 +206,47 @@ impl StandbyFrames {
         now: Instant,
     ) -> Option<&[u8]> {
         self.compositor.set_video_active(watched);
+        let last_watched = self.last_watched.get_or_insert(now);
+        if watched {
+            *last_watched = now;
+        }
+        let unwatched = now.saturating_duration_since(*last_watched);
         let view = StandbyView::of(settings);
         let playing = watched && matches!(view.background, BackgroundSource::Video(_));
-        if !playing && self.converted.as_ref() == Some(&view) {
+        let video_frames = self.compositor.standby_video_frames();
+        if let Some((converted, converted_frames)) = &self.converted
+            && *converted == view
+            && (!playing || (video_frames.is_some() && video_frames == *converted_frames))
+        {
+            if unwatched >= VIDEO_RELEASE_DELAY {
+                self.compositor.release_standby_video();
+            }
             return None;
         }
-        let settled =
-            self.compositor
-                .compose_standby_into(&self.blank, settings, now, &mut self.frame);
-        self.converted = (settled && !playing).then_some(view);
+        let settled = self.compositor.compose_standby_into(
+            &self.blank,
+            &without_oversized_video(settings, self.height),
+            now,
+            &mut self.frame,
+        );
+        self.converted = settled.then_some((view, video_frames));
         Some(&self.frame)
     }
+}
+
+/// Con la cámara apagada el video de espera usa la menor de sus resoluciones
+/// que cubre la salida, aunque el perfil prefiera otra mayor: se iba a reducir
+/// igualmente, y decodificarla cuesta más del doble.
+fn without_oversized_video(settings: &NativeEffectSettings, height: u32) -> NativeEffectSettings {
+    let mut settings = settings.clone();
+    if let BackgroundSource::Video(video) = &mut settings.standby_background
+        && video
+            .preferred_height
+            .is_some_and(|preferred| preferred > height)
+    {
+        Arc::make_mut(video).preferred_height = None;
+    }
+    settings
 }
 
 /// Publica la vista de espera a los FPS de la salida hasta que se pide parar.
@@ -820,5 +859,74 @@ mod tests {
         assert!(frames.next(&settings, false, now).is_none());
         settings.mirror_composition = true;
         assert!(frames.next(&settings, false, now).is_some());
+    }
+
+    #[test]
+    fn an_idle_video_advances_only_while_watched_and_then_closes_its_decoder() {
+        use crate::background_video::{VideoSource, VideoVariant, tests as videos};
+        if !videos::ffmpeg_available() {
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("maski-reposo-video-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("720.mp4");
+        // Medio segundo rojo y medio azul, en bucle. La variante mayor no
+        // existe: si se eligiera, no habría imagen.
+        videos::write_test_video(&path, 32, 16, 30, 30);
+        let settings = NativeEffectSettings {
+            standby_background: BackgroundSource::Video(Arc::new(VideoSource {
+                variants: vec![
+                    VideoVariant { height: 16, path },
+                    VideoVariant {
+                        height: 1080,
+                        path: directory.join("1080.mp4"),
+                    },
+                ],
+                fps: 30.0,
+                preferred_height: Some(u32::MAX),
+            })),
+            ..NativeEffectSettings::default()
+        };
+        let red = |frame: &[u8]| frame[0] > 200 && frame[2] < 60;
+        let blue = |frame: &[u8]| frame[2] > 200 && frame[0] < 60;
+        let mut frames = StandbyFrames::new(32, 16);
+        let wait_for =
+            |frames: &mut StandbyFrames, watched, now, wanted: &dyn Fn(&[u8]) -> bool| {
+                let started = Instant::now();
+                while !frames.next(&settings, watched, now).is_some_and(wanted) {
+                    assert!(started.elapsed() < Duration::from_secs(10));
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+        let now = Instant::now();
+        wait_for(&mut frames, false, now, &red);
+        // Sin nadie mirando no avanza.
+        thread::sleep(Duration::from_millis(200));
+        assert!(frames.next(&settings, false, now).is_none());
+
+        // Mirando avanza, pero cada frame del video se convierte una vez.
+        wait_for(&mut frames, true, now, &blue);
+        let (started, mut converted) = (Instant::now(), 0);
+        while started.elapsed() < Duration::from_millis(500) {
+            converted += u32::from(frames.next(&settings, true, now).is_some());
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!((5..=20).contains(&converted), "{converted}");
+
+        // Al rato sin nadie se cierra FFmpeg y queda la última imagen.
+        while frames.next(&settings, false, now).is_some() {}
+        assert!(frames.compositor.standby_video_frames().is_some());
+        let later = now + VIDEO_RELEASE_DELAY;
+        assert!(frames.next(&settings, false, later).is_none());
+        assert!(frames.compositor.standby_video_frames().is_none());
+        assert!(frames.next(&settings, false, later).is_none());
+        let last = frames.frame.clone();
+        // Quien vuelva a mirar ve esa imagen hasta que el video arranca.
+        assert_eq!(frames.next(&settings, true, later).unwrap(), last);
+        wait_for(&mut frames, true, later, &blue);
+        wait_for(&mut frames, true, later, &red);
+        drop(frames);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

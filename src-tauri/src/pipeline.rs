@@ -2287,6 +2287,43 @@ mod tests {
         }
     }
 
+    /// Sin primer plano se copia el fondo en lugar de mezclarlo: debe dar lo
+    /// mismo que la mezcla con una máscara vacía.
+    #[test]
+    fn copying_the_background_matches_blending_an_empty_mask() {
+        let (width, height) = (7, 3);
+        let foreground = [200, 100, 50, 255].repeat((width * height) as usize);
+        let image = Arc::new(RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([(x * 30) as u8, (y * 80) as u8, 9, (x * 40) as u8])
+        }));
+        let empty = Mask {
+            width: 1,
+            height: 1,
+            alpha: vec![0],
+        };
+        for background in [
+            BackgroundSource::Image(image),
+            BackgroundSource::Color([10, 200, 30]),
+            BackgroundSource::Transparent,
+        ] {
+            for mirrors in 0..8 {
+                let settings = NativeEffectSettings {
+                    background: background.clone(),
+                    mirror_composition: mirrors & 1 != 0,
+                    mirror_background: mirrors & 2 != 0,
+                    mirror_camera: mirrors & 4 != 0,
+                    ..NativeEffectSettings::default()
+                };
+                let mut compositor = Compositor::new(width, height);
+                assert_eq!(
+                    compositor.compose(&foreground, None, &settings),
+                    compositor.compose(&foreground, Some(&empty), &settings),
+                    "{mirrors:03b}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn composes_the_latest_video_frame_mirrored_and_stops_it_on_mode_change() {
         if !crate::background_video::tests::ffmpeg_available() {
@@ -3078,6 +3115,18 @@ impl OutputCompositor {
             .set_video_active(active && self.requested_standby);
     }
 
+    /// Cuántos frames lleva publicados el video de espera; `None` si no hay
+    /// ninguno reproduciéndose.
+    pub(crate) fn standby_video_frames(&self) -> Option<u64> {
+        self.standby.video.as_ref().map(VideoPlayer::published)
+    }
+
+    /// Cierra el decodificador del video de espera. Vuelve a abrirse al
+    /// componer; hasta su primer frame se repite la última salida.
+    pub(crate) fn release_standby_video(&mut self) {
+        self.standby.video = None;
+    }
+
     pub(crate) fn compose_output_into(
         &mut self,
         foreground: &[u8],
@@ -3353,6 +3402,11 @@ impl Compositor {
         };
         let background = self.background(foreground, settings);
         match alpha {
+            ForegroundAlpha::Mask(None)
+                if !matches!(settings.background, BackgroundSource::Blur) =>
+            {
+                self.copy_background(&background, settings, output);
+            }
             ForegroundAlpha::Mask(mask) => {
                 // El tamaño de la máscara depende de la entrada RVM (refinador
                 // o no): los mapas se derivan de la máscara recibida, no de una
@@ -3375,6 +3429,38 @@ impl Compositor {
             }
         }
         self.adjusted_foreground = adjusted;
+    }
+
+    /// Sin primer plano a la vista (en pausa o con la cámara apagada) la salida
+    /// es el fondo: copiarlo evita interpolar y mezclar cada píxel con nada.
+    fn copy_background(
+        &self,
+        background: &BackgroundFrame,
+        settings: &NativeEffectSettings,
+        output: &mut [u8],
+    ) {
+        let mirrored = settings.mirror_composition
+            != (settings.mirror_background
+                && matches!(
+                    settings.background,
+                    BackgroundSource::Image(_) | BackgroundSource::Video(_)
+                ));
+        let row_bytes = self.width as usize * 4;
+        for (source, target) in background
+            .pixels
+            .chunks_exact(row_bytes)
+            .zip(output.chunks_exact_mut(row_bytes))
+        {
+            let target = target.chunks_exact_mut(4);
+            let copy = |(source, target): (&[u8], &mut [u8])| {
+                target.copy_from_slice(&[source[0], source[1], source[2], 255]);
+            };
+            if mirrored {
+                source.chunks_exact(4).rev().zip(target).for_each(copy);
+            } else {
+                source.chunks_exact(4).zip(target).for_each(copy);
+            }
+        }
     }
 
     /// Mezcla primer plano y fondo por filas. Con `PREMULTIPLIED` el alfa sale

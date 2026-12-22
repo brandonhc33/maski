@@ -235,8 +235,9 @@ aún no se ha ejecutado en nativo.
 1. Importar MP4, GIF y WebP animado. Comprobar primer frame en la miniatura,
    duración de una vuelta y cambios de imagen al reproducir. WebP estático
    debe continuar como imagen, sin selector de resolución del video.
-2. Reproducir 720p y 1080p con vista previa y confirmar un único FFmpeg,
-   `-hwaccel cuda` o `vaapi` cuando el equipo lo admite, y 30 FPS de salida.
+2. Reproducir 720p y 1080p con vista previa y confirmar un único FFmpeg por
+   CPU y 30 FPS de salida. Con un video de más de 1080p en Máxima, `-hwaccel
+   cuda` o `vaapi` cuando el equipo lo admite.
    Un dispositivo no disponible debe dar paso a CPU y conservar la cámara.
 3. Cerrar la ventana sin consumidor, esperar dos segundos y medir CPU del
    decodificador durante 1,5 s: no debe avanzar. Abrir desde la bandeja o una

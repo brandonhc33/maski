@@ -47,7 +47,7 @@
 - FFmpeg (opcional) como respaldo de captura; no es requisito de inicio.
   FFmpeg y ffprobe son necesarios para importar y reproducir fondos de video
   o GIF. WebP animado necesita una compilación con soporte de animaciones WebP.
-  NVDEC necesita el driver NVIDIA y FFmpeg con CUDA; VAAPI necesita un nodo
+  Los videos de más de 1080p se decodifican con la GPU si se puede: NVDEC necesita el driver NVIDIA y FFmpeg con CUDA; VAAPI necesita un nodo
   render DRM, su driver VAAPI y FFmpeg con VAAPI. Si fallan, se reproduce por CPU.
 - `jq` para administrar el registro de modelos.
 - Fuente veadotube: `libEGL.so.1` y `libGLESv2.so.2` (libglvnd, Mesa o el

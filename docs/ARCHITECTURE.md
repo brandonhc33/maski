@@ -319,10 +319,14 @@ formato de ese perfil (1280×720 a 30 FPS sin perfiles).
 `OutputCompositor::in_standby` empieza sin fundido y `compose_standby_into` no
 prepara el fondo habitual: un video habitual ni arranca su decodificador.
 `StandbyFrames` sólo recompone y convierte a YUYV si cambia lo que se ve (el
-fondo de espera, su espejo o el de composición), mientras avanza un video de
-espera porque alguien mira (como en Pausa) o hasta que el fondo está listo; si
-no, reescribe el último frame convertido (0,5 % de CPU a 1280×720 y 30 FPS con
-una imagen). Sin `exclusive_caps=1` no hay reposo: los navegadores no la listan
+fondo de espera, su espejo o el de composición), si hay un frame nuevo del
+video de espera porque alguien mira (como en Pausa) o hasta que el fondo está
+listo; si no, reescribe el último frame convertido (0,5 % de CPU a 1280×720 y
+30 FPS con una imagen). Sin primer plano a la vista, el compositor copia el
+fondo en lugar de mezclarlo píxel a píxel (`copy_background`), también en
+pausa. En reposo el video usa la menor de sus resoluciones que cubre la salida,
+aunque el perfil prefiera otra mayor, y tras 10 s sin nadie mirando se cierra
+FFmpeg y queda la última imagen (`VIDEO_RELEASE_DELAY`). Sin `exclusive_caps=1` no hay reposo: los navegadores no la listan
 igualmente y tenerla abierta impediría recargar el módulo como propone la
 ventana; con ella abierta, recargarlo exige salir de Maski. Sin «Maski Virtual
 Camera» se reintenta cuando `device_watch` avisa de cambios en `/dev`, por
@@ -787,7 +791,11 @@ disponible. El compositor lanza `VideoPlayer`; su hilo arranca FFmpeg en
 bucle (`-stream_loop -1`), sin audio, con escalado Lanczos y recorte *cover*
 al tamaño de salida y RGBA por stdout. Un hilo lee cada frame en un pool de tres slots, lo publica
 como último frame y marca el ritmo del video; el pipe acotado frena a FFmpeg.
-Prueba NVDEC (`cuda`) cuando existe `/dev/nvidia0`, después VAAPI con cada
+Hasta 1080p decodifica por CPU: con GPU el frame vuelve igualmente a RAM y se
+ahorra poco (`decoders_for`; con un video de 24 FPS y salida de 720p, 13 % de un
+núcleo en ambos casos con la variante de 720p y 30 % por 26 % con la de 1080p, a
+cambio de 115 MiB de RAM y 210 MiB de memoria de la GPU). Con más resolución
+prueba NVDEC (`cuda`) cuando existe `/dev/nvidia0`, después VAAPI con cada
 `/dev/dri/renderD*` y finalmente CPU. Los filtros de hardware descargan NV12
 a RAM antes de escalar y convertir a RGBA; si falla un dispositivo o un driver,
 el mismo hilo recoge el proceso y prueba el siguiente, sin bloquear composición. El compositor sólo consulta el
