@@ -133,7 +133,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida";
             return args.library === "standby"
               ? Array.from({ length: 3 }, (_, index) => ({ id: `standby-${index}`, name: `Espera ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/espera/thumbnails/standby-${index}.png` }))
-              : Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/habitual/thumbnails/bg-${index}.png` }));
+              : Array.from({ length: 30 }, (_, index) => ({ id: `bg-${index}`, name: `Fondo ${index}`, kind: "image", videoHeights: [], durationSeconds: null, thumbnailPath: `/library/habitual/thumbnails/bg-${index}.png` })).concat(window.__MASKI_TEST__.extraBackgrounds ?? []);
           }
           case "save_background_image": {
             if (!libraries.includes(options?.headers?.["x-maski-library"])) throw "Falta la biblioteca de la importación";
@@ -1659,4 +1659,28 @@ test("un modelo de entrada fija se descarga con su licencia y bloquea la calidad
   expect(license).toContain("licencia MIT");
   await expect(quality).toBeDisabled();
   await expect(page.getByText("Longpipe Large usa siempre 640×400; la calidad sólo cambia los modelos RVM.")).toBeVisible();
+});
+
+test("los nombres largos no ensanchan el panel Fondo", async ({ page }) => {
+  const id = "bg-largo.video";
+  const name = "gemini generated video 32ee31af 7c51 4b0e 9d42 sala cyberpunk con ventanas de noche en bucle";
+  await mockTauri(page, { profile: { backgroundId: id, standbyBackgroundId: id } });
+  await page.addInitScript(({ id, name }) => {
+    window.__MASKI_TEST__.extraBackgrounds = [{ id, name, kind: "video", videoHeights: [720], durationSeconds: 10, thumbnailPath: "/library/x.png",
+      videoVariants: [{ resolution: "720", width: 1280, height: 720 }] }];
+  }, { id, name });
+  await page.goto("/");
+  const card = page.locator(".selected-background");
+  for (const width of [1280, 960]) {
+    await page.setViewportSize({ width, height: 640 });
+    await expect(card.getByText(name)).toBeVisible();
+    // Nada desborda, ni siquiera oculto: el foco podría desplazar el panel.
+    expect(await page.locator("#settings-panel").evaluate((panel) => [panel, ...panel.querySelectorAll(".background-section, .background-settings, .selected-background")]
+      .filter((element) => element.scrollWidth > element.clientWidth).map((element) => element.className))).toEqual([]);
+    const right = await card.evaluate((element) => element.getBoundingClientRect().right);
+    for (const control of [card.getByRole("combobox"), card.getByRole("button", { name: `Eliminar ${name}` })]) {
+      const box = await control.boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(right);
+    }
+  }
 });
