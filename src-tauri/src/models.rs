@@ -327,6 +327,21 @@ fn active_model_id_from_manifest() -> Option<String> {
         .map(|model| model.id)
 }
 
+/// Sin modelo elegido: el primero ya descargado o, si no hay, el primero del
+/// registro. Su orden es el de preferencia, también para la ventana.
+pub fn default_model_id() -> Result<String, String> {
+    preferred(&registry()?)
+        .map(|model| model.id.clone())
+        .ok_or_else(|| "No hay un modelo compatible en el registro".into())
+}
+
+fn preferred(models: &[ModelDescriptor]) -> Option<&ModelDescriptor> {
+    let compatible = || models.iter().filter(|model| model.compatible);
+    compatible()
+        .find(|model| model.available)
+        .or_else(|| compatible().next())
+}
+
 pub fn descriptor(model_id: &str) -> Result<ModelDescriptor, String> {
     registry()?
         .into_iter()
@@ -695,6 +710,19 @@ mod tests {
         fs::write(&zip_path, b"no es un zip").unwrap();
         let archive = ArchiveSpec { files: vec![onnx] };
         assert!(extract_archive(&zip_path, &directory.0, &archive).is_err());
+    }
+
+    #[test]
+    fn prefers_longpipe_large_but_keeps_an_installed_model() {
+        let mut models = registry_file().unwrap().models;
+        assert_eq!(preferred(&models).unwrap().id, "longpipe-large-fp32");
+        // Quien ya tenía RVM no se queda sin efectos por el cambio.
+        let rvm = models
+            .iter_mut()
+            .find(|model| model.id == "rvm-mobilenetv3-fp32")
+            .unwrap();
+        rvm.available = true;
+        assert_eq!(preferred(&models).unwrap().id, "rvm-mobilenetv3-fp32");
     }
 
     #[test]

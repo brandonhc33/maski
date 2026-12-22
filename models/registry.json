@@ -106,6 +106,60 @@
   },
   "models": [
     {
+      "id": "longpipe-large-fp32",
+      "name": "Longpipe Large",
+      "family": "longpipe",
+      "variant": "large",
+      "precision": "fp32",
+      "file": "longpipe_large_landscape.onnx",
+      "sizeBytes": 14209298,
+      "sha256": "2dab0b195cd712477a1549d38465e28dcca4ad05efe407c9406f08caa6c6e4da",
+      "license": "MIT",
+      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
+      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/large/matting_landscape.onnx",
+      "recommendedFor": "Recomendado · CPU o NVIDIA CUDA",
+      "fixedInput": [
+        640,
+        400
+      ]
+    },
+    {
+      "id": "longpipe-medium-fp32",
+      "name": "Longpipe Medium",
+      "family": "longpipe",
+      "variant": "medium",
+      "precision": "fp32",
+      "file": "longpipe_medium_landscape.onnx",
+      "sizeBytes": 12959999,
+      "sha256": "a0b385d6690b2d08c1e393ff2258b6f3b3065d8bee0f1ff0f0ce2d68a0ce0cf7",
+      "license": "MIT",
+      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
+      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/medium/matting_landscape.onnx",
+      "recommendedFor": "CPU · más ligero que RVM en Detalle",
+      "fixedInput": [
+        512,
+        320
+      ]
+    },
+    {
+      "id": "longpipe-xl-fp32",
+      "name": "Longpipe XL",
+      "family": "longpipe",
+      "variant": "xl",
+      "precision": "fp32",
+      "file": "longpipe_xl_landscape.onnx",
+      "sizeBytes": 29198204,
+      "sha256": "9ee02f5a73df90d5b62af667eaf57ca85a4065e7fe676e845d4a28d410f56daa",
+      "license": "MIT",
+      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
+      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/xl/matting_landscape.onnx",
+      "recommendedFor": "NVIDIA CUDA · mayor detalle; en CPU no llega a 30 FPS",
+      "fixedInput": [
+        1280,
+        768
+      ]
+    },
+    {
       "id": "rvm-mobilenetv3-fp32",
       "name": "RVM MobileNetV3 FP32",
       "family": "rvm",
@@ -190,60 +244,6 @@
           }
         ]
       }
-    },
-    {
-      "id": "longpipe-medium-fp32",
-      "name": "Longpipe Medium",
-      "family": "longpipe",
-      "variant": "medium",
-      "precision": "fp32",
-      "file": "longpipe_medium_landscape.onnx",
-      "sizeBytes": 12959999,
-      "sha256": "a0b385d6690b2d08c1e393ff2258b6f3b3065d8bee0f1ff0f0ce2d68a0ce0cf7",
-      "license": "MIT",
-      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
-      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/medium/matting_landscape.onnx",
-      "recommendedFor": "CPU · más ligero que RVM en Detalle",
-      "fixedInput": [
-        512,
-        320
-      ]
-    },
-    {
-      "id": "longpipe-large-fp32",
-      "name": "Longpipe Large",
-      "family": "longpipe",
-      "variant": "large",
-      "precision": "fp32",
-      "file": "longpipe_large_landscape.onnx",
-      "sizeBytes": 14209298,
-      "sha256": "2dab0b195cd712477a1549d38465e28dcca4ad05efe407c9406f08caa6c6e4da",
-      "license": "MIT",
-      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
-      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/large/matting_landscape.onnx",
-      "recommendedFor": "CPU o NVIDIA CUDA · equilibrio",
-      "fixedInput": [
-        640,
-        400
-      ]
-    },
-    {
-      "id": "longpipe-xl-fp32",
-      "name": "Longpipe XL",
-      "family": "longpipe",
-      "variant": "xl",
-      "precision": "fp32",
-      "file": "longpipe_xl_landscape.onnx",
-      "sizeBytes": 29198204,
-      "sha256": "9ee02f5a73df90d5b62af667eaf57ca85a4065e7fe676e845d4a28d410f56daa",
-      "license": "MIT",
-      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
-      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/xl/matting_landscape.onnx",
-      "recommendedFor": "NVIDIA CUDA · mayor detalle; en CPU no llega a 30 FPS",
-      "fixedInput": [
-        1280,
-        768
-      ]
     }
   ]
 }

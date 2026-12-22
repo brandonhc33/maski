@@ -410,7 +410,8 @@ fn validate_camera(camera_path: &str) -> Result<(), String> {
 fn resolve_model(model_id: Option<String>) -> Result<(String, ModelDescriptor, PathBuf), String> {
     let model_id = model_id
         .or_else(models::active_model_id)
-        .unwrap_or_else(|| "rvm-mobilenetv3-fp32".to_string());
+        .or_else(|| models::default_model_id().ok())
+        .ok_or("El registro de modelos está vacío")?;
     let descriptor = models::descriptor(&model_id)?;
     let model_path = models::model_path(&model_id)?;
     Ok((model_id, descriptor, model_path))

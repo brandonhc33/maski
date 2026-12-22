@@ -1,6 +1,6 @@
 # Modelos de segmentación
 
-## Opción inicial: Robust Video Matting MobileNetV3
+## Robust Video Matting MobileNetV3
 
 Ventajas:
 
@@ -29,10 +29,12 @@ Desventajas:
 Buena calidad de matting en imágenes, arquitectura relativamente sencilla. Hay
 que revisar cuidadosamente la procedencia y licencia de cada conversión ONNX.
 
-## Modelos opcionales por frame
+## Modelos por frame
 
-RVM FP32 sigue siendo el predeterminado. Estos se eligen y descargan en Recorte,
-tienen una entrada de tamaño fijo (la calidad del perfil no la cambia) y no
+**Longpipe Large es el predeterminado** desde el 22-12-2026: Brandon lo probó con
+su webcam y es el mejor equilibrio de la comparación de abajo. El orden de
+`models/registry.json` es el de preferencia. Quien ya tenga otro modelo activo o
+guardado en un perfil lo conserva. Estos modelos se descargan en Recorte, tienen una entrada de tamaño fijo (la calidad del perfil no la cambia) y no
 guardan memoria entre frames: la estabilidad depende del ajuste de Maski.
 
 ### Longpipe (MIT, código y pesos)
@@ -117,7 +119,7 @@ MASKI_ACCEPT_RVM_GPL=1 ./scripts/manage-models.sh activate rvm-mobilenetv3-fp32
 ./scripts/manage-models.sh verify
 ```
 
-MobileNetV3 es la opción recomendada para menor latencia. ResNet50 pesa más y
+Entre los RVM, MobileNetV3 es la opción recomendada para menor latencia. ResNet50 pesa más y
 el proyecto oficial describe su mejora como pequeña; conviene medirlo en la
 cámara y escena reales. La interfaz sólo permite seleccionar modelos ya
 descargados y puede cambiarlos mientras el pipeline continúa publicando frames.

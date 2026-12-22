@@ -60,8 +60,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   Zen, Discord, Zoom, OBS o la que use la cámara) que lo activan al abrirla.
   Meet o Teams en el navegador cuentan como el navegador. Al cerrarla, el perfil
   se queda puesto, y sólo cambia entre perfiles de la misma webcam.
-- Modelos opcionales en Recorte: Longpipe (MIT) y MediaPipe Selfie (Apache-2.0),
-  además de RVM. Comparación en `docs/MODELS.md`.
+- Modelos en Recorte: Longpipe Large (MIT) es el predeterminado; también hay
+  Longpipe Medium y XL, RVM (GPL-3.0) y MediaPipe Selfie (Apache-2.0). Comparación en `docs/MODELS.md`.
 - Modo mini: una ventana de 380×460 con la vista previa, la pausa y cuatro
   fondos. Pide quedar siempre encima; en Wayland lo decide el escritorio.
 - Guía de primer uso: crear la cámara virtual, descargar el modelo y elegir el
@@ -367,7 +367,7 @@ se administra por separado con
 `sudo ./scripts/uninstall-virtual-camera-autoload.sh`.
 
 Si falta un modelo, Maski ofrece un botón de descarga en la pestaña **Recorte**.
-Antes de descargar muestra la licencia GPL-3.0 y, al terminar, valida
+Antes de descargar muestra la licencia del modelo y, al terminar, valida
 el tamaño y SHA-256 del archivo. Por eso no necesitas volver a descargar los
 modelos con cada actualización.
 
