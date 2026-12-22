@@ -31,8 +31,9 @@ que revisar cuidadosamente la procedencia y licencia de cada conversión ONNX.
 
 ## Modelos por frame
 
-**Longpipe Large es el predeterminado** desde el 22-12-2026: Brandon lo probó con
-su webcam y es el mejor equilibrio de la comparación de abajo. El orden de
+**Longpipe Large es el predeterminado** desde el 22-12-2026: Longpipe gustó en la
+prueba con webcam (el perfil usado tenía guardado XL) y, de sus variantes, Large es
+el mejor equilibrio de la comparación de abajo. El orden de
 `models/registry.json` es el de preferencia. Quien ya tenga otro modelo activo o
 guardado en un perfil lo conserva. Estos modelos se descargan en Recorte, tienen una entrada de tamaño fijo (la calidad del perfil no la cambia) y no
 guardan memoria entre frames: la estabilidad depende del ajuste de Maski.
