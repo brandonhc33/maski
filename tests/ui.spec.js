@@ -186,6 +186,13 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             }
             const saved = { ...args.profile, id: args.profile.id || `profile-${nextId++}` };
             store = { ...store, profiles: [...store.profiles.filter((item) => item.id !== saved.id), saved], lastProfileId: saved.id, activeProfileIds: { [saved.cameraPath]: saved.id } };
+            if (args.startup) store.startupProfileId = saved.id;
+            else if (args.startup === false && store.startupProfileId === saved.id) store.startupProfileId = null;
+            return store;
+          }
+          case "delete_profile": {
+            const profiles = store.profiles.filter((item) => item.id !== args.profileId);
+            store = { ...store, profiles, lastProfileId: null, activeProfileIds: { "/dev/video0": profiles[0]?.id } };
             return store;
           }
           case "start_engine": engine = { ...engine, state: "running", idleOutput: false, selectedCamera: args.cameraPath, cameraConnected: true, fps: args.fps, message: "Cámara activa" }; return engine;
@@ -1579,6 +1586,67 @@ test("un perfil guarda las apps que lo activan y el autoguardado las conserva", 
   await page.getByRole("button", { name: "Voltear", exact: true }).first().click();
   await expect.poll(saves).toBeGreaterThan(before);
   expect(await lastSaved()).toEqual(["obs-raro", "brave"]);
+});
+
+test("un solo perfil de inicio, marcado en su diálogo, que no se puede eliminar", async ({ page }) => {
+  await mockTauri(page, { profiles: [{ id: "profile-zoom", name: "Zoom" }] });
+  await page.goto("/");
+  await expectProfile(page, "profile-1");
+  const edit = page.getByRole("button", { name: "Editar perfil", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Editar perfil" });
+  const startup = dialog.getByRole("checkbox", { name: "Abrir Maski siempre con este perfil" });
+  const remove = dialog.getByRole("button", { name: "Eliminar perfil", exact: true });
+  const save = dialog.getByRole("button", { name: "Guardar cambios" });
+  const chip = (id) => page.locator(`[data-profile="${id}"]`);
+  const startups = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile" && call.args.startup !== undefined).map((call) => [call.args.profile.id, call.args.startup]));
+
+  await edit.click();
+  await expect(startup).not.toBeChecked();
+  await expect(dialog.getByText("Ahora se abre con el último que usaste.")).toBeVisible();
+  await expect(remove).toBeEnabled();
+  await startup.check();
+  await save.click();
+  await expect(dialog).not.toBeVisible();
+  await expect(chip("profile-1").locator("svg")).toHaveCount(1);
+  await expect(chip("profile-zoom").locator("svg")).toHaveCount(0);
+  await edit.click();
+  await expect(startup).toBeChecked();
+  await expect(remove).toBeDisabled();
+  await expect(dialog.getByText("Es el perfil de inicio. Para eliminarlo, marca antes otro.")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // El autoguardado no lo toca.
+  await page.getByRole("button", { name: "Voltear", exact: true }).click();
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", mirrorComposition: true });
+  expect(await startups()).toEqual([["profile-1", true]]);
+  await expect(chip("profile-1").locator("svg")).toHaveCount(1);
+
+  // Marcar otro lo sustituye, y el primero ya se puede eliminar.
+  await chip("profile-zoom").click();
+  await expect(edit).toBeEnabled();
+  await edit.click();
+  await expect(dialog.getByText("Ahora se abre con «Reunión».")).toBeVisible();
+  await expect(remove).toBeEnabled();
+  await startup.check();
+  await save.click();
+  await expect(dialog).not.toBeVisible();
+  await expect(chip("profile-zoom").locator("svg")).toHaveCount(1);
+  await expect(chip("profile-1").locator("svg")).toHaveCount(0);
+  await assertWindowFits(page);
+  await chip("profile-1").click();
+  await expect(edit).toBeEnabled();
+  await edit.click();
+  page.on("dialog", (confirm) => void confirm.accept());
+  await remove.click();
+  await expect(chip("profile-1")).toHaveCount(0);
+  await expectProfile(page, "profile-zoom");
+  // También se puede volver a «el último usado».
+  await expect(edit).toBeEnabled();
+  await edit.click();
+  await startup.uncheck();
+  await save.click();
+  await expect(chip("profile-zoom").locator("svg")).toHaveCount(0);
+  expect(await startups()).toEqual([["profile-1", true], ["profile-zoom", true], ["profile-zoom", false]]);
 });
 
 test("el modo mini deja la vista previa, los fondos y la pausa, y vuelve", async ({ page }) => {

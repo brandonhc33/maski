@@ -11,6 +11,7 @@ export function useProfiles() {
   const [knownDevices, setKnownDevices] = useState<VideoDevice[]>([]);
   const [profiles, setProfiles] = useState<CameraProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState("");
+  const [startupProfileId, setStartupProfileId] = useState("");
   const [ready, setReady] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState("");
@@ -25,6 +26,10 @@ export function useProfiles() {
   // vuelve a marcar el anterior.
   const traySelections = useRef(0);
 
+  const applyStore = useCallback((store: PreferencesStore) => {
+    setProfiles(store.profiles);
+    setStartupProfileId(store.startupProfileId ?? "");
+  }, []);
   const updateOptions = useCallback((patch: Partial<ProcessingOptions>) => {
     setOptions((current) => createProcessingOptions({ ...current, ...patch }));
   }, []);
@@ -56,7 +61,7 @@ export function useProfiles() {
       ?? models.find((model) => model.active && model.available && model.compatible)?.id
       ?? models.find((model) => model.available && model.compatible)?.id ?? "";
     setKnownDevices(devices);
-    setProfiles(store.profiles);
+    applyStore(store);
     setCamera((current) => ({ ...current, cameraPath, modelId }));
     backgroundDefaultPending.current = !profile;
     // Al abrir Maski se aplica el perfil entero; «Actualizar todo» no vuelve a
@@ -65,14 +70,14 @@ export function useProfiles() {
     else setActiveProfileId("");
     initialized.current = true;
     setReady(true);
-  }, [applyProfile]);
+  }, [applyProfile, applyStore]);
   /** La bandeja eligió un perfil y Rust ya aplicó su fuente y su expresión. */
   const followTrayProfile = useCallback((store: PreferencesStore, models: ModelDescriptor[]) => {
     const profile = store.profiles.find((item) => item.id === store.lastProfileId);
     traySelections.current += 1;
-    setProfiles(store.profiles);
+    applyStore(store);
     if (profile) applyProfile(profile, models, false);
-  }, [applyProfile]);
+  }, [applyProfile, applyStore]);
   const reconcileBackgrounds = useCallback((backgrounds: BackgroundAsset[]) => {
     if (!backgroundDefaultPending.current) return;
     backgroundDefaultPending.current = false;
@@ -91,7 +96,7 @@ export function useProfiles() {
     const selections = traySelections.current;
     const store = await saveProfile(currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`, existing?.apps ?? []));
     if (selections !== traySelections.current) return;
-    setProfiles(store.profiles);
+    applyStore(store);
     setActiveProfileId(store.lastProfileId ?? "");
   }
 
@@ -151,7 +156,7 @@ export function useProfiles() {
     const profile = profiles.find((item) => item.id === profileId);
     if (profile) applyProfile(profile, models);
   }
-  async function createProfile(name: string, apps: string[]): Promise<boolean> {
+  async function createProfile(name: string, apps: string[], startup: boolean): Promise<boolean> {
     if (!name.trim()) return false;
     if (!camera.cameraPath || !camera.modelId) {
       setProfileError("Selecciona una cámara y un modelo antes de crear el perfil.");
@@ -160,8 +165,8 @@ export function useProfiles() {
     setProfileSaving(true);
     setProfileError("");
     try {
-      const store = await saveProfile(currentProfile("", name.trim(), apps));
-      setProfiles(store.profiles);
+      const store = await saveProfile(currentProfile("", name.trim(), apps), startup);
+      applyStore(store);
       setActiveProfileId(store.lastProfileId ?? "");
       return true;
     } catch (error) {
@@ -170,7 +175,7 @@ export function useProfiles() {
     }
     finally { setProfileSaving(false); }
   }
-  async function editProfile(profileId: string, name: string, apps: string[]): Promise<boolean> {
+  async function editProfile(profileId: string, name: string, apps: string[], startup: boolean): Promise<boolean> {
     if (!name.trim() || profileSaving) return false;
     const profile = profiles.find((item) => item.id === profileId && item.cameraPath === camera.cameraPath);
     if (!profile || profileId !== activeProfileId) {
@@ -183,8 +188,8 @@ export function useProfiles() {
     setProfileError("");
     try {
       const updated = currentProfile(profile.id, name.trim(), apps);
-      const store = await saveProfile({ ...updated, modelId: updated.modelId || profile.modelId });
-      setProfiles(store.profiles);
+      const store = await saveProfile({ ...updated, modelId: updated.modelId || profile.modelId }, startup);
+      applyStore(store);
       return true;
     } catch (error) {
       setProfileError(errorMessage(error, "No se pudo editar el perfil."));
@@ -199,7 +204,7 @@ export function useProfiles() {
     setProfileError("");
     try {
       const store = await deleteProfile(profile.id);
-      setProfiles(store.profiles);
+      applyStore(store);
       const fallback = store.profiles.find((item) => item.id === store.activeProfileIds[camera.cameraPath])
         ?? store.profiles.find((item) => item.cameraPath === camera.cameraPath);
       if (fallback) applyProfile(fallback, models);
@@ -213,6 +218,6 @@ export function useProfiles() {
   }
 
   return { camera, options, updateOptions, updateCamera, initialize, followTrayProfile, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile,
-    profiles, activeProfileId, appliedProfile, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
+    profiles, activeProfileId, startupProfileId, appliedProfile, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
 }
 export type ProfilesController = ReturnType<typeof useProfiles>;

@@ -120,6 +120,8 @@ export type PreferencesStore = {
   profiles: CameraProfile[];
   activeProfileIds: Record<string, string>;
   lastProfileId: string | null;
+  /** Con el que Maski empieza siempre; sin él, con el último usado. */
+  startupProfileId?: string | null;
 };
 
 export type EngineState = "idle" | "starting" | "running" | "stopping" | "error";

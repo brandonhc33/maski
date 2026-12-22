@@ -191,21 +191,22 @@ export async function deleteBackgroundImage(backgroundId: string, library: Backg
 export async function getPreferences(): Promise<PreferencesStore> {
   return isTauri
     ? invoke("get_preferences")
-    : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 8, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
-export async function saveProfile(profile: CameraProfile): Promise<PreferencesStore> {
+/** `startup` marca o desmarca el perfil de inicio; sin él no se toca. */
+export async function saveProfile(profile: CameraProfile, startup?: boolean): Promise<PreferencesStore> {
   if (!isTauri) {
     const saved = { ...profile, id: profile.id || `profile-${Date.now()}` };
-    return { version: 7, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
+    return { version: 8, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id, startupProfileId: startup ? saved.id : null };
   }
-  return invoke("save_profile", { profile });
+  return invoke("save_profile", { profile, startup });
 }
 
 export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
   return isTauri
     ? invoke("delete_profile", { profileId })
-    : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 8, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
 const mockAutostart: AutostartStatus = { enabled: false, path: "~/.config/autostart/maski.desktop", otherExecutable: null };

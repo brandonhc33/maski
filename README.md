@@ -56,6 +56,9 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
+- Perfil de inicio: en **Editar perfil** se marca con cuál se abre siempre Maski.
+  Sólo puede haber uno, y no se elimina mientras lo sea. Sin marcar, se abre con
+  el último usado.
 - Perfil según la app: en **Editar perfil** se marcan las apps (Chrome, Firefox,
   Zen, Discord, Zoom, OBS o la que use la cámara) que lo activan al abrirla.
   Meet o Teams en el navegador cuentan como el navegador. Al cerrarla, el perfil

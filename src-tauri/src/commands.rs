@@ -1429,8 +1429,12 @@ pub fn get_preferences(app: AppHandle) -> Result<PreferencesStore, String> {
 /// El submenú «Perfil» de la bandeja sigue a la lista, los nombres y el
 /// activo; un autoguardado que no los cambia no lo toca.
 #[tauri::command]
-pub fn save_profile(profile: CameraProfile, app: AppHandle) -> Result<PreferencesStore, String> {
-    let store = preferences::save(&app, profile)?;
+pub fn save_profile(
+    profile: CameraProfile,
+    startup: Option<bool>,
+    app: AppHandle,
+) -> Result<PreferencesStore, String> {
+    let store = preferences::save(&app, profile, startup)?;
     crate::tray::refresh_profiles(&app);
     Ok(store)
 }

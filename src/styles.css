@@ -57,6 +57,7 @@ h1 { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
 .profile-chips { display: flex; gap: 4px; min-width: 0; padding: 4px; margin-right: 4px; border-radius: 12px; background: var(--surface); overflow-x: auto; scrollbar-width: none; }
 .profile-chip { flex-shrink: 0; max-width: 180px; height: 32px; padding: 0 14px; overflow: hidden; border-radius: 9px; color: var(--muted); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .profile-chip[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.profile-chip svg { margin-right: 6px; vertical-align: -1px; fill: currentColor; }
 .profile-empty { padding: 6px 12px; color: var(--muted); }
 .autosave-state { flex: 0 1 auto; min-width: 0; margin-left: 8px; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
@@ -242,6 +243,8 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; appearanc
 .settings-check:has(input:disabled) { cursor: not-allowed; opacity: .6; }
 .settings-dialog p code { color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .profile-dialog p.settings-note { color: var(--pause); overflow-wrap: anywhere; }
+
+.startup-choice p { margin: 6px 0 0 30px; font-size: 13px; overflow-wrap: anywhere; }
 
 .app-choices { min-width: 0; padding: 0; border: 0; }
 .app-choices legend { padding: 0; margin-bottom: 8px; font-weight: 600; }

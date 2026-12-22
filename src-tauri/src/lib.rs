@@ -52,6 +52,11 @@ pub fn run() {
         .setup(|app| {
             // Antes de cualquier comando: los fondos deben estar en su biblioteca.
             background_migration::migrate_app_library(app.handle());
+            // Antes de la bandeja, la ventana y la cámara en reposo, que usan el
+            // último perfil.
+            if let Err(error) = preferences::select_startup(app.handle()) {
+                diagnostics::record_error(&error);
+            }
             models::initialize(app.handle())?;
             tray::setup(app)?;
             // La ventana se crea oculta. Con `--bandeja` (al iniciar sesión)

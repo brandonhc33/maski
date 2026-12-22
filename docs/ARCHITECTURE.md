@@ -528,6 +528,12 @@ el formato de píxel de la webcam. Tampoco aparecen la pestaña «Recorte» (no
 hay webcam ni modelo; si estaba abierta, se pasa a «Avatar») ni el aviso de
 modelo ausente.
 
+**Perfil de inicio**: `startupProfileId` en `profiles.json`. Al arrancar, antes
+de la bandeja y la ventana, `select_startup` lo deja como último usado y el
+resto lo sigue sin saberlo. Se cambia al guardar **Editar perfil**
+(`save_profile` con `startup`; el autoguardado no lo envía) y `delete` rechaza
+eliminarlo.
+
 **Perfiles**: cada perfil guarda su fuente (`source`, Cámara en los
 anteriores a la versión 7) y su expresión preferida (`expression`: `group`,
 el id del nodo, y `expression`, el del estado; ninguna en los anteriores).

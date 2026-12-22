@@ -9,7 +9,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-const PREFERENCES_VERSION: u32 = 7;
+const PREFERENCES_VERSION: u32 = 8;
 
 fn default_tone() -> u8 {
     100
@@ -147,6 +147,9 @@ pub struct PreferencesStore {
     pub active_profile_ids: HashMap<String, String>,
     #[serde(default)]
     pub last_profile_id: Option<String>,
+    /// Con el que Maski empieza siempre; sin él, con el último usado.
+    #[serde(default)]
+    pub startup_profile_id: Option<String>,
 }
 
 fn preferences_version() -> u32 {
@@ -160,6 +163,7 @@ impl Default for PreferencesStore {
             profiles: Vec::new(),
             active_profile_ids: HashMap::new(),
             last_profile_id: None,
+            startup_profile_id: None,
         }
     }
 }
@@ -254,7 +258,13 @@ fn validate(profile: &CameraProfile) -> Result<(), String> {
     Ok(())
 }
 
-pub fn save(app: &AppHandle, mut profile: CameraProfile) -> Result<PreferencesStore, String> {
+/// `startup` marca o desmarca el perfil de inicio; `None` (el autoguardado) no
+/// lo toca.
+pub fn save(
+    app: &AppHandle,
+    mut profile: CameraProfile,
+    startup: Option<bool>,
+) -> Result<PreferencesStore, String> {
     profile.name = profile.name.trim().to_string();
     validate(&profile)?;
     let path = preferences_path(app)?;
@@ -277,6 +287,9 @@ pub fn save(app: &AppHandle, mut profile: CameraProfile) -> Result<PreferencesSt
     store
         .active_profile_ids
         .insert(profile.camera_path.clone(), profile.id.clone());
+    if let Some(startup) = startup {
+        store.set_startup(&profile.id, startup);
+    }
     store.last_profile_id = Some(profile.id);
     write(&path, &store)?;
     Ok(store)
@@ -292,6 +305,7 @@ pub fn delete(app: &AppHandle, profile_id: &str) -> Result<PreferencesStore, Str
         .find(|profile| profile.id == profile_id)
         .cloned()
         .ok_or_else(|| "El perfil ya no existe".to_string())?;
+    store.check_removable(&removed)?;
     store.profiles.retain(|profile| profile.id != profile_id);
     if store.last_profile_id.as_deref() == Some(profile_id) {
         store.last_profile_id = None;
@@ -334,6 +348,25 @@ impl PreferencesStore {
             .and_then(|id| self.profiles.iter().position(|profile| profile.id == id))
             .unwrap_or(0);
         (index < self.profiles.len()).then_some(index)
+    }
+
+    /// Sólo hay uno: marcar otro sustituye al anterior.
+    fn set_startup(&mut self, profile_id: &str, startup: bool) {
+        if startup {
+            self.startup_profile_id = Some(profile_id.into());
+        } else if self.startup_profile_id.as_deref() == Some(profile_id) {
+            self.startup_profile_id = None;
+        }
+    }
+
+    fn check_removable(&self, profile: &CameraProfile) -> Result<(), String> {
+        if self.startup_profile_id.as_deref() == Some(profile.id.as_str()) {
+            return Err(format!(
+                "Maski se abre con «{}». Marca otro perfil de inicio antes de eliminarlo.",
+                profile.name
+            ));
+        }
+        Ok(())
     }
 
     /// Una app activa un solo perfil por webcam: el último que la pidió.
@@ -432,6 +465,25 @@ fn select_at(path: &Path, profile_id: &str) -> Result<(PreferencesStore, CameraP
     Ok((store, profile))
 }
 
+/// Al abrir Maski: el perfil de inicio pasa a ser el activo, y la ventana, la
+/// bandeja y la cámara en reposo lo siguen como al último usado.
+pub fn select_startup(app: &AppHandle) -> Result<(), String> {
+    select_startup_at(&preferences_path(app)?)
+}
+
+fn select_startup_at(path: &Path) -> Result<(), String> {
+    let _store = lock_store()?;
+    let mut store = read(path)?;
+    let Some(id) = store.startup_profile_id.clone() else {
+        return Ok(());
+    };
+    // Puede faltar si se editó el archivo a mano: se sigue con el último.
+    if store.select(&id).is_err() {
+        return Ok(());
+    }
+    write(path, &store)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +560,57 @@ mod tests {
             expression: None,
             apps: Vec::new(),
         }
+    }
+
+    #[test]
+    fn maski_starts_with_the_only_startup_profile_which_cannot_be_deleted() {
+        let directory =
+            std::env::temp_dir().join(format!("maski-preferences-startup-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("profiles.json");
+        let mut other_camera = profile("otra");
+        other_camera.camera_path = "/dev/video2".into();
+        let mut store = PreferencesStore {
+            profiles: vec![profile("a"), profile("b"), other_camera],
+            active_profile_ids: HashMap::from([("/dev/video0".into(), "b".into())]),
+            last_profile_id: Some("b".into()),
+            ..PreferencesStore::default()
+        };
+        // Sin marcar ninguno, se sigue con el último y no se reescribe nada.
+        write(&path, &store).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        select_startup_at(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        store.set_startup("a", true);
+        write(&path, &store).unwrap();
+        select_startup_at(&path).unwrap();
+        let started = read(&path).unwrap();
+        assert_eq!(started.last_profile_id.as_deref(), Some("a"));
+        assert_eq!(started.active_profile_ids["/dev/video0"], "a");
+        assert_eq!(started.startup_profile_id.as_deref(), Some("a"));
+        assert!(store.check_removable(&store.profiles[0]).is_err());
+        assert!(store.check_removable(&store.profiles[1]).is_ok());
+
+        // Marcar otro libera el anterior; desmarcar uno que no lo es no cambia nada.
+        store.set_startup("otra", true);
+        store.set_startup("b", false);
+        assert_eq!(store.startup_profile_id.as_deref(), Some("otra"));
+        assert!(store.check_removable(&store.profiles[0]).is_ok());
+        write(&path, &store).unwrap();
+        select_startup_at(&path).unwrap();
+        assert_eq!(
+            read(&path).unwrap().active_profile_ids["/dev/video2"],
+            "otra"
+        );
+        store.set_startup("otra", false);
+        assert_eq!(store.startup_profile_id, None);
+
+        store.startup_profile_id = Some("borrado".into());
+        write(&path, &store).unwrap();
+        select_startup_at(&path).unwrap();
+        assert_eq!(read(&path).unwrap().last_profile_id.as_deref(), Some("b"));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
