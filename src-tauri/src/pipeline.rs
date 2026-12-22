@@ -4,7 +4,6 @@ use crate::{
     resize::RgbaResizer,
     types::{LatencySummary, StageLatencies},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use fast_image_resize::FilterType;
 use half::f16;
 use image::{RgbaImage, codecs::jpeg::JpegEncoder};
@@ -19,7 +18,6 @@ use ort::{
     value::{PrimitiveTensorElementType, Tensor, TensorValueType},
 };
 use rayon::prelude::*;
-use serde::Serialize;
 use std::{
     collections::VecDeque,
     path::Path,
@@ -236,6 +234,10 @@ pub(crate) struct ConsumerTracker {
 }
 
 impl ConsumerTracker {
+    pub(crate) fn connected(&self) -> bool {
+        self.connected
+    }
+
     /// Hay un cambio sin confirmar: hace falta otra observación.
     pub(crate) fn pending(&self) -> bool {
         self.candidate != self.connected
@@ -1198,16 +1200,7 @@ mod tests {
         for (width, height) in [(1280, 720), (320, 241), (801, 603)] {
             for color in [[200, 30, 70, 255], [20, 180, 40, 0]] {
                 let source = color.repeat(width as usize * height as usize);
-                let payload = encoder.encode(&source, width, height).unwrap();
-                assert_eq!((payload.width, payload.height), (width, height));
-                let jpeg = BASE64
-                    .decode(
-                        payload
-                            .data_url
-                            .strip_prefix("data:image/jpeg;base64,")
-                            .unwrap(),
-                    )
-                    .unwrap();
+                let jpeg = encoder.encode(&source, width, height).unwrap();
                 let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
                 let target_width = width.min(640);
                 assert_eq!(
@@ -2752,7 +2745,10 @@ mod tests {
             height,
             30,
             &physical.path,
-            Arc::clone(&stop),
+            crate::capture::CaptureSignals {
+                stop: Arc::clone(&stop),
+                ..Default::default()
+            },
             Arc::new(Mutex::new(StageMetrics::new())),
         )
         .unwrap();
@@ -2798,20 +2794,11 @@ mod tests {
     }
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PreviewFramePayload {
-    data_url: String,
-    width: u32,
-    height: u32,
-}
-
 #[derive(Default)]
 pub(crate) struct PreviewEncoder {
     resizer: RgbaResizer,
     rgba: Vec<u8>,
     rgb: Vec<u8>,
-    encoded: Vec<u8>,
 }
 
 impl PreviewEncoder {
@@ -2820,7 +2807,7 @@ impl PreviewEncoder {
         rgba: &[u8],
         source_width: u32,
         source_height: u32,
-    ) -> Result<PreviewFramePayload, String> {
+    ) -> Result<Vec<u8>, String> {
         if source_width == 0 || source_height == 0 {
             return Err("La vista previa requiere dimensiones distintas de cero".into());
         }
@@ -2840,8 +2827,8 @@ impl PreviewEncoder {
         for (source, target) in self.rgba.chunks_exact(4).zip(self.rgb.chunks_exact_mut(3)) {
             target.copy_from_slice(&source[..3]);
         }
-        self.encoded.clear();
-        JpegEncoder::new_with_quality(&mut self.encoded, 72)
+        let mut encoded = Vec::with_capacity(64 * 1024);
+        JpegEncoder::new_with_quality(&mut encoded, 72)
             .encode(
                 &self.rgb,
                 target_width,
@@ -2849,11 +2836,7 @@ impl PreviewEncoder {
                 image::ExtendedColorType::Rgb8,
             )
             .map_err(|error| format!("No se pudo codificar la vista previa: {error}"))?;
-        Ok(PreviewFramePayload {
-            data_url: format!("data:image/jpeg;base64,{}", BASE64.encode(&self.encoded)),
-            width: source_width,
-            height: source_height,
-        })
+        Ok(encoded)
     }
 }
 

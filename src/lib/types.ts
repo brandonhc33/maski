@@ -162,6 +162,8 @@ export type EngineStatus = {
   idleOutput: boolean;
   cameraConnected: boolean;
   consumerConnected: boolean;
+  /** Nadie mira la cámara ni la ventana: el motor trabaja al mínimo. */
+  resting?: boolean;
   fps: number;
   latency: StageLatencies;
   backend: string;

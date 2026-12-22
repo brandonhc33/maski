@@ -568,16 +568,43 @@ pub(crate) struct CaptureSession {
     join: JoinHandle<FramePool>,
 }
 
+/// Ritmo de la cámara cuando nadie mira o está en pausa: la webcam sigue
+/// abierta, pero sólo se decodifica un frame cada tanto.
+pub(crate) const REST_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Lo que la fuente comunica a su captura.
+#[derive(Clone, Default)]
+pub(crate) struct CaptureSignals {
+    pub stop: Arc<AtomicBool>,
+    pub resting: Arc<AtomicBool>,
+}
+
+/// Decide qué frames se descartan sin decodificar.
+#[derive(Default)]
+struct RestPacer {
+    last: Option<Instant>,
+}
+
+impl RestPacer {
+    fn skip(&mut self, resting: bool, now: Instant) -> bool {
+        if resting && self.last.is_some_and(|last| now - last < REST_INTERVAL) {
+            return true;
+        }
+        self.last = Some(now);
+        false
+    }
+}
+
 impl CaptureSession {
     pub(crate) fn spawn(
         width: u32,
         height: u32,
         fps: u32,
         camera_path: &str,
-        stop: Arc<AtomicBool>,
+        signals: CaptureSignals,
         metrics: SharedStageMetrics,
     ) -> Result<Self, String> {
-        Self::spawn_with_frames(width, height, fps, camera_path, stop, metrics, None)
+        Self::spawn_with_frames(width, height, fps, camera_path, signals, metrics, None)
     }
 
     /// Recupera los buffers de la captura anterior sin sobrescribir los frames
@@ -587,7 +614,7 @@ impl CaptureSession {
         height: u32,
         fps: u32,
         camera_path: &str,
-        stop: Arc<AtomicBool>,
+        signals: CaptureSignals,
         metrics: SharedStageMetrics,
         frames: Option<FramePool>,
     ) -> Result<Self, String> {
@@ -619,20 +646,21 @@ impl CaptureSession {
                     };
                     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
                     let thread_stop = Arc::clone(&session_stop);
-                    let thread_global_stop = Arc::clone(&stop);
+                    let thread_signals = signals.clone();
                     let thread_metrics = Arc::clone(&metrics);
                     let thread_frame_tx = frame_tx.clone();
                     let join = thread::spawn(move || {
-                        let stopped = || {
-                            thread_global_stop.load(Ordering::Acquire)
-                                || thread_stop.load(Ordering::Acquire)
+                        let pace = || {
+                            let stopped = thread_signals.stop.load(Ordering::Acquire)
+                                || thread_stop.load(Ordering::Acquire);
+                            (!stopped).then(|| thread_signals.resting.load(Ordering::Acquire))
                         };
                         run_direct_capture(
                             device,
                             layout,
                             thread_frame_tx,
                             ready_tx,
-                            stopped,
+                            pace,
                             thread_metrics,
                             frames,
                         )
@@ -668,7 +696,7 @@ impl CaptureSession {
         let stdout = child.stdout.take().ok_or("FFmpeg no expuso la captura")?;
         let fallback = crate::ffmpeg_stderr::FfmpegCapture::new(child)?;
         let join = thread::spawn(move || {
-            run_ffmpeg_capture(stdout, width, height, frame_tx, stop, metrics, frames)
+            run_ffmpeg_capture(stdout, width, height, frame_tx, signals, metrics, frames)
         });
         Ok(Self {
             backend: CaptureBackend::Ffmpeg(fallback),
@@ -735,12 +763,13 @@ fn open_direct(
     Ok((device, actual.stride))
 }
 
+/// `pace`: `None` al detenerse; si no, si está en reposo.
 fn run_direct_capture(
     device: Device,
     layout: DirectLayout,
     frame_tx: SyncSender<Arc<Vec<u8>>>,
     ready_tx: SyncSender<Result<(), String>>,
-    stopped: impl Fn() -> bool,
+    pace: impl Fn() -> Option<bool>,
     metrics: SharedStageMetrics,
     mut frames: FramePool,
 ) -> FramePool {
@@ -752,11 +781,12 @@ fn run_direct_capture(
     } = layout;
     let mut previous_timestamp = None::<Duration>;
     let mut jpeg_scratch = Vec::new();
+    let mut pacer = RestPacer::default();
     // Hasta el primer frame válido, el hilo informa a `spawn` si la captura
     // directa sirve; después los errores sólo descartan frames.
     let mut ready_tx = Some(ready_tx);
     let mut startup_failures = 0;
-    'session: while !stopped() {
+    'session: while pace().is_some() {
         let mut stream = match MmapStream::with_buffers(&device, Type::VideoCapture, V4L_BUFFERS) {
             Ok(stream) => stream,
             Err(error) => {
@@ -768,9 +798,9 @@ fn run_direct_capture(
         };
         stream.set_timeout(V4L_POLL_TIMEOUT);
         loop {
-            if stopped() {
+            let Some(resting) = pace() else {
                 break 'session;
-            }
+            };
             let (buffer, meta) = match stream.next() {
                 Ok(next) => next,
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => continue 'session,
@@ -794,6 +824,9 @@ fn run_direct_capture(
                 record_stage(&metrics, Stage::Capture, interval);
             }
             previous_timestamp = Some(timestamp);
+            if ready_tx.is_none() && pacer.skip(resting, Instant::now()) {
+                continue;
+            }
 
             let used = (meta.bytesused as usize).min(buffer.len());
             let decode_started = Instant::now();
@@ -949,14 +982,15 @@ fn run_ffmpeg_capture(
     width: u32,
     height: u32,
     frame_tx: SyncSender<Arc<Vec<u8>>>,
-    stop: Arc<AtomicBool>,
+    signals: CaptureSignals,
     metrics: SharedStageMetrics,
     mut frames: FramePool,
 ) -> FramePool {
     let frame_bytes = width as usize * height as usize * 4;
     let mut previous_frame = None::<Instant>;
     let mut discarded = vec![0; frame_bytes];
-    while !stop.load(Ordering::Acquire) {
+    let mut pacer = RestPacer::default();
+    while !signals.stop.load(Ordering::Acquire) {
         let mut frame = frames.acquire();
         let rgba = match frame.as_mut() {
             Some(slot) => Arc::get_mut(slot).expect("slot exclusivo de captura"),
@@ -971,6 +1005,9 @@ fn run_ffmpeg_capture(
         }
         previous_frame = Some(received);
         let Some(frame) = frame else { continue };
+        if pacer.skip(signals.resting.load(Ordering::Acquire), received) {
+            continue;
+        }
         match frame_tx.try_send(Arc::clone(frame)) {
             Ok(()) | Err(TrySendError::Full(_)) => {}
             Err(TrySendError::Disconnected(_)) => break,
@@ -1097,12 +1134,43 @@ mod tests {
             2,
             1,
             tx,
-            Arc::new(AtomicBool::new(false)),
+            CaptureSignals::default(),
             Arc::new(std::sync::Mutex::new(crate::pipeline::StageMetrics::new())),
             FramePool::new(CAPTURE_FRAME_SLOTS, 8),
         );
         assert_eq!(rx.recv().unwrap().as_slice(), [1; 8]);
         assert_eq!(rx.recv().unwrap().as_slice(), [2; 8]);
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn resting_capture_spaces_frames_and_wakes_with_the_next_one() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut pacer = RestPacer::default();
+        assert!(!pacer.skip(false, at(0)));
+        // Entra en reposo: el último frame decodificado cuenta.
+        assert!(pacer.skip(true, at(33)));
+        assert!(pacer.skip(true, at(499)));
+        assert!(!pacer.skip(true, at(500)));
+        assert!(pacer.skip(true, at(533)));
+        // Al despertar no espera al siguiente turno.
+        assert!(!pacer.skip(false, at(566)));
+        assert!(!pacer.skip(false, at(599)));
+
+        let (tx, rx) = mpsc::sync_channel(2);
+        let signals = CaptureSignals::default();
+        signals.resting.store(true, Ordering::Release);
+        run_ffmpeg_capture(
+            io::Cursor::new([[1; 8], [2; 8], [3; 8]].concat()),
+            2,
+            1,
+            tx,
+            signals,
+            Arc::new(std::sync::Mutex::new(crate::pipeline::StageMetrics::new())),
+            FramePool::new(CAPTURE_FRAME_SLOTS, 8),
+        );
+        assert_eq!(rx.recv().unwrap().as_slice(), [1; 8]);
         assert!(rx.recv().is_err());
     }
 
@@ -1123,7 +1191,7 @@ mod tests {
                 2,
                 1,
                 tx,
-                Arc::new(AtomicBool::new(false)),
+                CaptureSignals::default(),
                 Arc::clone(&metrics),
                 frames,
             );

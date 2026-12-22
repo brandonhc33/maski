@@ -1,5 +1,6 @@
 use crate::{
     pipeline::NativeEffectSettings,
+    preview::Preview,
     service::ServiceHandle,
     types::{EngineStatus, SourceKind},
     veadotube_client::VeadotubeClient,
@@ -45,7 +46,7 @@ pub struct AppState {
     /// veadotube, con o sin el motor en marcha.
     pub veadotube: Mutex<Option<VeadotubeClient>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
-    pub preview_enabled: Arc<AtomicBool>,
+    pub preview: Arc<Preview>,
     pub standby: Arc<AtomicBool>,
     pub tray_ui: Mutex<Option<TrayUi>>,
 }
@@ -65,7 +66,7 @@ impl Default for AppState {
             source: Mutex::new(SourceKind::Camera),
             veadotube: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
-            preview_enabled: Arc::new(AtomicBool::new(true)),
+            preview: Arc::new(Preview::new(true)),
             standby: Arc::new(AtomicBool::new(false)),
             tray_ui: Mutex::new(None),
         }

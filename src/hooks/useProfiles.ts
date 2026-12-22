@@ -110,18 +110,23 @@ export function useProfiles() {
     return () => window.clearTimeout(timer);
   }, [ready, camera, options, activeProfileId]);
 
+  // Como mucho un envío cada 60 ms, siempre con los últimos ajustes: arrastrar
+  // un deslizador se ve en vivo en lugar de esperar a que se detenga.
+  const optionsTimer = useRef(0);
+  const optionsSent = useRef(0);
+  const sendOptions = useEffectEvent(() => {
+    optionsTimer.current = 0;
+    const sent = ++optionsSent.current;
+    void setProcessingOptions(options).then(() => {
+      if (sent === optionsSent.current) setOptionsError("");
+    }).catch((error) => {
+      if (sent === optionsSent.current) setOptionsError(error instanceof Error ? error.message : String(error));
+    });
+  });
   useEffect(() => {
-    if (!ready) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void setProcessingOptions(options).then(() => {
-        if (!cancelled) setOptionsError("");
-      }).catch((error) => {
-        if (!cancelled) setOptionsError(error instanceof Error ? error.message : String(error));
-      });
-    }, 60);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    if (ready && !optionsTimer.current) optionsTimer.current = window.setTimeout(() => sendOptions(), 60);
   }, [ready, options]);
+  useEffect(() => () => { window.clearTimeout(optionsTimer.current); optionsTimer.current = 0; }, []);
 
   const reconcileDevices = useCallback((devices: VideoDevice[]) => {
     setKnownDevices(devices);

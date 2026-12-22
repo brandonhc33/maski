@@ -21,7 +21,7 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Modo de espera con un segundo fondo o video en bucle por perfil. Configúralo
   en **Fondo → Cuando pausas**, con espejo independiente del fondo habitual,
   y usa **Pausar** / **Volver**
-  en la ventana, o **Pausar** / **Continuar** en el menú de la bandeja. Los dos
+  en la ventana, o **Pausar** / **Volver** en el menú de la bandeja. Los dos
   fondos se precargan y el cambio usa un fundido de 300 ms; al continuar espera
   también al recorte antes de mostrar la cámara. Cada grupo
   tiene selección de fondo y calidad de video independiente (Automática, 720p,
@@ -39,10 +39,13 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   la está leyendo, un perfil con otra resolución o FPS no se puede iniciar
   hasta cerrarla. El estado de la ventana y el tooltip de la bandeja dicen si
   una llamada ve la imagen de espera.
-- Bandeja: Abrir Maski · Iniciar · Pausar · Detener · **Perfil** · **Origen** ·
+- Reposo automático: si ninguna app usa la cámara y la ventana está oculta o
+  minimizada, a los 3 s el motor baja a unos 2 cuadros por segundo. La webcam
+  sigue abierta y el ritmo normal vuelve en cuanto alguien la abre.
+- Bandeja: Abrir Maski · Encender · Pausar · Apagar · **Perfil** · **Origen** ·
   Salir. **Perfil** elige el perfil activo, también con la cámara en marcha y
-  sin cortarla (modelo, resolución y FPS cuentan al siguiente Iniciar); con la
-  cámara detenida queda elegido para Iniciar. **Origen** cambia entre la
+  sin cortarla (modelo, resolución y FPS cuentan al siguiente Encender); con la
+  cámara detenida queda elegido para Encender. **Origen** cambia entre la
   webcam y veadotube.
 - Abrir Maski al iniciar sesión, oculto en la bandeja: en **Configuración**
   (el engranaje de la cabecera), desactivado por defecto (ver

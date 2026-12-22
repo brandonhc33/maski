@@ -15,6 +15,7 @@ mod models;
 mod output;
 mod pipeline;
 mod preferences;
+mod preview;
 mod resize;
 mod service;
 mod state;
@@ -30,9 +31,10 @@ use commands::{
     delete_background_image, delete_profile, download_model, export_diagnostics, get_autostart,
     get_engine_status, get_preferences, get_recent_errors, get_system_status,
     get_veadotube_expressions, get_virtual_camera_command, import_background_video,
-    list_background_images, list_models, list_video_devices, list_video_formats,
-    save_background_image, save_profile, select_model, set_autostart, set_processing_options,
-    set_source, set_standby, set_veadotube_expression, start_engine, stop_engine,
+    list_background_images, list_models, list_video_devices, list_video_formats, minimize_window,
+    next_preview_frame, save_background_image, save_profile, select_model, set_autostart,
+    set_processing_options, set_source, set_standby, set_veadotube_expression, start_engine,
+    stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
@@ -75,12 +77,26 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main"
-                && let tauri::WindowEvent::CloseRequested { api, .. } = event
-            {
-                api.prevent_close();
-                tray::hide_main_window(window.app_handle());
-                let _ = window.hide();
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    tray::hide_main_window(window.app_handle());
+                    let _ = window.hide();
+                }
+                // Al volver de minimizada recibe el foco. Donde el escritorio
+                // lo comunica (X11), también se detecta minimizarla desde fuera.
+                tauri::WindowEvent::Focused(true) => {
+                    tray::set_window_visible(window.app_handle(), true);
+                }
+                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_)
+                    if window.is_minimized().unwrap_or(false) =>
+                {
+                    tray::set_window_visible(window.app_handle(), false);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,6 +109,8 @@ pub fn run() {
             start_engine,
             stop_engine,
             set_standby,
+            next_preview_frame,
+            minimize_window,
             get_virtual_camera_command,
             list_models,
             download_model,

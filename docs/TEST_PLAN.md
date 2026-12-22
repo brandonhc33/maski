@@ -258,7 +258,7 @@ cargo test -p maski-app decodes_with_nvdec_without_software_fallback -- --ignore
 ```
 
 Para repetir la comparación CPU de 40 s con un fondo en movimiento, usar
-`MASKI_SOAK_PREVIEW=1` junto con `MASKI_SOAK_BACKGROUND=/ruta/fondo.video`,
+`MASKI_SOAK_BACKGROUND=/ruta/fondo.video`,
 `MASKI_SOAK_SECONDS=40`, `MASKI_SOAK_CPU=1` y `MASKI_SOAK_PRIORITIZE_FPS=1`.
 Sin vista previa ni consumidor, el fondo se pausa y esa medición sólo ejercita
 la composición del último frame.
@@ -282,7 +282,8 @@ los soaks y las de veadotube). Entre paréntesis, el valor por defecto.
 | `pipeline::tests::exports_refiner_comparison` | Una webcam; guarda imágenes de la cámara | `MASKI_REFINER_COMPARISON_DIR` (carpeta de salida, obligatoria), `MASKI_REFINER_COMPARISON_FRAMES` (90), `MASKI_SOAK_MODEL`, `MASKI_SOAK_CPU` |
 | `background_video::tests::decodes_with_nvdec_without_software_fallback` | NVIDIA con NVDEC y FFmpeg con CUDA | — |
 | `background_migration::tests::migrates_a_copy_of_a_real_library` | Una **copia** de una biblioteca real y de su `profiles.json` (mueve los archivos de la copia) | `MASKI_MIGRATION_LIBRARY` (la copia de `backgrounds/`, obligatoria), `MASKI_MIGRATION_PROFILES` (la copia de `profiles.json`, obligatoria) |
-| `service::tests::sustains_processed_frames_for_ten_minutes` | Una webcam y v4l2loopback | `MASKI_SOAK_SECONDS` (600), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_MODEL` (`rvm-mobilenetv3-fp32`), `MASKI_SOAK_CPU` (sin CUDA), `MASKI_SOAK_REFINER` (`1` Detalle, `0` Rendimiento; Automática), `MASKI_SOAK_BRIGHTNESS` (`auto` o un porcentaje; sin cambios), `MASKI_SOAK_PRIORITIZE_FPS` (Fluidez), `MASKI_SOAK_TOGGLE_FLUIDITY` (la alterna cada 10 s), `MASKI_SOAK_PREVIEW`, `MASKI_SOAK_BACKGROUND` (imagen o carpeta `.video`; desenfoque), y a los 2 s `MASKI_SOAK_SWAP_MODEL`, `MASKI_SOAK_SWAP_BACKEND` (`cpu` o `cuda`) y `MASKI_SOAK_SWAP_REFINER` |
+| `service::tests::measures_the_cost_with_and_without_viewers` | Una webcam, v4l2loopback, FFmpeg y un minuto | `MASKI_SOAK_MODEL`. Muestra la CPU a la vista, en reposo y con un lector, y cuánto tarda en despertar |
+| `service::tests::sustains_processed_frames_for_ten_minutes` | Una webcam y v4l2loopback | `MASKI_SOAK_SECONDS` (600), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_MODEL` (`rvm-mobilenetv3-fp32`), `MASKI_SOAK_CPU` (sin CUDA), `MASKI_SOAK_REFINER` (`1` Detalle, `0` Rendimiento; Automática), `MASKI_SOAK_BRIGHTNESS` (`auto` o un porcentaje; sin cambios), `MASKI_SOAK_PRIORITIZE_FPS` (Fluidez), `MASKI_SOAK_TOGGLE_FLUIDITY` (la alterna cada 10 s), `MASKI_SOAK_BACKGROUND` (imagen o carpeta `.video`; desenfoque), y a los 2 s `MASKI_SOAK_SWAP_MODEL`, `MASKI_SOAK_SWAP_BACKEND` (`cpu` o `cuda`) y `MASKI_SOAK_SWAP_REFINER` |
 | `veadotube_source::tests::receives_a_shared_memory_producer_and_survives_its_restart` | PipeWire; crea un emisor sintético de memoria compartida en el proceso | — |
 | `veadotube_source::tests::receives_a_running_veadotube_through_the_gpu` | veadotube con su servidor PipeWire (instancia aislada) y la GPU | `MASKI_VEADOTUBE_INSTANCES` (`~/.veadotube/instances`), `MASKI_VEADOTUBE_DUMP` (PNG del frame, premultiplicado) |
 | `veadotube_client::tests::follows_a_running_veadotube` | veadotube con su servidor WebSocket (instancia aislada) | `MASKI_VEADOTUBE_INSTANCES`, `MASKI_VEADOTUBE_RESTART` (espera a que se cierre y se vuelva a abrir veadotube) |
@@ -367,7 +368,7 @@ fuente no va a 48 kHz (±2 %), es decir, si le falta el reloj.
 Frente a otro commit, soaks de 40 s (`MASKI_SOAK_SECONDS=40`) en orden ABBA
 en las variantes sin Fluidez, con Fluidez
 (`MASKI_SOAK_PRIORITIZE_FPS=1`) y con Fluidez, fondo de video y vista previa
-(`MASKI_SOAK_PREVIEW=1`, `MASKI_SOAK_BACKGROUND=<carpeta .video>`). El
+(`MASKI_SOAK_BACKGROUND=<carpeta .video>`). El
 commit anterior va en un worktree en `/tmp` con `dist/` y
 `models/rvm_mobilenetv3_fp32.onnx` copiados (en las pruebas el modelo se
 busca junto al repositorio) y, como `/tmp` es tmpfs, el `target` en disco

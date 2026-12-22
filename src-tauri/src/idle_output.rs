@@ -7,6 +7,7 @@
 //!
 //! Todas las transiciones ocurren bajo `AppState::engine_operation`.
 use crate::{
+    capture::REST_INTERVAL,
     output::{OutputFormat, VirtualCameraOutput},
     pipeline::{BackgroundSource, NativeEffectSettings, OutputCompositor},
     state::AppState,
@@ -250,13 +251,20 @@ fn publish(
             break;
         }
         // Sin ráfagas para recuperar frames perdidos: la cadencia sigue.
-        deadline = (deadline + interval).max(Instant::now());
+        // Sin nadie mirando basta con mantener viva la salida.
+        let resting = !watched.load(Ordering::Acquire);
+        let pause = if resting { REST_INTERVAL } else { interval };
+        deadline = (deadline + pause).max(Instant::now());
         while !stop.load(Ordering::Acquire) {
+            if resting && watched.load(Ordering::Acquire) {
+                deadline = Instant::now();
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
-            thread::sleep(remaining.min(Duration::from_millis(10)));
+            let step = Duration::from_millis(if resting { 25 } else { 10 });
+            thread::sleep(remaining.min(step));
         }
     }
     // Ignora el número de descriptor de la salida: se une antes de soltarla.
@@ -683,7 +691,7 @@ mod tests {
                 fps: 30,
                 settings: Arc::clone(&settings),
                 engine: Arc::clone(&engine),
-                preview_enabled: Arc::new(AtomicBool::new(false)),
+                preview: Arc::new(crate::preview::Preview::new(false)),
                 standby: Arc::new(AtomicBool::new(false)),
                 app: None,
             },

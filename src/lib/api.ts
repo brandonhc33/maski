@@ -52,6 +52,16 @@ export async function getEngineStatus(): Promise<EngineStatus> {
   return isTauri ? invoke("get_engine_status") : mockEngine;
 }
 
+/** También detiene la vista previa: Wayland no avisa de que está minimizada. */
+export async function minimizeWindow(): Promise<void> {
+  return invoke("minimize_window");
+}
+
+/** El siguiente JPEG de la vista previa; vacío si no llega ninguno en un segundo. */
+export async function nextPreviewFrame(): Promise<ArrayBuffer> {
+  return invoke("next_preview_frame");
+}
+
 export async function startEngine(cameraPath: string, width: number, height: number, fps: number, modelId: string | null): Promise<EngineStatus> {
   return isTauri
     ? invoke("start_engine", { cameraPath, width, height, fps, modelId })

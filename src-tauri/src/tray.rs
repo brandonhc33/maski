@@ -7,7 +7,6 @@ use crate::{
     state::{AppState, TrayUi},
     types::{EngineState, EngineStatus, SourceKind},
 };
-use std::sync::atomic::Ordering;
 use tauri::{
     App, AppHandle, Emitter, Manager,
     image::Image,
@@ -42,9 +41,9 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     };
     let open = item(OPEN_ID, "Abrir Maski", true, ActionIcon::Open)?;
     let actions_separator = PredefinedMenuItem::separator(app)?;
-    let start = item(START_ID, "Iniciar", true, ActionIcon::Play)?;
+    let start = item(START_ID, "Encender", true, ActionIcon::Play)?;
     let standby = item(STANDBY_ID, "Pausar", false, ActionIcon::Pause)?;
-    let stop = item(STOP_ID, "Detener", false, ActionIcon::Stop)?;
+    let stop = item(STOP_ID, "Apagar", false, ActionIcon::Stop)?;
     let profile = Submenu::with_id_and_icon(
         app,
         PROFILE_ID,
@@ -237,21 +236,25 @@ fn reload_profiles(app: &AppHandle, state: &AppState) -> bool {
     true
 }
 
+/// Con la ventana oculta o minimizada no hay vista previa y, si tampoco hay
+/// una llamada mirando, el motor baja al ritmo mínimo.
+pub fn set_window_visible(app: &AppHandle, visible: bool) {
+    if app.state::<AppState>().preview.set_visible(visible) {
+        let _ = app.emit("gui-visibility-changed", visible);
+    }
+}
+
 pub fn show_main_window(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    state.preview_enabled.store(true, Ordering::Release);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    let _ = app.emit("gui-visibility-changed", true);
+    set_window_visible(app, true);
 }
 
 pub fn hide_main_window(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    state.preview_enabled.store(false, Ordering::Release);
-    let _ = app.emit("gui-visibility-changed", false);
+    set_window_visible(app, false);
 }
 
 fn run_camera_action(app: &AppHandle, start: bool) {
@@ -333,14 +336,12 @@ pub fn sync_tray(app: &AppHandle, state: &AppState, engine: &EngineStatus) {
         let _ = ui.start.set_text(if engine.state == EngineState::Starting {
             "Iniciando…"
         } else {
-            "Iniciar"
+            "Encender"
         });
         let _ = ui.start.set_enabled(!active);
-        let _ = ui.standby.set_text(if engine.standby {
-            "Continuar"
-        } else {
-            "Pausar"
-        });
+        let _ = ui
+            .standby
+            .set_text(if engine.standby { "Volver" } else { "Pausar" });
         let _ = ui.standby.set_icon(Some(action_icon(if engine.standby {
             ActionIcon::Play
         } else {
@@ -350,7 +351,7 @@ pub fn sync_tray(app: &AppHandle, state: &AppState, engine: &EngineStatus) {
         let _ = ui.stop.set_text(if engine.state == EngineState::Stopping {
             "Deteniendo…"
         } else {
-            "Detener"
+            "Apagar"
         });
         let _ = ui.stop.set_enabled(engine.state == EngineState::Running);
         // Como el origen: elegir perfil espera a que termine un inicio o una

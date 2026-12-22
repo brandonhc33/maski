@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
+import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, nextPreviewFrame, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
 import type { CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, PreferencesStore, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
 import type { BackgroundLibraries } from "./useBackgrounds";
 import type { ProfilesController } from "./useProfiles";
@@ -29,6 +29,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const [devicesBusy, setDevicesBusy] = useState(false);
   const [operationBusy, setOperationBusy] = useState(false);
   const [previewError, setPreviewError] = useState("");
+  const [windowVisible, setWindowVisible] = useState(true);
   // Modo con el que se inició; el formato de píxel sólo cuenta con la webcam.
   const [startedFormat, setStartedFormat] = useState<{ mode: string; pixelFormats: string[] } | null>(null);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
@@ -111,37 +112,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let disposed = false;
-    let previewVisible = true;
-    let previewGeneration = 0;
-    let decodingPreview = false;
-    let pendingPreview: string | null = null;
     const stops: (() => void)[] = [];
-    function clearPreview() {
-      previewGeneration += 1;
-      pendingPreview = null;
-      previewImageRef.current?.removeAttribute("src");
-    }
-    async function displayPreview() {
-      if (decodingPreview) return;
-      decodingPreview = true;
-      try {
-        // Un frame decodificándose y sólo el último pendiente: sin acumular
-        // imágenes ni borrar la anterior durante la carga del siguiente JPEG.
-        while (!disposed && previewVisible && pendingPreview !== null) {
-          const source = pendingPreview;
-          pendingPreview = null;
-          const generation = previewGeneration;
-          const image = new Image();
-          image.src = source;
-          try {
-            await image.decode();
-            if (!disposed && previewVisible && generation === previewGeneration && previewImageRef.current) {
-              previewImageRef.current.src = source;
-            }
-          } catch { /* Un frame incompleto conserva la última vista válida. */ }
-        }
-      } finally { decodingPreview = false; }
-    }
     function track(promise: Promise<() => void>) {
       void promise.then((stop) => { if (disposed) stop(); else stops.push(stop); })
         .catch((error) => { if (!disposed) setPreviewError(String(error)); });
@@ -155,16 +126,8 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     track(listen<ModelDownloadProgress>("model-download-progress", ({ payload }) => {
       if (!disposed && payload.modelId === downloadingModelId.current) setDownloadProgress(payload);
     }));
-    track(listen<{ dataUrl: string; width: number; height: number }>("native-preview-frame", ({ payload }) => {
-      if (!disposed && previewVisible) {
-        pendingPreview = payload.dataUrl;
-        void displayPreview();
-      }
-    }));
     track(listen<EngineStatus>("engine-status-changed", ({ payload }) => {
-      if (disposed) return;
-      setEngine(payload);
-      if (payload.state !== "running") clearPreview();
+      if (!disposed) setEngine(payload);
     }));
     track(listen<PreferencesStore>("profile-selected", ({ payload }) => {
       if (!disposed) onTrayProfile(payload);
@@ -175,12 +138,48 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       setExpressions(payload);
     }));
     track(listen<boolean>("gui-visibility-changed", ({ payload }) => {
-      if (disposed) return;
-      previewVisible = payload;
-      if (!payload) clearPreview();
+      if (!disposed) setWindowVisible(payload);
     }));
-    return () => { disposed = true; clearPreview(); stops.forEach((stop) => stop()); };
+    return () => { disposed = true; stops.forEach((stop) => stop()); };
   }, [reconcileDevices]);
+
+  // La ventana pide cada frame cuando ya mostró el anterior: sin ventana a la
+  // vista no se pide ninguno y Rust no los codifica.
+  useEffect(() => {
+    const image = previewImageRef.current;
+    if (!("__TAURI_INTERNALS__" in window) || !previewActive || !windowVisible || !image) return;
+    const target = image;
+    let stopped = false;
+    let shown = "";
+    async function run() {
+      while (!stopped) {
+        let source = "";
+        try {
+          const jpeg = await nextPreviewFrame();
+          if (stopped || !jpeg.byteLength) continue;
+          source = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+          const next = new Image();
+          next.src = source;
+          // Se cambia ya decodificado: la imagen anterior no parpadea.
+          await next.decode();
+          if (stopped) { URL.revokeObjectURL(source); continue; }
+          target.src = source;
+          if (shown) URL.revokeObjectURL(shown);
+          shown = source;
+        } catch {
+          // Un frame incompleto conserva la última vista válida.
+          if (source) URL.revokeObjectURL(source);
+          await new Promise((resolve) => window.setTimeout(resolve, 200));
+        }
+      }
+    }
+    void run();
+    return () => {
+      stopped = true;
+      target.removeAttribute("src");
+      if (shown) URL.revokeObjectURL(shown);
+    };
+  }, [previewActive, windowVisible]);
 
   // La consulta depende del dispositivo; al terminar valida la selección actual.
   const onFormats = useEffectEvent((formats: VideoFormat[]) => {

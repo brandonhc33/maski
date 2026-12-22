@@ -92,6 +92,8 @@ pub struct EngineStatus {
     pub idle_output: bool,
     pub camera_connected: bool,
     pub consumer_connected: bool,
+    /// Nadie mira la cámara ni la ventana: se publica a ritmo mínimo.
+    pub resting: bool,
     pub fps: u32,
     pub latency: StageLatencies,
     pub backend: String,
@@ -143,6 +145,7 @@ impl Default for EngineStatus {
             idle_output: false,
             camera_connected: false,
             consumer_connected: false,
+            resting: false,
             fps: 0,
             latency: StageLatencies::default(),
             backend: "NoopSegmenter".to_string(),

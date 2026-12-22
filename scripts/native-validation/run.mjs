@@ -437,8 +437,8 @@ async function cyclesScenario() {
     const consistent = async (expected) => {
       const ui = await app.exec("return { start: !!__mv.button('Encender'), stop: !!__mv.button('Apagar') };");
       const items = trayItems(tray);
-      return expected === "running" ? ui.stop && items.some((item) => item.label === "Detener" && item.enabled)
-        : ui.start && items.some((item) => item.label === "Iniciar" && item.enabled);
+      return expected === "running" ? ui.stop && items.some((item) => item.label === "Apagar" && item.enabled)
+        : ui.start && items.some((item) => item.label === "Encender" && item.enabled);
     };
     const rss = [];
     let failures = 0;
@@ -449,12 +449,12 @@ async function cyclesScenario() {
       maxOpeners = 0;
       const startedAt = performance.now();
       if (startBy === "both") {
-        const item = trayItems(tray).find((entry) => entry.label === "Iniciar");
+        const item = trayItems(tray).find((entry) => entry.label === "Encender");
         spawn("gdbus", ["call", "--session", "--dest", tray.service, "--object-path", tray.menu, "--method",
           "com.canonical.dbusmenu.Event", String(item.id), "clicked", "<int32 0>", "0"], { stdio: "ignore" });
         await app.exec("const button = __mv.button('Encender'); if (button && !button.disabled) button.click(); return true;");
       } else if (startBy === "window") await app.exec("__mv.button('Encender').click(); return true;");
-      else trayClick(tray, "Iniciar");
+      else trayClick(tray, "Encender");
       const afterStart = await stable();
       const startSeconds = (performance.now() - startedAt) / 1000;
       const openers = { camera: descriptorsTo(app.pid, camera), output: descriptorsTo(app.pid, output), others: processesUsing(camera).filter((pid) => pid !== app.pid) };
@@ -462,7 +462,7 @@ async function cyclesScenario() {
       const stoppedAt = performance.now();
       if (afterStart === "running") {
         if (stopBy === "window") await app.exec("__mv.button('Apagar').click(); return true;");
-        else trayClick(tray, "Detener");
+        else trayClick(tray, "Apagar");
       }
       const afterStop = await stable();
       await sleep(200);
@@ -1243,7 +1243,7 @@ async function trayScenario() {
       && !idleCounts.start_engine && !idleCounts.apply_profile_source && !idleCounts.set_source, JSON.stringify(idleCounts));
 
     // En marcha: en caliente, sin cerrar la cámara virtual.
-    trayClick(tray, "Iniciar");
+    trayClick(tray, "Encender");
     check("Iniciar desde la bandeja con el perfil elegido", await until(async () => (await engineState(app)) === "running", 60000));
     const outputOpeners = new Set();
     const sampler = setInterval(() => outputOpeners.add(descriptorsTo(app.pid, output)), 25);
@@ -1258,7 +1258,7 @@ async function trayScenario() {
     check("En marcha: sin reiniciar el motor ni cerrar la cámara virtual", (await engineState(app)) === "running"
       && JSON.stringify([...outputOpeners]) === "[1]" && !runningCounts.start_engine && !runningCounts.stop_engine,
       `aperturas de la salida ${[...outputOpeners].join("/")} · ${JSON.stringify(runningCounts)}`);
-    trayClick(tray, "Detener");
+    trayClick(tray, "Apagar");
     check("Detener desde la bandeja", await until(async () => (await engineState(app)) === "idle", 30000));
   } finally {
     await app.close();

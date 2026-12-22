@@ -540,9 +540,9 @@ elegirlo, al cambiar de cámara, al borrar el activo y al abrir Maski, pero
 no con «Actualizar todo») llama a `apply_profile_source` con su fuente y su
 expresión; con el motor en marcha cambia en caliente.
 
-**Bandeja**: Abrir Maski · Iniciar · Pausar · Detener · Perfil · Origen ·
-Salir. «Detener» apaga la webcam y el modelo y deja la cámara virtual en
-reposo; sólo «Salir» la cierra. «Iniciar» aplica el perfil activo entero
+**Bandeja**: Abrir Maski · Encender · Pausar · Apagar · Perfil · Origen ·
+Salir. «Apagar» apaga la webcam y el modelo y deja la cámara virtual en
+reposo; sólo «Salir» la cierra. «Encender» aplica el perfil activo entero
 (`preferences::last_active`, el último elegido o guardado): sus efectos, su
 fuente y su expresión.
 
@@ -604,9 +604,31 @@ estado vacío al soltar el cliente; `useEngine` descarta la respuesta de
 `get_veadotube_expressions` de `refresh` si llegó un aviso mientras tanto.
 
 Rust emite métricas agregadas mediante `engine-status-changed`. La vista previa
-recibe JPEG reducidos por `native-preview-frame`, sin enviar buffers RGBA
-completos; se actualiza directamente el elemento de imagen para evitar un
+pide cada JPEG con `next_preview_frame` cuando ya mostró el anterior (`preview.rs`):
+llega como bytes, sin base64 ni JSON, los frames no se acumulan y, sin
+petición, no se reduce ni se codifica nada. Con la ventana oculta o minimizada
+no se pide ninguno. Wayland no avisa de que una ventana está minimizada, así
+que el botón pasa por `minimize_window`; la vista vuelve al recuperar el foco.
+La ventana se actualiza directamente el elemento de imagen para evitar un
 render de React por frame.
+
+## Reposo sin espectadores
+
+Alguien mira si un proceso lee la cámara virtual o la ventana está a la vista.
+Sin nadie durante 3 s (`RestClock`, `service.rs`), `EngineStatus.resting` pasa
+a `true` y se publica un frame cada 500 ms (`REST_INTERVAL`): la captura sigue
+leyendo la webcam, pero descarta el resto antes de decodificarlo, y con ello
+desaparecen también su inferencia, composición y conversión. En pausa la
+captura también descarta, aunque la salida conserva sus FPS si alguien mira.
+Con el motor detenido, la imagen de espera se reescribe al mismo ritmo mínimo.
+
+El primer lector que ve la detección por inotify despierta el motor, sin
+esperar a la confirmación que usa el estado publicado. En reposo, y en el
+primer frame al despertar, la cámara espera la máscara de ese mismo frame: la
+anterior es de medio segundo antes y podría destapar la habitación.
+
+Con veadotube el servicio publica menos, pero el hilo de PipeWire sigue
+recibiendo cada frame.
 
 ## Errores y diagnóstico
 
@@ -768,7 +790,7 @@ actualizarla, en lugar de importar sólo el primer frame.
 
 ## Espera y espejos
 
-**Pausar** / **Volver** de la ventana (`set_standby`) y **Pausar** / **Continuar** de la bandeja
+**Pausar** / **Volver** de la ventana (`set_standby`) y los mismos de la bandeja
 cambian `AppState::standby` bajo `engine_operation`; sólo se admite con el motor
 en marcha, y detenerlo o un error lo reinician a `false`. La captura física y la
 cámara virtual siguen abiertas. En espera, el bucle descarta los frames de la

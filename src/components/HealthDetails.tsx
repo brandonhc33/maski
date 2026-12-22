@@ -24,7 +24,7 @@ export function HealthDetails({ runtime }: { runtime: EngineController }) {
   return <details className="diagnostics" onToggle={(event) => { if (event.currentTarget.open) void runtime.refreshErrors(); }}>
     <summary className={problem ? "quick-button has-problem" : "quick-button"} title="Ver el estado y las medidas">
       {problem ? <CircleAlert size={18} /> : <Check size={18} />}
-      <span>{problem || (running ? `Todo bien, ${Math.round(engine.fps)} FPS` : "Todo listo")}</span><ChevronUp size={16} className="chevron" />
+      <span>{problem || (running && !engine.resting ? `Todo bien, ${Math.round(engine.fps)} FPS` : "Todo listo")}</span><ChevronUp size={16} className="chevron" />
     </summary>
     <div className="diagnostics-popover">
       {virtualCamera && <div className="diagnostics-fix"><strong>{virtualCamera.title}</strong><p>{virtualCamera.help}</p><code>{runtime.command}</code></div>}

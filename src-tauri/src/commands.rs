@@ -475,6 +475,7 @@ fn start_engine_locked(
         engine.virtual_camera = Some(virtual_camera.clone());
         engine.camera_connected = false;
         engine.consumer_connected = false;
+        engine.resting = false;
         engine.fps = 0;
         engine.latency = StageLatencies::default();
         engine.message = match &model {
@@ -529,7 +530,7 @@ fn start_engine_locked(
             fps,
             settings: Arc::clone(&state.settings),
             engine: Arc::clone(&state.engine),
-            preview_enabled: Arc::clone(&state.preview_enabled),
+            preview: Arc::clone(&state.preview),
             standby: Arc::clone(&state.standby),
             app: Some(app.clone()),
         },
@@ -630,6 +631,7 @@ fn stop_engine_locked(
     engine.state = EngineState::Idle;
     engine.camera_connected = false;
     engine.consumer_connected = false;
+    engine.resting = false;
     engine.fps = 0;
     engine.latency = StageLatencies::default();
     engine.backend = "NoopSegmenter".to_string();
@@ -1144,6 +1146,33 @@ fn parse_color(value: &str) -> Result<[u8; 3], String> {
     ])
 }
 
+/// El siguiente JPEG de la vista previa, sin base64 ni JSON; vacío si no llega
+/// ninguno en un segundo.
+#[tauri::command]
+pub async fn next_preview_frame(app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    let preview = Arc::clone(&app.state::<AppState>().preview);
+    tauri::async_runtime::spawn_blocking(move || {
+        tauri::ipc::Response::new(
+            preview
+                .next(std::time::Duration::from_secs(1))
+                .unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|error| format!("La vista previa se interrumpió: {error}"))
+}
+
+/// Minimiza la ventana y detiene su vista previa. Wayland no avisa de que una
+/// ventana está minimizada, así que se hace desde aquí.
+#[tauri::command]
+pub fn minimize_window(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .minimize()
+        .map_err(|error| format!("No se pudo minimizar la ventana: {error}"))?;
+    crate::tray::set_window_visible(&app, false);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_processing_options(
     options: ProcessingOptionsRequest,
@@ -1406,6 +1435,7 @@ pub(crate) fn start_last_profile_impl(
         && let Ok(mut engine) = state.engine.lock()
     {
         engine.state = EngineState::Error;
+        engine.resting = false;
         engine.fps = 0;
         engine.message = error.clone();
         let status = engine.clone();

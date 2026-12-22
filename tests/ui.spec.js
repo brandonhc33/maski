@@ -4,6 +4,30 @@ import { expect, test } from "@playwright/test";
 /** Simula sólo IPC y eventos: las acciones ejercitan los hooks y la interfaz reales. */
 const lifeCam = [{ id: "camera-0", path: "/dev/video0", name: "LifeCam HD-3000", isVirtual: false }];
 
+/** Entrega un JPEG de ese color a la vista previa cuando lo pide. */
+async function sendPreview(page, color) {
+  await page.waitForFunction(() => window.__MASKI_TEST__.previewWaiting);
+  await page.evaluate(async (color) => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 480 });
+    const context = canvas.getContext("2d");
+    context.fillStyle = color;
+    context.fillRect(0, 0, 640, 480);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg"));
+    window.__MASKI_TEST__.pushPreview(await blob.arrayBuffer());
+  }, color);
+}
+
+/** Color dominante que se ve en la vista previa, o null sin imagen. */
+function previewColor(page) {
+  return page.locator(".effect-preview").evaluate((image) => {
+    if (!image.getAttribute("src") || !image.naturalWidth) return null;
+    const context = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+    context.drawImage(image, 0, 0, 1, 1);
+    const [red, , blue] = context.getImageData(0, 0, 1, 1).data;
+    return red > blue ? "red" : "blue";
+  });
+}
+
 async function mockTauri(page, { modelAvailable = true, withProfile = true, devices = lifeCam, profile: profileOverrides = {}, profiles: extraProfiles = [], system: systemOverrides = {} } = {}) {
   await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
   await page.addInitScript(({ modelAvailable, withProfile, devices, profileOverrides, extraProfiles, systemOverrides }) => {
@@ -26,7 +50,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
     const libraries = ["background", "standby"];
     // El archivo de autoarranque; `autostart` lo cambia como si lo editara otro programa.
     let autostart = { enabled: false, path: "/home/prueba/.config/autostart/maski.desktop", otherExecutable: null };
-    window.__MASKI_TEST__ = { calls: [], failNextSave: false, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
+    window.__MASKI_TEST__ = { calls: [], failNextSave: false, pushPreview(bytes) { window.__MASKI_TEST__.previewWaiting?.(bytes); }, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     // Lo que publica el cliente de veadotube; `veadotube` lo cambia como si avisara Rust.
     let expressions = { connected: false, message: "", groups: [] };
     window.__MASKI_TEST__.veadotube = (payload) => {
@@ -140,6 +164,9 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
           case "delete_background_image": if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida"; return;
           case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet];
           case "get_preferences": return store;
+          // Como Rust: sólo hay frame para quien lo está esperando.
+          case "next_preview_frame": return new Promise((resolve) => { window.__MASKI_TEST__.previewWaiting = (bytes) => { window.__MASKI_TEST__.previewWaiting = null; resolve(bytes); }; });
+          case "minimize_window": return;
           case "set_processing_options":
             // Como Rust con un id que no está en su biblioteca.
             if (args.options.standbyBackgroundId && args.options.standbyBackgroundId === window.__MASKI_TEST__.missingStandby) throw "No se pudo abrir el fondo: No existe el archivo o el directorio (os error 2)";
@@ -904,8 +931,8 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   expect(payloads.start).toEqual({ cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" });
   await page.getByRole("tab", { name: originTab }).click();
   await expect(page.getByRole("combobox", { name: "Resolución" })).toBeDisabled();
-  await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="purple"/></svg>'), width: 640, height: 480 }));
-  await expect(page.getByAltText("Vista previa procesada")).toHaveAttribute("src", /data:image/);
+  await sendPreview(page, "red");
+  await expect(page.getByAltText("Vista previa procesada")).toHaveAttribute("src", /^blob:/);
   expect(await page.getByAltText("Vista previa procesada").evaluate((image) => getComputedStyle(image).objectFit)).toBe("contain");
   await page.getByRole("button", { name: "Apagar" }).click();
   await expect(page.getByRole("button", { name: "Encender" })).toBeEnabled();
@@ -1093,7 +1120,7 @@ test("la CSP de producción permite app, assets y vista previa y bloquea imágen
   await expect(page.locator(".background-tile")).toHaveCount(30);
   await expect.poll(() => page.locator(".background-item img").first().evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
   await page.getByRole("button", { name: "Encender" }).click();
-  await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>'), width: 640, height: 480 }));
+  await sendPreview(page, "red");
   await expect.poll(() => page.locator(".effect-preview").evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
   expect(await page.evaluate(() => window.__CSP_VIOLATIONS__)).toEqual([]);
   await page.evaluate(() => { const image = new Image(); image.src = "https://example.invalid/maski-test.png"; document.body.append(image); });
@@ -1328,44 +1355,85 @@ test("un fondo de espera que no está en su biblioteca se trata como inexistente
 test("la vista previa conserva el frame anterior hasta decodificar el siguiente y descarta cargas ocultas", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
+  const requests = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "next_preview_frame").length);
+  await expect(page.getByRole("button", { name: "Encender", exact: true })).toBeEnabled();
+  // Apagada no se pide ningún frame.
+  expect(await requests()).toBe(0);
   await page.getByRole("button", { name: "Encender", exact: true }).click();
   const image = page.locator(".effect-preview");
-  const frame = (color) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="${color}"/></svg>`);
-  const first = frame("red");
-  const second = frame("blue");
-  await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), first);
-  await expect(image).toHaveAttribute("src", first);
+  await sendPreview(page, "red");
+  await expect.poll(() => previewColor(page)).toBe("red");
   await page.evaluate(() => {
     const decode = Image.prototype.decode;
-    window.__MASKI_TEST__.previewDecodes = 0;
     Image.prototype.decode = async function () {
       if (window.__MASKI_TEST__.holdPreview) {
         window.__MASKI_TEST__.holdPreview = false;
         await new Promise((resolve) => { window.__MASKI_TEST__.releasePreview = resolve; });
       }
-      try { return await decode.call(this); }
-      finally { window.__MASKI_TEST__.previewDecodes += 1; }
+      return decode.call(this);
     };
     window.__MASKI_TEST__.holdPreview = true;
   });
   await page.getByRole("button", { name: "Pausar", exact: true }).click();
-  await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), second);
-  await expect(image).toHaveAttribute("src", first);
+  await sendPreview(page, "blue");
+  await page.waitForFunction(() => window.__MASKI_TEST__.releasePreview);
+  expect(await previewColor(page)).toBe("red");
+  // Mientras decodifica no pide otro: los frames no se acumulan.
+  const pending = await requests();
+  await page.waitForTimeout(150);
+  expect(await requests()).toBe(pending);
   await page.evaluate(() => window.__MASKI_TEST__.releasePreview());
-  await expect(image).toHaveAttribute("src", second);
-  await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: "data:image/jpeg;base64,invalid", width: 640, height: 480 }));
-  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.previewDecodes)).toBe(2);
-  await expect(image).toHaveAttribute("src", second);
-  await page.evaluate((dataUrl) => {
-    window.__MASKI_TEST__.holdPreview = true;
-    window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 });
-    window.__MASKI_TEST__.emit("gui-visibility-changed", false);
-    window.__MASKI_TEST__.releasePreview();
-  }, first);
+  await expect.poll(() => previewColor(page)).toBe("blue");
+  // Un JPEG incompleto conserva la última vista válida y se sigue pidiendo.
+  await page.waitForFunction(() => window.__MASKI_TEST__.previewWaiting);
+  await page.evaluate(() => window.__MASKI_TEST__.pushPreview(new Uint8Array([0xff, 0xd8, 0]).buffer));
+  await page.waitForFunction(() => window.__MASKI_TEST__.previewWaiting);
+  expect(await previewColor(page)).toBe("blue");
+  // Oculta la ventana mientras se decodifica uno: se descarta y no pide más.
+  await page.evaluate(() => { window.__MASKI_TEST__.releasePreview = null; window.__MASKI_TEST__.holdPreview = true; });
+  await sendPreview(page, "red");
+  await page.waitForFunction(() => window.__MASKI_TEST__.releasePreview);
+  const beforeHiding = await requests();
+  await page.evaluate(() => window.__MASKI_TEST__.emit("gui-visibility-changed", false));
   await expect(image).not.toHaveAttribute("src");
+  await page.evaluate(() => window.__MASKI_TEST__.releasePreview());
+  await page.waitForTimeout(150);
+  await expect(image).not.toHaveAttribute("src");
+  expect(await requests()).toBe(beforeHiding);
   await page.evaluate(() => window.__MASKI_TEST__.emit("gui-visibility-changed", true));
-  await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), second);
-  await expect(image).toHaveAttribute("src", second);
+  await sendPreview(page, "blue");
+  await expect.poll(() => previewColor(page)).toBe("blue");
+});
+
+test("arrastrar un deslizador aplica los ajustes en vivo sin saturar el motor", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("tab", { name: originTab }).click();
+  const slider = page.getByRole("slider", { name: "Brillo" });
+  await expect(slider).toHaveValue("100");
+  await page.waitForTimeout(200);
+  const sent = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "set_processing_options").map(({ args }) => args.options.brightness));
+  const before = (await sent()).length;
+  // Un cambio cada 20 ms durante 600 ms, sin pausas.
+  await slider.evaluate(async (input) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    for (let value = 101; value <= 130; value++) {
+      set.call(input, String(value));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+  const during = (await sent()).slice(before);
+  expect(during.length).toBeGreaterThanOrEqual(4);
+  expect(during.length).toBeLessThanOrEqual(15);
+  await expect.poll(async () => (await sent()).at(-1)).toBe(130);
+});
+
+test("minimizar pasa por Rust, que detiene la vista previa", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Minimizar ventana" }).click();
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.some(({ command }) => command === "minimize_window"))).toBe(true);
 });
 
 
