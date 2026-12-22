@@ -594,7 +594,9 @@ Con la fuente veadotube, la pestaña «Avatar» muestra la cuadrícula
 «Expresión» (`ExpressionGrid`) con la miniatura y el nombre de cada estado del
 avatar; un clic llama a `set_veadotube_expression` y la expresión queda
 marcada cuando llega el aviso. Si veadotube completo expone varios nodos
-`stateEvents`, cada uno es un grupo con su nombre. Sin conexión muestra la
+`stateEvents`, cada uno es un grupo con su nombre. Un grupo sin ninguna
+miniatura son botones de texto: veadotube completo 1.0 respondió a `thumb` con
+`thumbHash` y `png` vacíos en las seis expresiones de una escena (22-12-2026). Sin conexión muestra la
 causa y qué hacer: no abierto, servidor WebSocket desactivado, conectando,
 conexión perdida (reintenta cada segundo) o avatar sin expresiones; con
 conexión, la expresión del perfil que no está en el avatar. Rust
@@ -649,6 +651,8 @@ guardar, cada app queda en un solo perfil por webcam.
 `set_mini_window` guarda el tamaño, encoge la ventana y pide «siempre encima».
 React conserva el mismo árbol (`.is-mini`), así que la vista previa no se corta.
 `ProfileSelect` cambia de perfil por el mismo camino que la cabecera completa.
+Con veadotube, `ExpressionGrid` aparece también en mini y la ventana pasa de 460
+a 550 de alto, salvo que la persona le haya cambiado el tamaño.
 La guía (`SetupGuide`) cubre la ventana sin desmontarla cuando falta la cámara
 virtual o el modelo; `maski-setup-done` en `localStorage` recuerda que ya pasó.
 Consulta el sistema cada 2 s sólo mientras espera la cámara virtual; el comando

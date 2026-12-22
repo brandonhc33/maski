@@ -1606,7 +1606,49 @@ test("el modo mini deja la vista previa, los fondos y la pausa, y vuelve", async
   await expect(page.getByText("Estás en pausa")).toBeVisible();
   await page.getByRole("button", { name: "Ampliar" }).click();
   await expect(page.getByRole("tablist")).toHaveCount(1);
-  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_mini_window").map((call) => call.args.enabled))).toEqual([true, false]);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_mini_window").at(-1).args)).toEqual({ enabled: false, avatar: false });
+});
+
+test("sin miniaturas las expresiones son botones de texto y el modo mini también las tiene", async ({ page }) => {
+  // Como veadotube completo 1.0: responde a `thumb`, pero sin imagen.
+  const names = ["(off)", "Neutral", "Sonrisa", "Enfocado", "Sorprendido", "Risa"];
+  const payload = { connected: true, message: "", groups: [{ id: "expresiones", name: "expresiones", current: "Neutral", expressions: names.map((id) => ({ id, name: id, thumbnail: null })) }] };
+  const miniCalls = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_mini_window").map((call) => call.args));
+  await mockTauri(page, { profiles: [{ id: "profile-avatar", name: "Avatar", source: "veadotube" }] });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Encender" }).click();
+  const grid = page.getByRole("group", { name: "Expresiones de veadotube" });
+  await page.getByRole("button", { name: "Modo mini" }).click();
+  // Con la webcam no hay expresiones; al pasar al avatar la ventana pide más alto.
+  await page.setViewportSize({ width: 380, height: 460 });
+  await expect(grid).toHaveCount(0);
+  expect((await miniCalls()).at(-1)).toEqual({ enabled: true, avatar: false });
+  await page.getByRole("combobox", { name: "Perfil" }).selectOption("profile-avatar");
+  await expect.poll(async () => (await miniCalls()).at(-1)).toEqual({ enabled: true, avatar: true });
+  await page.setViewportSize({ width: 380, height: 550 });
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube(payload), payload);
+  await expect(grid.getByRole("button")).toHaveCount(6);
+  for (const name of names) await expect(grid.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+  for (const name of ["Apagar", "Pausar", "Desenfoque"]) await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+  expect((await page.getByRole("region", { name: "Vista previa" }).boundingBox()).height).toBeGreaterThan(150);
+  await grid.getByRole("button", { name: "Sonrisa" }).click();
+  await expect(grid.getByRole("button", { name: "Sonrisa" })).toHaveAttribute("aria-pressed", "true");
+  const sent = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_veadotube_expression").map((call) => call.args));
+  expect(sent).toEqual([{ group: "expresiones", expression: "Sonrisa" }]);
+  // Con miniaturas caben seis en una fila y el nombre queda para el lector de pantalla.
+  const pictured = { ...payload, groups: [{ ...payload.groups[0], expressions: payload.groups[0].expressions.map((item) => ({ ...item, thumbnail: thumbnail(128, 128, "#d9a441") })) }] };
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube(payload), pictured);
+  await expect(grid.locator("img")).toHaveCount(6);
+  const tops = await grid.getByRole("button").evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+  await expect(grid.getByRole("button", { name: "Risa", exact: true })).toBeVisible();
+  // En la ventana completa tampoco queda el hueco de la imagen.
+  await page.evaluate((payload) => window.__MASKI_TEST__.veadotube(payload), payload);
+  await page.getByRole("button", { name: "Ampliar" }).click();
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.getByRole("tab", { name: originTab }).click();
+  await expect(grid.getByRole("button")).toHaveCount(6);
+  expect((await grid.getByRole("button", { name: "Neutral" }).boundingBox()).height).toBeLessThanOrEqual(40);
 });
 
 test("el modo mini cambia de perfil sin apagar la cámara", async ({ page }) => {

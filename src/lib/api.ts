@@ -57,9 +57,9 @@ export async function minimizeWindow(): Promise<void> {
   return invoke("minimize_window");
 }
 
-/** Encoge la ventana al modo mini o le devuelve su tamaño. */
-export async function setMiniWindow(enabled: boolean): Promise<void> {
-  if (isTauri) await invoke("set_mini_window", { enabled });
+/** Encoge la ventana al modo mini, con más alto si `avatar`, o le devuelve su tamaño. */
+export async function setMiniWindow(enabled: boolean, avatar: boolean): Promise<void> {
+  if (isTauri) await invoke("set_mini_window", { enabled, avatar });
 }
 
 /** El siguiente JPEG de la vista previa; vacío si no llega ninguno en un segundo. */

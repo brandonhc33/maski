@@ -1150,6 +1150,8 @@ fn parse_color(value: &str) -> Result<[u8; 3], String> {
 }
 
 const MINI_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(380.0, 460.0);
+/// Con veadotube caben también dos filas de expresiones.
+const MINI_AVATAR_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(380.0, 550.0);
 /// Como `minWidth` y `minHeight` de `tauri.conf.json`.
 const MIN_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(960.0, 640.0);
 
@@ -1180,11 +1182,28 @@ pub fn minimize_window(app: AppHandle, window: tauri::WebviewWindow) -> Result<(
     Ok(())
 }
 
-/// Encoge la ventana al modo mini o le devuelve el tamaño anterior. Wayland
+/// Tamaño al cambiar de origen en modo mini; `None` si la persona lo cambió.
+fn mini_size_for_source(
+    current: tauri::LogicalSize<f64>,
+    avatar: bool,
+) -> Option<tauri::LogicalSize<f64>> {
+    let (from, to) = if avatar {
+        (MINI_SIZE, MINI_AVATAR_SIZE)
+    } else {
+        (MINI_AVATAR_SIZE, MINI_SIZE)
+    };
+    let untouched =
+        (current.width - from.width).abs() < 2.0 && (current.height - from.height).abs() < 2.0;
+    untouched.then_some(to)
+}
+
+/// Encoge la ventana al modo mini o le devuelve el tamaño anterior. En modo
+/// mini, otra llamada ajusta el alto al origen (`avatar`: veadotube). Wayland
 /// puede ignorar «siempre encima»: lo decide el escritorio.
 #[tauri::command]
 pub fn set_mini_window(
     enabled: bool,
+    avatar: bool,
     state: State<'_, AppState>,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
@@ -1194,6 +1213,13 @@ pub fn set_mini_window(
         .map_err(|_| "No se pudo leer el tamaño de la ventana")?;
     let failed = |error: tauri::Error| format!("No se pudo cambiar la ventana: {error}");
     if enabled == previous.is_some() {
+        if enabled {
+            let scale = window.scale_factor().map_err(failed)?;
+            let size = window.inner_size().map_err(failed)?.to_logical(scale);
+            if let Some(size) = mini_size_for_source(size, avatar) {
+                window.set_size(size).map_err(failed)?;
+            }
+        }
         return Ok(());
     }
     if enabled {
@@ -1204,7 +1230,9 @@ pub fn set_mini_window(
         let scale = window.scale_factor().map_err(failed)?;
         let size = window.inner_size().map_err(failed)?.to_logical(scale);
         window.set_min_size(Some(MINI_SIZE)).map_err(failed)?;
-        window.set_size(MINI_SIZE).map_err(failed)?;
+        window
+            .set_size(if avatar { MINI_AVATAR_SIZE } else { MINI_SIZE })
+            .map_err(failed)?;
         let _ = window.set_always_on_top(true);
         *previous = Some((size, maximized));
     } else if let Some((size, maximized)) = previous.take() {
@@ -1628,6 +1656,22 @@ pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mini_height_follows_the_source_unless_resized() {
+        assert_eq!(
+            mini_size_for_source(MINI_SIZE, true),
+            Some(MINI_AVATAR_SIZE)
+        );
+        assert_eq!(
+            mini_size_for_source(MINI_AVATAR_SIZE, false),
+            Some(MINI_SIZE)
+        );
+        assert_eq!(mini_size_for_source(MINI_AVATAR_SIZE, true), None);
+        let resized = tauri::LogicalSize::new(420.0, 500.0);
+        assert_eq!(mini_size_for_source(resized, true), None);
+        assert_eq!(mini_size_for_source(resized, false), None);
+    }
 
     #[test]
     fn import_accepts_binary_bytes_and_encoded_names_without_json_arrays() {

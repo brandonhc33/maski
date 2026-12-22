@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { PictureInPicture2, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { BackgroundTab } from "./components/BackgroundTab";
+import { ExpressionGrid } from "./components/ExpressionGrid";
 import { MiniBackgrounds } from "./components/MiniBackgrounds";
 import { Preview } from "./components/Preview";
 import { ProfileBar, ProfileSelect } from "./components/ProfileBar";
@@ -56,9 +57,14 @@ function App() {
   if (avatar && activeTab === "recorte") setActiveTab("origen");
   const tabNames: Record<Tab, string> = { fondo: "Fondo", recorte: "Recorte", origen: avatar ? "Avatar" : "Cámara" };
 
+  // En modo mini, el alto sigue al origen: las expresiones ocupan dos filas.
+  useEffect(() => {
+    if (mini) void setMiniWindow(true, avatar).catch((error) => console.error("No se pudo ajustar el modo mini:", error));
+  }, [mini, avatar]);
+
   async function changeMini(next: boolean) {
     try {
-      await setMiniWindow(next);
+      await setMiniWindow(next, avatar);
       setMini(next);
     } catch (error) { console.error("No se pudo cambiar al modo mini:", error); }
   }
@@ -103,6 +109,7 @@ function App() {
       <div className="preview-column">
         <Preview runtime={runtime} optionsError={profiles.optionsError} />
         <StageBar profiles={profiles} runtime={runtime} library={library} />
+        {mini && avatar && <ExpressionGrid runtime={runtime} mini />}
         {mini ? <MiniBackgrounds profiles={profiles} library={library} /> : <QuickBar profiles={profiles} runtime={runtime} onOpenOrigin={() => selectTab("origen")} />}
       </div>
       {!mini && <aside className="control-panel" aria-label="Ajustes de efectos">
