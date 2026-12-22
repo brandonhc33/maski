@@ -12,17 +12,18 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
 ## Lo que contiene este proyecto
 
-- Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Origen.
+- Aplicación Tauri 2 con interfaz compacta, tema oscuro o claro y pestañas
+  Fondo / Recorte / Cámara (Avatar con veadotube).
 - Espejo independiente de la composición completa, de la cámara y su recorte
-  (**Origen → Espejar cámara**), del fondo habitual y del fondo de espera.
+  (**Cámara → Voltear sólo mi imagen**), del fondo habitual y del fondo de espera.
   Los cuatro ajustes se guardan por perfil y se aplican en vivo; el espejo de
   composición también invierte la salida en espera.
 - Modo de espera con un segundo fondo o video en bucle por perfil. Configúralo
-  en **Fondo → En espera**, con espejo independiente del fondo habitual,
-  y usa **Pausar cámara** / **Reanudar cámara**
+  en **Fondo → Cuando pausas**, con espejo independiente del fondo habitual,
+  y usa **Pausar** / **Volver**
   en la ventana, o **Pausar** / **Continuar** en el menú de la bandeja. Los dos
   fondos se precargan y el cambio usa un fundido de 300 ms; al continuar espera
-  también al recorte antes de mostrar la cámara. Cada subpestaña
+  también al recorte antes de mostrar la cámara. Cada grupo
   tiene selección de fondo y calidad de video independiente (Automática, 720p,
   1080p o Máxima). La cámara virtual
   permanece abierta y publica sólo el fondo de espera, incluso si la webcam
@@ -32,8 +33,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   «Maski Virtual Camera» sigue abierta y publica la imagen de espera del
   último perfil, así que los navegadores la ven sin cerrarlos: Chrome en la
   misma página o al recargar; Firefox y Zen, en una pestaña nueva (Discord y
-  Zoom, sin comprobar). **Detener** apaga la webcam y el modelo, pero Maski sigue en las
-  llamadas con la imagen de espera; al **Iniciar** la llamada pasa a tu
+  Zoom, sin comprobar). **Apagar** apaga la webcam y el modelo, pero Maski sigue en las
+  llamadas con la imagen de espera; al **Encender** la llamada pasa a tu
   cámara sin cortarse. Sólo **Salir** cierra la cámara virtual. Si una llamada
   la está leyendo, un perfil con otra resolución o FPS no se puede iniciar
   hasta cerrarla. El estado de la ventana y el tooltip de la bandeja dicen si
@@ -213,15 +214,15 @@ En veadotube:
 
 En Maski:
 
-- **Origen** (abajo, junto a resolución y FPS): elige tu webcam o
+- **Origen** (en la pestaña Cámara, sobre los ajustes): elige tu webcam o
   «veadotube». Con la cámara en marcha cambia en vivo entre la webcam en uso y
   veadotube, sin cortar la cámara virtual de la llamada. Con veadotube no se
   abre la webcam ni se carga el modelo, se puede iniciar sin webcam conectada
   y resolución y FPS son los de la salida.
-- **Pestaña Origen**: muestra sólo las opciones del origen elegido. Con
+- **Pestaña Cámara o Avatar**: muestra sólo las opciones del origen elegido. Con
   veadotube, su estado, las miniaturas de las expresiones del avatar (un clic
   la cambia en veadotube en unos 100 ms) y el espejo del avatar; con la
-  webcam, sus ajustes de imagen y Fluidez. La pestaña **Recorte** sólo
+  webcam, sus ajustes de imagen y «Mantener los FPS con poca luz». La pestaña **Recorte** sólo
   aparece con la webcam: el avatar no usa el modelo.
 - **Perfiles**: cada perfil guarda su fuente y la última expresión elegida en
   la cuadrícula. Al aplicarlo cambia de fuente y pone esa expresión si existe
@@ -235,7 +236,7 @@ En Maski:
   abierto», y al volver a abrirlo Maski se reconecta solo. Con varias
   instancias abiertas usa la más reciente.
 - Al avatar no se le aplican el brillo de la webcam, el brillo y contraste de
-  imagen ni Fluidez, y «Desenfoque» usa el fondo de espera. Los espejos sí se
+  imagen ni «Mantener los FPS con poca luz», y «Desenfoque» usa el fondo de espera. Los espejos sí se
   aplican.
 
 Medido con veadotube mini 2.2: 1280×720 a 30 FPS durante 30 minutos con

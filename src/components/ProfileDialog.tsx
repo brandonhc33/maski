@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 
-type Props = { mode: "create" | "edit"; initialName: string; onSave: (name: string) => Promise<boolean>; onClose: () => void; error: string; saving: boolean };
+type Props = { mode: "create" | "edit"; initialName: string; onSave: (name: string) => Promise<boolean>; onDelete?: () => Promise<boolean>; onClose: () => void; error: string; saving: boolean };
 
-export function ProfileDialog({ mode, initialName, onSave, onClose, error, saving }: Props) {
+export function ProfileDialog({ mode, initialName, onSave, onDelete, onClose, error, saving }: Props) {
   const id = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -38,13 +38,22 @@ export function ProfileDialog({ mode, initialName, onSave, onClose, error, savin
     if (saved) onClose();
   }
 
+  async function remove() {
+    if (!onDelete) return;
+    setSubmitted(true);
+    setSubmitting(true);
+    const removed = await onDelete();
+    setSubmitting(false);
+    if (removed) onClose();
+  }
+
   // Fuera de la cabecera para no heredar su región de arrastre ni user-select.
   return createPortal(<dialog ref={dialogRef} className="profile-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-help`}
     onCancel={(event) => { event.preventDefault(); if (!submitting) onClose(); }}>
     <form onSubmit={(event) => void submit(event)} aria-busy={submitting}>
       <div className="profile-dialog-header">
         <h2 id={`${id}-title`}>{editing ? "Editar perfil" : "Nuevo perfil"}</h2>
-        <button type="button" className="field-refresh" aria-label={editing ? "Cerrar edición de perfil" : "Cerrar nuevo perfil"} onClick={onClose} disabled={submitting}><X size={16} /></button>
+        <button type="button" className="icon-button" aria-label={editing ? "Cerrar edición de perfil" : "Cerrar nuevo perfil"} onClick={onClose} disabled={submitting}><X size={18} /></button>
       </div>
       <p id={`${id}-help`}>{editing ? "Cambia el nombre del perfil. Los ajustes de cámara y efectos se guardan automáticamente." : "Guarda la configuración actual de esta cámara con un nombre."}</p>
       <label htmlFor={`${id}-name`}>Nombre del perfil
@@ -53,8 +62,9 @@ export function ProfileDialog({ mode, initialName, onSave, onClose, error, savin
       </label>
       {visibleError && <p id={`${id}-error`} className="field-error" role="alert">{visibleError}</p>}
       <div className="profile-dialog-actions">
+        {onDelete && <button type="button" className="danger-button" onClick={() => void remove()} disabled={submitting || saving}><Trash2 size={16} />Eliminar perfil</button>}
         <button type="button" className="secondary-button" onClick={onClose} disabled={submitting}>Cancelar</button>
-        <button type="submit" className="primary-button" disabled={submitting || saving || !name.trim()}>{submitting || saving ? "Guardando…" : editing ? "Guardar cambios" : "Crear perfil"}</button>
+        <button type="submit" className="primary-button is-off" disabled={submitting || saving || !name.trim()}>{submitting || saving ? "Guardando…" : editing ? "Guardar cambios" : "Crear perfil"}</button>
       </div>
     </form>
   </dialog>, document.body);

@@ -192,7 +192,7 @@ if (!window.__mv) {
   window.__mv = {
     counts, violations, sleep,
     invoke: (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args),
-    button(text) { return [...document.querySelectorAll("button")].find((button) => button.textContent.trim().includes(text)); },
+    button(text) { return [...document.querySelectorAll("button")].find((button) => button.textContent.trim().includes(text) || button.getAttribute("aria-label")?.includes(text)); },
     tab(name) { return [...document.querySelectorAll("[role=tab]")].find((tab) => tab.textContent === name); },
     setSelect(select, value) {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, value);
@@ -220,7 +220,7 @@ if (!window.__mv) {
     async statusLatency() { const start = performance.now(); await this.state(); return performance.now() - start; },
     // Navega y consulta el estado mientras dura una operación; devuelve sus latencias.
     async exercise(done, timeout = 60000) {
-      const stop = this.probe(); const tabs = []; const status = []; const names = ["Recorte", "Origen", "Fondo"];
+      const stop = this.probe(); const tabs = []; const status = []; const names = ["Recorte", "Cámara", "Fondo"];
       const deadline = performance.now() + timeout; let index = 0;
       while (!(await done()) && performance.now() < deadline) {
         tabs.push(await this.selectTab(names[index++ % 3]));
@@ -316,7 +316,7 @@ async function waitReady(app, { camera: needsCamera = true } = {}) {
   const ready = await app.run(`
     return await __mv.until(() => {
       const refresh = document.querySelector('button[aria-label="Actualizar todo"]');
-      const start = __mv.button("Iniciar cámara");
+      const start = __mv.button("Encender");
       return refresh && !refresh.disabled && (!${needsCamera} || (start && !start.disabled && /Formatos:/.test(document.body.innerText)));
     }, 120000);`);
   if (!ready) throw new Error("La interfaz no quedó lista");
@@ -347,7 +347,7 @@ async function engineScenario() {
     check("Sin --bandeja la ventana se muestra al abrir", await windowVisible(app));
     const start = await app.run(`
       for (const key of Object.keys(__mv.counts)) delete __mv.counts[key];
-      const button = __mv.button("Iniciar cámara");
+      const button = __mv.button("Encender");
       const started = performance.now();
       button.click(); button.click();
       const disabledAfterClick = button.disabled;
@@ -374,22 +374,22 @@ async function engineScenario() {
         samples.push([system.virtualCameraDevice, system.virtualCameraExclusiveCaps, engine.consumerConnected]);
         await __mv.sleep(100);
       }
-      return { samples, pill: document.querySelector(".system-footer-statuses").textContent };`);
+      return { samples, pill: document.querySelector(".diagnostics > summary").textContent };`);
     check("Salida «Maski Virtual Camera» con exclusive_caps; consultarla no simula consumidores",
-      virtualCamera.samples.every(([device, exclusive, consumer]) => device === output && exclusive === true && consumer === false) && virtualCamera.pill.includes("Loopback"),
+      virtualCamera.samples.every(([device, exclusive, consumer]) => device === output && exclusive === true && consumer === false) && !/cámara virtual|Chrome/.test(virtualCamera.pill),
       JSON.stringify(virtualCamera.samples[0]));
 
     // Cambio de modelo en vivo con navegación simultánea.
     const models = await app.run("return (await __mv.invoke('list_models')).filter((model) => model.available && model.compatible).map((model) => model.id);");
     await app.run("await __mv.selectTab('Recorte'); return true;");
-    const current = await app.exec("return document.querySelector('select[aria-label=\"Modelo de segmentación\"]')?.value ?? null;");
+    const current = await app.exec("return document.querySelector('.model-selector select')?.value ?? null;");
     for (const target of [models.find((model) => model !== current), current].filter(Boolean)) {
       const swap = await app.run(`
-        const select = document.querySelector('select[aria-label="Modelo de segmentación"]');
+        const select = document.querySelector('.model-selector select');
         for (const key of Object.keys(__mv.counts)) delete __mv.counts[key];
         const started = performance.now();
         __mv.setSelect(select, ${JSON.stringify(target)});
-        const lockedDuringSwap = select.disabled || document.querySelector('.model-state')?.textContent === "Cargando…";
+        const lockedDuringSwap = select.disabled;
         const stop = __mv.probe(); const status = [];
         await __mv.until(async () => { status.push(await __mv.statusLatency()); return !select.disabled && select.value === ${JSON.stringify(target)}; }, 60000, 30);
         return { seconds: (performance.now() - started) / 1000, lates: stop(), status, lockedDuringSwap, counts: { ...__mv.counts }, state: await __mv.state() };`);
@@ -398,7 +398,7 @@ async function engineScenario() {
     }
 
     const stop = await app.run(`
-      const button = __mv.button("Detener cámara");
+      const button = __mv.button("Apagar");
       for (const key of Object.keys(__mv.counts)) delete __mv.counts[key];
       const started = performance.now();
       button.click(); button.click();
@@ -435,7 +435,7 @@ async function cyclesScenario() {
       }, 60000, 100);
       return last;`);
     const consistent = async (expected) => {
-      const ui = await app.exec("return { start: !!__mv.button('Iniciar cámara'), stop: !!__mv.button('Detener cámara') };");
+      const ui = await app.exec("return { start: !!__mv.button('Encender'), stop: !!__mv.button('Apagar') };");
       const items = trayItems(tray);
       return expected === "running" ? ui.stop && items.some((item) => item.label === "Detener" && item.enabled)
         : ui.start && items.some((item) => item.label === "Iniciar" && item.enabled);
@@ -452,8 +452,8 @@ async function cyclesScenario() {
         const item = trayItems(tray).find((entry) => entry.label === "Iniciar");
         spawn("gdbus", ["call", "--session", "--dest", tray.service, "--object-path", tray.menu, "--method",
           "com.canonical.dbusmenu.Event", String(item.id), "clicked", "<int32 0>", "0"], { stdio: "ignore" });
-        await app.exec("const button = __mv.button('Iniciar cámara'); if (button && !button.disabled) button.click(); return true;");
-      } else if (startBy === "window") await app.exec("__mv.button('Iniciar cámara').click(); return true;");
+        await app.exec("const button = __mv.button('Encender'); if (button && !button.disabled) button.click(); return true;");
+      } else if (startBy === "window") await app.exec("__mv.button('Encender').click(); return true;");
       else trayClick(tray, "Iniciar");
       const afterStart = await stable();
       const startSeconds = (performance.now() - startedAt) / 1000;
@@ -461,7 +461,7 @@ async function cyclesScenario() {
       const startConsistent = await consistent(afterStart);
       const stoppedAt = performance.now();
       if (afterStart === "running") {
-        if (stopBy === "window") await app.exec("__mv.button('Detener cámara').click(); return true;");
+        if (stopBy === "window") await app.exec("__mv.button('Apagar').click(); return true;");
         else trayClick(tray, "Detener");
       }
       const afterStop = await stable();
@@ -501,7 +501,7 @@ async function errorsScenario() {
     await sleep(1500);
     const failed = await app.run(`
       const started = performance.now();
-      __mv.button("Iniciar cámara").click();
+      __mv.button("Encender").click();
       const metrics = await __mv.exercise(async () => !__mv.button("Espera…") && ["error", "idle"].includes(await __mv.state()), 60000);
       await __mv.sleep(300);
       return { ...metrics, seconds: (performance.now() - started) / 1000, state: await __mv.state(),
@@ -526,12 +526,12 @@ async function errorsScenario() {
     const midway = cameraControls();
     check("Controles restaurados tras el error", JSON.stringify(midway) === JSON.stringify(before), controlsText(midway));
     const recovered = await app.run(`
-      await __mv.until(() => __mv.button("Iniciar cámara") && !__mv.button("Iniciar cámara").disabled, 10000);
-      __mv.button("Iniciar cámara").click();
+      await __mv.until(() => __mv.button("Encender") && !__mv.button("Encender").disabled, 10000);
+      __mv.button("Encender").click();
       await __mv.until(async () => ["running", "error"].includes(await __mv.state()), 30000);
       return await __mv.state();`);
     check("Se vuelve a iniciar con la webcam libre", recovered === "running");
-    await app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+    await app.run("__mv.button('Apagar').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
     await sleep(500);
     check("Al final: webcam libre y la salida en reposo", nodesFree(app.pid));
     const after = cameraControls();
@@ -563,7 +563,7 @@ async function diagnosticsScenario() {
   const app = await launch();
   try {
     await waitReady(app);
-    await app.run(`__mv.button("Iniciar cámara").click(); return await __mv.until(async () => (await __mv.state()) === "running");`);
+    await app.run(`__mv.button("Encender").click(); return await __mv.until(async () => (await __mv.state()) === "running");`);
     await sleep(4000);
     const existing = new Set(fs.readdirSync(app.dirs.downloads));
     const paths = [];
@@ -679,7 +679,7 @@ async function downloadScenario() {
         }
         return { samples, tabs, lates: stop(), seconds: (performance.now() - started) / 1000,
           error: document.querySelector('.model-selector [role=alert]')?.textContent ?? "",
-          selected: document.querySelector('select[aria-label="Modelo de segmentación"]')?.value };`);
+          selected: document.querySelector('.model-selector select')?.value };`);
       const values = progress.samples.map((sample) => sample.value);
       const monotonic = values.every((value, index) => index === 0 || value >= values[index - 1]);
       const verifying = progress.samples.some((sample) => /Verificando/.test(sample.text));
@@ -754,19 +754,18 @@ async function libraryScenario() {
     const migration = await app.run(`
       const stop = __mv.probe(); const tabs = []; const status = []; const started = performance.now();
       const refresh = () => document.querySelector('button[aria-label="Actualizar todo"]');
-      const controls = () => (document.querySelector('.capture-fields select')?.textContent ?? "").includes("/dev/video")
-        && /Formatos:/.test(document.body.innerText) && __mv.button("Iniciar cámara") && !__mv.button("Iniciar cámara").disabled;
+      const controls = () => document.querySelector('.origin-button') && __mv.button("Encender") && !__mv.button("Encender").disabled;
       const ready = () => controls() && refresh() && !refresh().disabled;
       let controlsSeconds = null;
       while (!ready()) {
         if (controlsSeconds === null && controls()) controlsSeconds = (performance.now() - started) / 1000;
-        tabs.push(await __mv.selectTab(["Recorte", "Origen", "Fondo"][tabs.length % 3]));
+        tabs.push(await __mv.selectTab(["Recorte", "Cámara", "Fondo"][tabs.length % 3]));
         status.push(await __mv.statusLatency());
         await __mv.sleep(100);
         if (performance.now() - started > 600000) break;
       }
       return { tabs, status, lates: stop(), seconds: (performance.now() - started) / 1000, controlsSeconds: controlsSeconds ?? (performance.now() - started) / 1000,
-        startEnabled: !!__mv.button("Iniciar cámara") && !__mv.button("Iniciar cámara").disabled };`);
+        startEnabled: !!__mv.button("Encender") && !__mv.button("Encender").disabled };`);
     const readySeconds = (performance.now() - app.launchedAt) / 1000;
     const thumbnails = fs.readdirSync(paths.thumbnails).filter((name) => name.endsWith(".png"));
     // Ningún perfil del arnés elige fondo de espera: todo va a la habitual.
@@ -801,7 +800,6 @@ async function libraryScenario() {
     // Importación binaria desde el input real del frontend.
     await app.run(`
       await __mv.selectTab("Fondo");
-      __mv.button("Imagen").click();
       return await __mv.until(() => !!__mv.button("Importar imagen o video"), 5000);`);
     const imported = [];
     for (const file of ["fondo con espacios ñandú.png", "foto café.jpg", "textura árbol.webp", "corrupta.png", "enorme.png"]) {
@@ -819,7 +817,7 @@ async function libraryScenario() {
         const started = performance.now();
         input.dispatchEvent(new Event("change", { bubbles: true }));
         await __mv.until(() => !__mv.button("Copiando…"), 30000, 5);
-        const error = document.querySelector('.panel-section > [role=alert]')?.textContent ?? "";
+        const error = document.querySelector('.background-section [role=alert]')?.textContent ?? "";
         const active = document.querySelector('.background-item.active');
         const image = active?.querySelector('img');
         if (image && !error) { image.loading = "eager"; await __mv.until(() => image.complete, 5000, 10); }
@@ -841,7 +839,11 @@ async function libraryScenario() {
 
     // Eliminar el primer importado (la confirmación es un diálogo nativo).
     const victim = imported[0];
-    const deleteButton = `[...document.querySelectorAll('.background-delete')].find((button) => button.title === ${JSON.stringify(`Eliminar ${victim?.title}`)})`;
+    const deleteButton = `[...document.querySelectorAll('.selected-background button')].find((button) => button.title === ${JSON.stringify(`Eliminar ${victim?.title}`)})`;
+    // Sólo se puede eliminar el fondo elegido.
+    await app.run(`
+      [...document.querySelectorAll('.background-item')].find((button) => button.title === ${JSON.stringify(victim?.title)}).click();
+      return await __mv.until(() => ${deleteButton}, 5000);`);
     await app.exec(`setTimeout(() => ${deleteButton}.click(), 0); return true;`);
     const question = await app.alert(true);
     await app.run(`return await __mv.until(() => !${deleteButton}, 10000);`);
@@ -873,7 +875,7 @@ async function libraryScenario() {
     // Con el motor activo: cover en la salida, cambios rápidos, sliders y RSS.
     const rssSamples = [];
     const sampler = setInterval(() => rssSamples.push(rssKiB(app.pid)), 500);
-    await app.run(`__mv.button("Iniciar cámara").click(); return await __mv.until(async () => (await __mv.state()) === "running");`);
+    await app.run(`__mv.button("Encender").click(); return await __mv.until(async () => (await __mv.state()) === "running");`);
     await sleep(2000);
     const rssRunning = rssKiB(app.pid);
     const select = (name) => app.run(`
@@ -900,6 +902,8 @@ async function libraryScenario() {
     // Mover sliders conserva el fondo.
     await app.run(`
       await __mv.selectTab("Recorte");
+      __mv.button("Ajuste fino").click();
+      await __mv.until(() => document.querySelector("#fine-tuning"), 5000);
       for (const value of [30, 80, 50]) {
         for (const slider of document.querySelectorAll('#settings-panel input[type=range]')) {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(slider, String(value));
@@ -916,7 +920,7 @@ async function libraryScenario() {
     // Recorrido amplio de la biblioteca: RSS y respuesta.
     const switches = Number(process.env.MASKI_NATIVE_SWITCHES ?? 60);
     const sweep = await app.run(`
-      const tiles = [...document.querySelectorAll('.background-item')];
+      const tiles = [...document.querySelectorAll('.background-item[title]')];
       const stop = __mv.probe(); const clicks = []; const started = performance.now();
       for (let index = 0; index < ${switches}; index++) {
         const tile = tiles[(index * 7) % tiles.length]; tile.scrollIntoView();
@@ -934,7 +938,7 @@ async function libraryScenario() {
     log(`Recorrido: ${switches} cambios sobre ${sweep.distinct} fondos en ${sweep.seconds.toFixed(1)} s · clic ${summary(sweep.clicks)} · temporizador ${summary(sweep.lates)} · ${engine.fps} FPS · composición p50/p95 ${engine.latency.compose?.p50Ms?.toFixed(1)}/${engine.latency.compose?.p95Ms?.toFixed(1)} ms`);
     log(`RSS: con motor ${rssRunning} KiB · máximo ${Math.max(...rssSamples)} KiB · final ${rssSamples.at(-1)} KiB · variación final ${rssSamples.at(-1) - rssRunning} KiB`);
     check("El motor sigue activo tras el recorrido", engine.state === "running");
-    await app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+    await app.run("__mv.button('Apagar').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
   } finally {
     await app.close();
     // Los fotogramas de la salida incluyen a la persona frente a la webcam.
@@ -1032,11 +1036,12 @@ async function browsersScenario() {
     const idle = await app.run(`
       await __mv.selectTab("Fondo");
       __mv.button("Color").click();
-      await __mv.until(() => document.querySelector("input.color-picker"), 5000);
-      const input = document.querySelector("input.color-picker");
+      await __mv.until(() => document.querySelector(".color-swatches input[type=color]"), 5000);
+      const input = document.querySelector(".color-swatches input[type=color]");
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "#20c040");
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      const [, resolution, fps] = document.querySelectorAll(".capture-fields select");
+      await __mv.selectTab("Cámara");
+      const [resolution, fps] = document.querySelectorAll(".video-format select");
       __mv.setSelect(resolution, "1280x720");
       __mv.setSelect(fps, "30");
       await __mv.until(async () => (await __mv.invoke("get_engine_status")).idleOutput, 10000);
@@ -1053,10 +1058,10 @@ async function browsersScenario() {
       return null;
     };
     const start = () => app.run(`
-      await __mv.until(() => __mv.button("Iniciar cámara") && !__mv.button("Iniciar cámara").disabled, 10000);
-      __mv.button("Iniciar cámara").click();
+      await __mv.until(() => __mv.button("Encender") && !__mv.button("Encender").disabled, 10000);
+      __mv.button("Encender").click();
       return await __mv.until(async () => ["running", "error"].includes(await __mv.state()), 60000);`);
-    const stop = () => app.run("__mv.button('Detener cámara').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
+    const stop = () => app.run("__mv.button('Apagar').click(); return await __mv.until(async () => (await __mv.state()) === 'idle');");
     // Firefox sólo expone sus cámaras tras conceder permiso a una y guarda la
     // lista por pestaña; elegir la salida en su diálogo es una prueba manual.
     const browsers = [
@@ -1223,7 +1228,7 @@ async function trayScenario() {
     check("Submenús «Perfil» y «Origen» (antes «Fuente»)", labels().includes("Perfil") && labels().includes("Origen") && !labels().includes("Fuente"), labels().join(" | "));
     check("El submenú se rehace al guardar un perfil y marca el último",
       await until(() => JSON.stringify(marked()) === JSON.stringify([colored.name]) && labels().includes(base.name)), labels().join(" | "));
-    const windowProfile = () => app.exec("return document.querySelector('.profile-bar select').value;");
+    const windowProfile = () => app.exec("return document.querySelector('.profile-chip[aria-pressed=true]')?.dataset.profile;");
     const chosen = async (profile) => until(async () => (await windowProfile()) === profile.id
       && (await app.run("return (await __mv.invoke('get_preferences')).lastProfileId;")) === profile.id
       && JSON.stringify(marked()) === JSON.stringify([profile.name]));
@@ -1343,7 +1348,7 @@ async function videoScenario() {
   try {
     await waitReady(app);
     await app.run(`
-      await __mv.selectTab("Fondo"); __mv.button("Imagen").click();
+      await __mv.selectTab("Fondo");
       await __mv.until(() => document.querySelector('input[type=file]'));
       window.__videoProgress = [];
       const callback = window.__TAURI_INTERNALS__.transformCallback(({ payload }) => window.__videoProgress.push({ at: performance.now(), ...payload }));
@@ -1353,9 +1358,9 @@ async function videoScenario() {
     const rejected = await app.run(`
       const transfer = new DataTransfer(); transfer.items.add(new File(["video corrupto"], "corrupto.mp4", { type: "video/mp4" }));
       const input = document.querySelector('input[type=file]'); input.files = transfer.files; input.dispatchEvent(new Event("change", { bubbles: true }));
-      await __mv.until(() => document.querySelector('.panel-section > [role=alert]'), 5000);
+      await __mv.until(() => document.querySelector('.background-section [role=alert]'), 5000);
       await __mv.until(() => !__mv.button("Importar imagen o video")?.disabled, 5000);
-      return document.querySelector('.panel-section > [role=alert]')?.textContent;`);
+      return document.querySelector('.background-section [role=alert]')?.textContent;`);
     const temporaries = () => [paths.backgrounds, paths.habitual].some((directory) => fs.readdirSync(directory).some((name) => name.endsWith(".tmp")));
     check("Video corrupto rechazado sin subida ni temporales", Boolean(rejected) && fs.readdirSync(path.join(paths.backgrounds, "uploads")).length === 0
       && !temporaries(), rejected);
@@ -1396,7 +1401,7 @@ async function videoScenario() {
         const imported = asset ? { asset, ms: performance.now() - started } : null;
         const progress = window.__videoProgress.filter((event) => event.uploadId === window.__videoProgress.at(-1)?.uploadId);
         const first = progress[0]; const last = progress.filter((event) => event.fraction === 1).at(-1);
-        const error = document.querySelector('.panel-section > [role=alert]')?.textContent ?? "";
+        const error = document.querySelector('.background-section [role=alert]')?.textContent ?? "";
         await __mv.until(() => document.querySelector('.background-item.active img')?.src.includes(encodeURIComponent(asset?.id ?? "__missing__")));
         // WebDriver puede no activar lazy loading aunque la imagen esté visible.
         const thumbnail = document.querySelector('.background-item.active img');
@@ -1429,14 +1434,14 @@ async function videoScenario() {
       fs.writeFileSync(path.join(work, "video-biblioteca.png"), Buffer.from(await wd("GET", `/session/${app.id}/screenshot`), "base64"));
     }
     await app.run(`
-      await __mv.selectTab("Origen");
-      const fluidez = __mv.button("Fluidez"); if (fluidez.getAttribute("aria-pressed") !== "true") fluidez.click();
+      await __mv.selectTab("Cámara");
+      const fluidity = __mv.button("Mantener los FPS con poca luz"); if (fluidity.getAttribute("aria-checked") !== "true") fluidity.click();
       await __mv.selectTab("Fondo"); await __mv.sleep(300);
-      __mv.button("Iniciar cámara").click();
+      __mv.button("Encender").click();
       return await __mv.until(async () => (await __mv.state()) === "running", 30000);`);
     for (const resolution of ["720", "1080", "auto"]) {
       await app.run(`
-        const select = [...document.querySelectorAll('.background-library select')][0];
+        const select = [...document.querySelectorAll('.selected-background select')][0];
         __mv.setSelect(select, arguments[0]);
         return await __mv.until(async () => (await __mv.invoke("get_preferences")).profiles.some((profile) => profile.videoResolution === arguments[0]), 5000);`, resolution);
       await sleep(3000);

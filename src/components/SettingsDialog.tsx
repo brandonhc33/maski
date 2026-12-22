@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { errorMessage, getAutostart, setAutostart } from "../lib/api";
+import type { Theme } from "../hooks/useTheme";
 import type { AutostartStatus } from "../lib/types";
 
-type Props = { onClose: () => void };
+type Props = { theme: Theme; onThemeChange: (theme: Theme) => void; onClose: () => void };
+const themes: { value: Theme; label: string }[] = [{ value: "dark", label: "Oscuro" }, { value: "light", label: "Claro" }, { value: "system", label: "Como el sistema" }];
 
-/** Configuración de Maski: abrirlo al iniciar sesión, en la bandeja. */
-export function SettingsDialog({ onClose }: Props) {
+/** Configuración de Maski: el tema y abrirlo al iniciar sesión, en la bandeja. */
+export function SettingsDialog({ theme, onThemeChange, onClose }: Props) {
   const id = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [autostart, setAutostartStatus] = useState<AutostartStatus | null>(null);
@@ -54,8 +56,14 @@ export function SettingsDialog({ onClose }: Props) {
     <div className="settings-dialog-body" aria-busy={pending !== null || loading}>
       <div className="profile-dialog-header">
         <h2 id={`${id}-title`}>Configuración</h2>
-        <button type="button" className="field-refresh" aria-label="Cerrar configuración" onClick={onClose}><X size={16} /></button>
+        <button type="button" className="icon-button" aria-label="Cerrar configuración" onClick={onClose}><X size={18} /></button>
       </div>
+      <fieldset className="appearance">
+        <legend>Apariencia</legend>
+        <div className="segmented">{themes.map((item) => <label key={item.value}>
+          <input type="radio" name={`${id}-theme`} checked={theme === item.value} onChange={() => onThemeChange(item.value)} /><span>{item.label}</span>
+        </label>)}</div>
+      </fieldset>
       <label className="settings-check">
         <input type="checkbox" checked={pending ?? autostart?.enabled ?? false} disabled={pending !== null || loading}
           onChange={(event) => void changeAutostart(event.target.checked)} aria-describedby={`${id}-autostart-help`} />

@@ -22,10 +22,10 @@
 10. Suspender y reanudar el equipo.
 11. Comparar el recorte con suavizado temporal al 0%, 65% y 100% en cabello y
     manos en movimiento, verificando reducción de parpadeo sin congelar la máscara.
-12. Con poca luz, alternar Fluidez: Sí debe fijar exposición para sostener los
-    FPS; No debe devolver el control de exposición a la webcam, permitiendo
+12. Con poca luz, alternar «Mantener los FPS con poca luz»: activado debe fijar exposición para sostener los
+    FPS; desactivado debe devolver el control de exposición a la webcam, permitiendo
     menos FPS. Cambiar en vivo varias veces y comprobar que vuelve la captura.
-13. Alternar Brillo de la webcam entre Sin cambios, Manual y Automático.
+13. Alternar Luz de la webcam entre Sin cambios, Manual y Automático.
     Comparar cabello y manos en el recorte y observar saturación y ruido.
     En Automático el valor debe quedarse cerca del de fábrica; al volver a
     Sin cambios o detener debe restaurarse el brillo original. Detener debe
@@ -68,12 +68,13 @@ Objetivo MVP en RTX 3060 Ti:
 
 Ejecutar con el pipeline activo a 1280×720/30 FPS:
 
-1. Confirmar `Webcam: Conectada` y `Consumidor: En espera` en Maski.
+1. Abrir el estado («Todo bien») y confirmar `Webcam: Recibiendo imagen` y
+   `Uso: Ninguna app la está usando`.
 2. Abrir `/dev/video10` en cada aplicación de la matriz. En menos de un segundo
-   debe aparecer `Consumidor: Conectado`; al cerrar la captura debe volver a
-   `En espera` en menos de un segundo.
+   debe aparecer `Una app la está usando`; al cerrar la captura debe volver a
+   `Ninguna app la está usando` en menos de un segundo.
 3. Desconectar físicamente la webcam. El motor debe permanecer en estado activo,
-   marcar `Webcam: Reconectando`, publicar 0 FPS y conservar abierta la cámara
+   marcar `Webcam: Sin señal`, publicar 0 FPS y conservar abierta la cámara
    virtual.
 4. Reconectar la webcam al mismo puerto. La imagen debe volver sin intervención
    en aproximadamente 1–2 segundos aunque Linux le asigne otro `/dev/videoN`.
@@ -171,7 +172,7 @@ necesite y las revisiones visuales.
 
 Además de las pruebas automáticas, revisar en Tauri nativo:
 
-1. Iniciar y detener mientras se navega entre Fondo, Recorte y Origen. La
+1. Iniciar y detener mientras se navega entre Fondo, Recorte y Cámara. La
    ventana debe responder durante la carga ONNX y la espera del pipeline;
    los controles de inicio y modelo deben impedir solicitudes duplicadas.
 2. Alternar operaciones desde ventana y bandeja; debe existir como máximo

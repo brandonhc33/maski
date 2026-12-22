@@ -1,4 +1,5 @@
-import { Cpu, Download, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, Download, RefreshCw } from "lucide-react";
 import type { EngineController } from "../hooks/useEngine";
 import type { ProfilesController } from "../hooks/useProfiles";
 import type { SegmentationQuality } from "../lib/types";
@@ -10,27 +11,56 @@ const qualityOptions: { value: SegmentationQuality; label: string; help: string 
   { value: "detail", label: "Detalle · 640×360", help: "Refina los bordes. En CPU puede no alcanzar 30 máscaras por segundo." },
 ];
 
+// Cada síntoma mueve los tres ajustes finos a la vez.
+const presets = [
+  { name: "Se ve bien", help: "Ajuste equilibrado", detectionSensitivity: 65, edgeSoftness: 40, temporalSmoothing: 65 },
+  { name: "Me borra el pelo o las manos", help: "Reconoce más de tu silueta", detectionSensitivity: 85, edgeSoftness: 45, temporalSmoothing: 65 },
+  { name: "Aparecen cosas del fondo", help: "Recorta con más exigencia", detectionSensitivity: 45, edgeSoftness: 35, temporalSmoothing: 65 },
+  { name: "El borde parpadea", help: "Suaviza los cambios entre cuadros", detectionSensitivity: 65, edgeSoftness: 50, temporalSmoothing: 85 },
+];
+
 export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesController; runtime: EngineController }) {
   const { options, updateOptions, camera } = profiles;
   const { models, modelSwitching, modelDownloading, modelError, downloadProgress, downloadableModel, changeModel, downloadAvailableModel } = runtime;
   const activeModel = models.find((model) => model.id === camera.modelId);
   const quality = qualityOptions.find((option) => option.value === options.segmentationQuality) ?? qualityOptions[0];
+  const [fineOpen, setFineOpen] = useState(false);
   return <section className="panel-section">
-    <div className="section-title"><Cpu size={18} /><h2>Modelo y recorte</h2></div>
-    <div className="field-group model-selector">
-      <div className="field-header"><span>Modelo de segmentación</span>
-        <span className={modelSwitching ? "model-state switching" : "model-state"}>{modelSwitching ? "Cargando…" : "Cambio en vivo"}</span>
-      </div>
-      <select aria-label="Modelo de segmentación" value={camera.modelId} onChange={(event) => void changeModel(event.target.value)} disabled={modelSwitching || modelDownloading || runtime.operationBusy || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
-        {!camera.modelId && <option value="">{models.length ? "Descarga un modelo para comenzar" : "Sin modelos registrados"}</option>}
-        {models.map((model) => <option key={model.id} value={model.id} disabled={!model.compatible}>
-          {model.name}{!model.compatible ? " · requiere CUDA" : !model.available ? ` · descargar ${(model.sizeBytes / 1024 / 1024).toFixed(1)} MB` : ""}
-        </option>)}
-      </select>
-      <small className="field-help">{activeModel?.unavailableReason ?? activeModel?.recommendedFor ?? "Descarga un modelo compatible para activar los efectos."}</small>
+    <div className="section-title"><h2>¿Cómo se ve tu contorno?</h2><p className="field-help">Elige lo que te pasa y Maski mueve los ajustes por ti.</p></div>
+    <div className="choice-list" role="group" aria-label="Ajuste del contorno">
+      {presets.map(({ name, help, ...values }) => <button key={name} type="button" className="choice" onClick={() => updateOptions(values)}
+        aria-pressed={options.detectionSensitivity === values.detectionSensitivity && options.edgeSoftness === values.edgeSoftness && options.temporalSmoothing === values.temporalSmoothing}>
+        <strong>{name}</strong><small>{help}</small></button>)}
+    </div>
+    <button type="button" className="disclosure" aria-expanded={fineOpen} aria-controls="fine-tuning" onClick={() => setFineOpen(!fineOpen)}>Ajuste fino<ChevronDown size={18} className="chevron" /></button>
+    {fineOpen && <div id="fine-tuning" className="fine-tuning">
+      <ControlSlider label="Reconocer a la persona" value={options.detectionSensitivity} onChange={(detectionSensitivity) => updateOptions({ detectionSensitivity })}
+        help="Bájalo si incluye objetos; súbelo si borra pelo, manos o ropa." />
+      <ControlSlider label="Suavidad del borde" value={options.edgeSoftness} onChange={(edgeSoftness) => updateOptions({ edgeSoftness })}
+        help="Evita que el contorno parezca cortado con tijera." />
+      <ControlSlider label="Estabilidad" value={options.temporalSmoothing} onChange={(temporalSmoothing) => updateOptions({ temporalSmoothing })}
+        help="Reduce el parpadeo; con valores altos sigue más lento tus movimientos." />
+      <label htmlFor="segmentation-quality">Calidad del recorte
+        <select id="segmentation-quality" value={quality.value} aria-describedby="segmentation-quality-help"
+          onChange={(event) => updateOptions({ segmentationQuality: event.target.value as SegmentationQuality })}>
+          {qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+        <small id="segmentation-quality-help">{quality.help}</small>
+      </label>
+    </div>}
+    <div className="model-selector">
+      <label>Modelo
+        <select value={camera.modelId} onChange={(event) => void changeModel(event.target.value)} disabled={modelSwitching || modelDownloading || runtime.operationBusy || runtime.engine.state === "starting" || runtime.engine.state === "stopping"}>
+          {!camera.modelId && <option value="">{models.length ? "Descarga un modelo para comenzar" : "Sin modelos registrados"}</option>}
+          {models.map((model) => <option key={model.id} value={model.id} disabled={!model.compatible}>
+            {model.name}{!model.compatible ? " · requiere CUDA" : !model.available ? ` · descargar ${(model.sizeBytes / 1024 / 1024).toFixed(1)} MB` : ""}
+          </option>)}
+        </select>
+      </label>
+      <small className="field-help">{modelSwitching ? "Cargando el modelo…" : activeModel?.unavailableReason ?? activeModel?.recommendedFor ?? "Descarga un modelo compatible para activar los efectos."}</small>
       {modelError && <small role="alert" className="field-error">{modelError}</small>}
       {downloadableModel && <button className="secondary-button model-download" onClick={() => void downloadAvailableModel(downloadableModel)} disabled={modelDownloading || modelSwitching}>
-        {modelDownloading ? <RefreshCw className="spin" size={15} /> : <Download size={15} />}
+        {modelDownloading ? <RefreshCw className="spin" size={16} /> : <Download size={16} />}
         {modelDownloading ? "Descargando y verificando…" : `Descargar ${downloadableModel.name} · ${(downloadableModel.sizeBytes / 1024 / 1024).toFixed(1)} MB`}
       </button>}
       {modelDownloading && downloadProgress && <div className="download-progress" role="status" aria-live="polite">
@@ -38,19 +68,5 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
         <small>{downloadProgress.stage === "verifying" ? "Verificando SHA-256…" : `${Math.min(100, Math.round(downloadProgress.downloadedBytes / Math.max(1, downloadProgress.totalBytes) * 100))} % · ${(downloadProgress.downloadedBytes / 1024 / 1024).toFixed(1)} / ${(downloadProgress.totalBytes / 1024 / 1024).toFixed(1)} MB`}</small>
       </div>}
     </div>
-    <div className="field-group">
-      <label className="field-header" htmlFor="segmentation-quality"><span>Calidad del recorte</span></label>
-      <select id="segmentation-quality" value={quality.value} aria-describedby="segmentation-quality-help"
-        onChange={(event) => updateOptions({ segmentationQuality: event.target.value as SegmentationQuality })}>
-        {qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </select>
-      <small id="segmentation-quality-help" className="field-help">{quality.help}</small>
-    </div>
-    <ControlSlider label="Sensibilidad de la persona" value={options.detectionSensitivity} onChange={(detectionSensitivity) => updateOptions({ detectionSensitivity })}
-      help="Bájalo si incluye objetos; súbelo si elimina cabello, manos o ropa." />
-    <ControlSlider label="Suavizado del borde" value={options.edgeSoftness} onChange={(edgeSoftness) => updateOptions({ edgeSoftness })}
-      help="Añade una transición gradual para evitar un corte duro." />
-    <ControlSlider label="Suavizado temporal" value={options.temporalSmoothing} onChange={(temporalSmoothing) => updateOptions({ temporalSmoothing })}
-      help="Reduce el parpadeo entre frames; valores altos reaccionan más lentamente al movimiento." />
   </section>;
 }

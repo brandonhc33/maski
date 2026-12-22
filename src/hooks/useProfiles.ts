@@ -187,9 +187,9 @@ export function useProfiles() {
     }
     finally { setProfileSaving(false); }
   }
-  async function removeProfile(models: ModelDescriptor[]) {
+  async function removeProfile(models: ModelDescriptor[]): Promise<boolean> {
     const profile = profiles.find((item) => item.id === activeProfileId);
-    if (!profile || !window.confirm(`¿Eliminar el perfil “${profile.name}”?`)) return;
+    if (!profile || !window.confirm(`¿Eliminar el perfil “${profile.name}”?`)) return false;
     setProfileSaving(true);
     setProfileError("");
     try {
@@ -199,7 +199,11 @@ export function useProfiles() {
         ?? store.profiles.find((item) => item.cameraPath === camera.cameraPath);
       if (fallback) applyProfile(fallback, models);
       else setActiveProfileId("");
-    } catch (error) { setProfileError(errorMessage(error, "No se pudo eliminar el perfil.")); }
+      return true;
+    } catch (error) {
+      setProfileError(errorMessage(error, "No se pudo eliminar el perfil."));
+      return false;
+    }
     finally { setProfileSaving(false); }
   }
 

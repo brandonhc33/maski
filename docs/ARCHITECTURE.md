@@ -89,8 +89,15 @@ ver el escritorio. El diagnóstico y sus límites están en
   constructor `createProcessingOptions` para cargar y normalizar los ajustes,
   también la fuente y la expresión de veadotube de cada perfil.
 - `useBackgrounds`: importación, selección y eliminación de fondos.
-- `App.tsx`: distribución y navegación entre Fondo / Recorte / Origen, y el
-  diálogo «Configuración» (`SettingsDialog`).
+- `App.tsx`: distribución y navegación entre Fondo / Recorte / Cámara (Avatar
+  con veadotube), y el diálogo «Configuración» (`SettingsDialog`).
+- `StageBar`: el estado en palabras y el botón principal
+  (Encender / Pausar / Volver). `QuickBar`: origen, espejo de composición y
+  salud (`HealthDetails`, con las medidas y el diagnóstico).
+- `useTheme`: tema oscuro, claro o del sistema. Es de la ventana, no del
+  perfil: se guarda en `localStorage`.
+- Figtree va incluida en la aplicación (`@fontsource-variable/figtree`, OFL):
+  la CSP no permite fuentes remotas. Ningún texto baja de 13 px.
 
 El frontend se limita a:
 
@@ -507,18 +514,18 @@ menos de 25 FPS (elegir «limitado a 30»). Con señal y sin esos problemas
 muestra el de la conexión: «Avatar publicado en … · esperando consumidor» o
 «Cámara virtual en uso».
 
-**Origen**: el selector de abajo (`CaptureControls`) lista las webcams y
+**Origen**: el selector de la pestaña «Cámara» (`SourceTab`) lista las webcams y
 «veadotube» y fija a la vez la fuente y la webcam. Con el motor en marcha
 sólo cambia entre la webcam en uso y veadotube (en caliente); cambiar de
 webcam sigue pidiendo detener. Elegir una webcam la usa como fuente aunque su
 perfil guardara veadotube (`changeCamera` sustituye la fuente del perfil al
-aplicarlo). La pestaña «Origen» (`SourceTab`) sólo muestra las opciones del
+aplicarlo). La pestaña, que con veadotube se llama «Avatar», sólo muestra las opciones del
 origen elegido: con la webcam, espejo, brillo de la webcam, brillo y
-contraste de imagen y Fluidez; con veadotube, el mensaje de estado, la
+contraste de imagen y «Mantener los FPS con poca luz»; con veadotube, el mensaje de estado, la
 cuadrícula de expresiones y el espejo del avatar. Con veadotube, resolución y
-FPS del selector de abajo son los de la salida, y la vista previa no muestra
+FPS son los de la salida, y la vista previa no muestra
 el formato de píxel de la webcam. Tampoco aparecen la pestaña «Recorte» (no
-hay webcam ni modelo; si estaba abierta, se pasa a «Origen») ni el aviso de
+hay webcam ni modelo; si estaba abierta, se pasa a «Avatar») ni el aviso de
 modelo ausente.
 
 **Perfiles**: cada perfil guarda su fuente (`source`, Cámara en los
@@ -583,7 +590,7 @@ salvo con `--bandeja`, que la deja oculta con la vista previa desactivada: el
 icono en la bandeja y la cámara virtual en reposo. Abrir Maski otra vez la
 muestra (instancia única).
 
-Con la fuente veadotube, la pestaña «Origen» muestra la cuadrícula
+Con la fuente veadotube, la pestaña «Avatar» muestra la cuadrícula
 «Expresión» (`ExpressionGrid`) con la miniatura y el nombre de cada estado del
 avatar; un clic llama a `set_veadotube_expression` y la expresión queda
 marcada cuando llega el aviso. Si veadotube completo expone varios nodos
@@ -669,10 +676,10 @@ ni videos: sólo muestra miniaturas. WebKitGTK exige la petición CORS explícit
 para cargar `asset://` desde el origen HTTP de Vite; Tauri ya devuelve
 `Access-Control-Allow-Origin` para el origen de la ventana. La comprobación está
 en `validation/2026-10-08-thumbnail-loading.md`.
-React guarda una lista por biblioteca (`useBackgrounds`) y cada subpestaña de
+React guarda una lista por biblioteca (`useBackgrounds`) y cada grupo de
 Fondo muestra, importa y borra sólo en la suya. Borrar sólo cambia la
-selección de esa pestaña: en Habitual pasa al primer fondo que quede (o a
-Desenfoque si no queda ninguno) y en En espera, a «Fondo oscuro». La primera
+selección de ese grupo: en «En vivo» pasa al primer fondo que quede (o a
+Desenfoque si no queda ninguno) y en «Cuando pausas», a «Fondo oscuro». La primera
 consulta de las dos bibliotecas se lanza junto al refresco inicial, pero
 cámaras, modelos y perfiles no la esperan: generar muchas miniaturas sólo
 mantiene la biblioteca en «Cargando» e impide importar hasta terminar. Sin
@@ -761,7 +768,7 @@ actualizarla, en lugar de importar sólo el primer frame.
 
 ## Espera y espejos
 
-**Pausar cámara** (`set_standby`) y **Pausar** / **Continuar** de la bandeja
+**Pausar** / **Volver** de la ventana (`set_standby`) y **Pausar** / **Continuar** de la bandeja
 cambian `AppState::standby` bajo `engine_operation`; sólo se admite con el motor
 en marcha, y detenerlo o un error lo reinician a `false`. La captura física y la
 cámara virtual siguen abiertas. En espera, el bucle descarta los frames de la

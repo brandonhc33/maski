@@ -199,11 +199,30 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
   }, { modelAvailable, withProfile, devices, profileOverrides, extraProfiles, systemOverrides });
 }
 
+/** La pestaña del origen se llama «Cámara» o, con veadotube, «Avatar». */
+const originTab = /^(Cámara|Avatar)$/;
+const originChoice = (page, value) => page.locator(`[data-origin="${value}"]`);
+async function openOrigin(page) {
+  await page.getByRole("tab", { name: originTab }).click();
+}
+async function chooseOrigin(page, value) {
+  await openOrigin(page);
+  await originChoice(page, value).click();
+}
+async function expectOrigin(page, value) {
+  await openOrigin(page);
+  await expect(originChoice(page, value)).toHaveAttribute("aria-pressed", "true");
+}
+const profileChip = (page, id) => page.locator(`[data-profile="${id}"]`);
+const activeProfile = (page) => page.locator('[data-profile][aria-pressed="true"]');
+const chooseProfile = (page, id) => profileChip(page, id).click();
+const expectProfile = (page, id) => expect(profileChip(page, id)).toHaveAttribute("aria-pressed", "true");
+
 async function assertWindowFits(page) {
   const metrics = await page.evaluate(() => {
     const shell = document.querySelector(".app-shell");
-    const footer = document.querySelector(".system-footer").getBoundingClientRect();
-    const start = document.querySelector(".primary-button").getBoundingClientRect();
+    const footer = document.querySelector(".quick-bar").getBoundingClientRect();
+    const start = document.querySelector(".stage-bar .primary-button").getBoundingClientRect();
     return {
       extraScroll: shell.scrollHeight - shell.clientHeight,
       horizontalScroll: shell.scrollWidth - shell.clientWidth,
@@ -212,8 +231,8 @@ async function assertWindowFits(page) {
       buttonBottom: start.bottom,
       buttonLeft: start.left,
       buttonRight: start.right,
-      captureLeft: document.querySelector(".capture-controls").getBoundingClientRect().left,
-      captureRight: document.querySelector(".capture-controls").getBoundingClientRect().right,
+      captureLeft: document.querySelector(".stage-bar").getBoundingClientRect().left,
+      captureRight: document.querySelector(".stage-bar").getBoundingClientRect().right,
       height: window.innerHeight,
     };
   });
@@ -227,8 +246,6 @@ async function assertWindowFits(page) {
 }
 
 async function assertBackgroundPanelFits(page) {
-  await expect(page.locator(".background-preview")).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Imagen o video de espera" })).toHaveCount(0);
   const metrics = await page.locator(".background-panel").evaluate((panel) => {
     const bounds = panel.getBoundingClientRect();
     const grid = panel.querySelector(".background-grid").getBoundingClientRect();
@@ -238,7 +255,7 @@ async function assertBackgroundPanelFits(page) {
       gridHeight: grid.height,
       gridBottom: grid.bottom,
       panelBottom: bounds.bottom,
-      controlsVisible: [...panel.querySelectorAll(".background-library > label, .background-library > button")]
+      controlsVisible: [...panel.querySelectorAll(".group-header, .selected-background")]
         .every((element) => { const rect = element.getBoundingClientRect(); return rect.top >= bounds.top && rect.bottom <= bounds.bottom; }),
     };
   });
@@ -254,12 +271,12 @@ for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
     await page.setViewportSize({ width, height });
     await mockTauri(page);
     await page.goto("/");
-    await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Encender" })).toBeEnabled();
     await expect(page.locator(".background-tile")).toHaveCount(30);
     await assertWindowFits(page);
     await assertBackgroundPanelFits(page);
-    await page.getByRole("button", { name: "Iniciar cámara" }).click();
-    await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+    await page.getByRole("button", { name: "Encender" }).click();
+    await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
     await assertWindowFits(page);
     const library = await page.locator(".background-grid").evaluate((element) => ({
       columns: getComputedStyle(element).gridTemplateColumns.split(" ").length,
@@ -271,10 +288,10 @@ for (const [width, height] of [[1280, 720], [1366, 768], [960, 640]]) {
     await page.getByRole("button", { name: "Fondo 29", exact: true }).click();
     await expect(page.getByRole("button", { name: "Fondo 29", exact: true })).toHaveAttribute("aria-pressed", "true");
     await assertBackgroundPanelFits(page);
-    await page.getByRole("tab", { name: "En espera", exact: true }).click();
+    await page.getByRole("button", { name: /^Cuando pausas/ }).click();
     await assertBackgroundPanelFits(page);
-    await page.getByRole("tab", { name: "Habitual", exact: true }).click();
-    for (const name of ["Recorte", "Origen", "Fondo"]) {
+    await page.getByRole("button", { name: /^En vivo/ }).click();
+    for (const name of ["Recorte", "Cámara", "Fondo"]) {
       await page.getByRole("tab", { name, exact: true }).click();
       await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
       await assertWindowFits(page);
@@ -291,10 +308,10 @@ test("las pestañas se recorren por teclado y funcionan sin Tauri", async ({ pag
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Recorte", exact: true })).toBeFocused();
   await page.keyboard.press("End");
-  await expect(page.getByRole("tab", { name: "Origen", exact: true })).toBeFocused();
+  await expect(page.getByRole("tab", { name: originTab })).toBeFocused();
   await page.keyboard.press("Home");
   await expect(page.getByRole("tab", { name: "Fondo", exact: true })).toBeFocused();
-  await expect(page.getByText("Sin modelo cargado", { exact: true })).toBeVisible();
+  await expect(page.getByText("Falta la cámara virtual", { exact: true })).toBeVisible();
   await assertWindowFits(page);
   expect(errors).toEqual([]);
 });
@@ -394,7 +411,7 @@ test("el diálogo conserva el error de guardado y permite crear con Enter", asyn
   await expect(dialog.getByRole("button", { name: "Crear perfil", exact: true })).toBeEnabled();
   await name.press("Enter");
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Perfil" }).locator("option:checked")).toHaveText("Trabajo");
+  await expect(activeProfile(page)).toHaveText("Trabajo");
 });
 
 test("editar conserva el perfil y sus ajustes, incluso con un autoguardado pendiente", async ({ page }) => {
@@ -405,8 +422,8 @@ test("editar conserva el perfil y sus ajustes, incluso con un autoguardado pendi
   await expect(edit).toBeEnabled();
   await page.clock.runFor(500);
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
+  await page.getByRole("tab", { name: originTab }).click();
+  const brightness = page.getByRole("slider", { name: "Brillo" });
   await brightness.press("End");
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Editar perfil" });
@@ -422,10 +439,9 @@ test("editar conserva el perfil y sus ajustes, incluso con un autoguardado pendi
   await page.evaluate(() => window.__MASKI_TEST__.releaseSave());
   await expect(dialog).not.toBeVisible();
   await expect(edit).toBeFocused();
-  const select = page.getByRole("combobox", { name: "Perfil" });
-  await expect(select).toHaveValue("profile-1");
-  await expect(select.locator("option")).toHaveCount(1);
-  await expect(select.locator("option:checked")).toHaveText("Trabajo");
+  await expectProfile(page, "profile-1");
+  await expect(page.locator("[data-profile]")).toHaveCount(1);
+  await expect(activeProfile(page)).toHaveText("Trabajo");
   const saved = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1).args.profile);
   expect(saved).toMatchObject({ id: "profile-1", name: "Trabajo", cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32", backgroundId: "bg-0", brightness: 150 });
   await brightness.press("ArrowLeft");
@@ -438,14 +454,13 @@ test("editar permite cancelar, valida el nombre y conserva los errores para rein
   await page.goto("/");
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
   const edit = page.getByRole("button", { name: "Editar perfil", exact: true });
-  const select = page.getByRole("combobox", { name: "Perfil" });
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Editar perfil" });
   const name = dialog.getByRole("textbox", { name: "Nombre del perfil" });
   await name.fill("Sin guardar");
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
   await expect(edit).toBeFocused();
-  await expect(select.locator("option:checked")).toHaveText("Reunión");
+  await expect(activeProfile(page)).toHaveText("Reunión");
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(1);
   await edit.click();
   await page.keyboard.press("Escape");
@@ -459,36 +474,36 @@ test("editar permite cancelar, valida el nombre y conserva los errores para rein
   await name.press("Enter");
   await expect(dialog.getByRole("alert")).toHaveText("No se pudo escribir el perfil de prueba.");
   await expect(name).toHaveValue("Trabajo");
-  await expect(select.locator("option:checked")).toHaveText("Reunión");
+  await expect(activeProfile(page)).toHaveText("Reunión");
   await expect(dialog.getByRole("button", { name: "Guardar cambios", exact: true })).toBeEnabled();
   await name.press("Enter");
   await expect(dialog).not.toBeVisible();
-  await expect(select).toHaveValue("profile-1");
-  await expect(select.locator("option:checked")).toHaveText("Trabajo");
+  await expectProfile(page, "profile-1");
+  await expect(activeProfile(page)).toHaveText("Trabajo");
 });
 
 test("el espejo de cámara se guarda y cambia en vivo independientemente de composición y fondos", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  const composition = page.getByRole("button", { name: /^Espejar composición/ });
-  const background = page.getByRole("button", { name: /^Espejar fondo/ });
+  await expectProfile(page, "profile-1");
+  const composition = page.getByRole("button", { name: "Voltear", exact: true });
+  const background = page.getByRole("button", { name: "Voltear fondo" });
   await expect(composition).toHaveAttribute("aria-pressed", "false");
   await background.click();
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await page.getByRole("button", { name: "Espera 1", exact: true }).click();
   await background.click();
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  const camera = page.getByRole("button", { name: /^Espejar cámara/ });
-  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("tab", { name: originTab }).click();
+  const camera = page.getByRole("switch", { name: "Voltear sólo mi imagen" });
+  await expect(camera).toHaveAttribute("aria-checked", "false");
   await camera.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(camera).toHaveAttribute("aria-checked", "true");
   await expect(composition).toHaveAttribute("aria-pressed", "false");
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
   await composition.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(camera).toHaveAttribute("aria-checked", "true");
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_processing_options").at(-1)?.args.options))
     .toMatchObject({ mirrorComposition: true, mirrorCamera: true, mirrorBackground: true, mirrorStandbyBackground: true });
   await camera.click();
@@ -497,16 +512,16 @@ test("el espejo de cámara se guarda y cambia en vivo independientemente de comp
     .toMatchObject({ mirrorComposition: true, mirrorCamera: false, mirrorBackground: true, mirrorStandbyBackground: true });
   await page.getByRole("button", { name: "Actualizar todo", exact: true }).click();
   await expect(page.getByRole("button", { name: "Actualizar todo", exact: true })).toBeEnabled();
-  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await expect(camera).toHaveAttribute("aria-checked", "false");
   await expect(composition).toHaveAttribute("aria-pressed", "true");
   await camera.click();
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.mirrorCamera)).toBe(true);
   await page.getByRole("button", { name: "Actualizar todo", exact: true }).click();
   await expect(page.getByRole("button", { name: "Actualizar todo", exact: true })).toBeEnabled();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(camera).toHaveAttribute("aria-checked", "true");
   await page.getByRole("tab", { name: "Fondo", exact: true }).click();
   await expect(background).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await expect(background).toHaveAttribute("aria-pressed", "true");
   await assertWindowFits(page);
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
@@ -518,24 +533,23 @@ test("el origen veadotube cambia en vivo y la pestaña Origen sólo muestra sus 
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen", exact: true });
-  const fluidity = page.getByRole("button", { name: /^Fluidez/ });
-  await expect(source).toHaveValue("/dev/video0");
+  await expectProfile(page, "profile-1");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
+  await page.getByRole("tab", { name: originTab }).click();
+  const fluidity = page.getByRole("switch", { name: "Mantener los FPS con poca luz" });
+  await expectOrigin(page, "/dev/video0");
   await expect(fluidity).toBeEnabled();
-  await source.selectOption("veadotube");
-  await expect(source).toHaveValue("veadotube");
+  await chooseOrigin(page, "veadotube");
+  await expectOrigin(page, "veadotube");
   await expect(page.getByRole("status").filter({ hasText: "veadotube no está abierto" })).toBeVisible();
   await expect(fluidity).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Brillo de la webcam" })).toHaveCount(0);
-  await expect(page.getByRole("slider", { name: "Brillo de imagen" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /^Espejar avatar/ })).toBeEnabled();
-  await expect(page.getByText("Con veadotube, resolución y FPS son los de la salida.", { exact: true })).toBeVisible();
-  await expect(page.getByText("Sin señal", { exact: true })).toBeVisible();
-  await source.selectOption("/dev/video0");
+  await expect(page.getByRole("combobox", { name: "Luz de la webcam" })).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: "Brillo" })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Voltear sólo el avatar" })).toBeEnabled();
+  await expect(page.getByText("Apaga la cámara para cambiarlos.", { exact: true })).toBeVisible();
+  await expect(page.locator(".diagnostics > summary")).toContainText("Sin señal");
+  await chooseOrigin(page, "/dev/video0");
   await expect(fluidity).toBeEnabled();
   await assertWindowFits(page);
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
@@ -567,24 +581,23 @@ test("con veadotube no aparece la pestaña Recorte ni el aviso del modelo", asyn
   await expect(missingModel).toBeVisible();
   // Abierta en Recorte, elegir veadotube abajo pasa a Origen.
   await tab("Recorte").click();
-  const source = page.getByRole("combobox", { name: "Origen", exact: true });
-  await source.selectOption("veadotube");
+  await chooseOrigin(page, "veadotube");
   await expect(tab("Recorte")).toHaveCount(0);
-  await expect(tab("Origen")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", await tab("Origen").getAttribute("id"));
-  await expect(page.getByRole("tabpanel").getByRole("heading", { name: "veadotube" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: originTab })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", await page.getByRole("tab", { name: originTab }).getAttribute("id"));
+  await expect(page.getByRole("tabpanel").getByRole("heading", { name: "Expresión" })).toBeVisible();
   await expect(missingModel).toHaveCount(0);
   // El teclado recorre sólo las dos que quedan.
   await tab("Fondo").focus();
   await page.keyboard.press("ArrowRight");
-  await expect(tab("Origen")).toBeFocused();
+  await expect(page.getByRole("tab", { name: originTab })).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(tab("Fondo")).toBeFocused();
-  await tab("Origen").click();
+  await page.getByRole("tab", { name: originTab }).click();
   // Con la webcam vuelve, sin cambiar la pestaña abierta.
-  await source.selectOption("/dev/video0");
+  await chooseOrigin(page, "/dev/video0");
   await expect(tab("Recorte")).toBeVisible();
-  await expect(tab("Origen")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: originTab })).toHaveAttribute("aria-selected", "true");
   await expect(missingModel).toBeVisible();
   await tab("Recorte").click();
   await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", await tab("Recorte").getAttribute("id"));
@@ -594,12 +607,12 @@ test("las expresiones de veadotube aparecen en la pestaña Origen y se activan c
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
+  await expectProfile(page, "profile-1");
+  await page.getByRole("tab", { name: originTab }).click();
   const grid = page.getByRole("group", { name: "Expresiones de veadotube" });
-  await expect(page.getByText("Expresión", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Expresión" })).toHaveCount(0);
   // Con el motor detenido: el cliente arranca con la fuente, no con el motor.
-  await page.getByRole("combobox", { name: "Origen", exact: true }).selectOption("veadotube");
+  await chooseOrigin(page, "veadotube");
   await expect(page.getByRole("status").filter({ hasText: "Conectando con veadotube…" })).toBeVisible();
   await expect(grid).toHaveCount(0);
   await page.evaluate((payload) => window.__MASKI_TEST__.veadotube(payload), miniExpressions);
@@ -632,19 +645,20 @@ test("las expresiones de veadotube aparecen en la pestaña Origen y se activan c
     { group: "mini", expression: "aaAAA!" },
   ]);
   expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(0);
-  await page.getByRole("combobox", { name: "Origen", exact: true }).selectOption("/dev/video0");
+  await chooseOrigin(page, "/dev/video0");
   await expect(grid).toHaveCount(0);
-  await expect(page.getByText("Expresión", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Expresión" })).toHaveCount(0);
 });
 
 test("las expresiones explican la conexión y agrupan varios nodos de veadotube", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  await page.getByRole("combobox", { name: "Origen", exact: true }).selectOption("veadotube");
+  await expectProfile(page, "profile-1");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
+  await page.getByRole("tab", { name: originTab }).click();
+  await chooseOrigin(page, "veadotube");
+  await expect(page.getByRole("status").filter({ hasText: "Conectando con veadotube…" })).toBeVisible();
   for (const message of [
     "Abre veadotube para elegir aquí su expresión.",
     "veadotube no ofrece su API local: activa su servidor WebSocket en la configuración de veadotube.",
@@ -681,18 +695,16 @@ test("aplicar un perfil cambia de fuente en caliente y guarda la expresión eleg
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page, { profiles: [{ id: "profile-avatar", name: "Avatar", source: "veadotube", expression: { group: "mini", expression: "aaAAA! 2" } }] });
   await page.goto("/");
-  const profile = page.getByRole("combobox", { name: "Perfil" });
-  await expect(profile).toHaveValue("profile-1");
+  await expectProfile(page, "profile-1");
   // El perfil de la versión 4 usa la cámara, sin expresión, y así se guarda.
   await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", source: "camera", expression: null });
   expect(await appliedSources(page)).toEqual([{ source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: null }]);
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen", exact: true });
-  await expect(source).toHaveValue("/dev/video0");
-  await profile.selectOption("profile-avatar");
-  await expect(source).toHaveValue("veadotube");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
+  await page.getByRole("tab", { name: originTab }).click();
+  await expectOrigin(page, "/dev/video0");
+  await chooseProfile(page, "profile-avatar");
+  await expectOrigin(page, "veadotube");
   expect((await appliedSources(page)).at(-1)).toEqual({ source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: { group: "mini", expression: "aaAAA! 2" } });
   // Rust la pone con la primera lista de estados.
   await page.evaluate((payload) => window.__MASKI_TEST__.veadotube({ ...payload, groups: [{ ...payload.groups[0], current: "aaAAA! 2" }] }), miniExpressions);
@@ -708,13 +720,13 @@ test("aplicar un perfil cambia de fuente en caliente y guarda la expresión eleg
   await page.waitForTimeout(700);
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(saves);
   // Volver a «Reunión» vuelve a la cámara sin expresión; «Avatar» conserva la suya.
-  await profile.selectOption("profile-1");
-  await expect(source).toHaveValue("/dev/video0");
+  await chooseProfile(page, "profile-1");
+  await expectOrigin(page, "/dev/video0");
   await expect(grid).toHaveCount(0);
   expect((await appliedSources(page)).at(-1)).toEqual({ source: "camera", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: null });
   await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", source: "camera", expression: null });
-  await profile.selectOption("profile-avatar");
-  await expect(source).toHaveValue("veadotube");
+  await chooseProfile(page, "profile-avatar");
+  await expectOrigin(page, "veadotube");
   expect((await appliedSources(page)).at(-1).expression).toEqual({ group: "mini", expression: "aaAAA!" });
   await assertWindowFits(page);
   // En caliente: ni se detiene ni se vuelve a iniciar el motor.
@@ -727,10 +739,9 @@ test("aplicar un perfil cambia de fuente en caliente y guarda la expresión eleg
 test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja la guardan", async ({ page }) => {
   await mockTauri(page, { profile: { source: "veadotube", expression: { group: "mini", expression: "no-existe" } } });
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  const source = page.getByRole("combobox", { name: "Origen", exact: true });
-  await expect(source).toHaveValue("veadotube");
+  await expectProfile(page, "profile-1");
+  await page.getByRole("tab", { name: originTab }).click();
+  await expectOrigin(page, "veadotube");
   expect(await appliedSources(page)).toEqual([{ source: "veadotube", cameraPath: "/dev/video0", modelId: "rvm-fp32", expression: { group: "mini", expression: "no-existe" } }]);
   // La expresión no está en este avatar: se avisa junto a las que hay y el
   // perfil la conserva.
@@ -744,18 +755,18 @@ test("al abrir Maski se aplica la fuente del perfil y el selector y la bandeja l
   await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeEnabled();
   expect(await appliedSources(page)).toHaveLength(1);
   // El selector guarda la fuente en el perfil, sin tocar su expresión.
-  await source.selectOption("/dev/video0");
+  await chooseOrigin(page, "/dev/video0");
   await expect.poll(() => savedProfile(page)).toMatchObject({ source: "camera", expression: { group: "mini", expression: "no-existe" } });
   // La bandeja cambia la fuente en Rust y la ventana la guarda al recibir el estado.
   await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
     state: "idle", source: "veadotube", standby: false, selectedCamera: null, virtualCamera: "/dev/video10", cameraConnected: false, consumerConnected: false, fps: 0,
     latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null }, backend: "RVM CUDA", message: "Motor detenido",
   }));
-  await expect(source).toHaveValue("veadotube");
+  await expectOrigin(page, "veadotube");
   await expect.poll(() => savedProfile(page)).toMatchObject({ source: "veadotube" });
   // Iniciar no vuelve a aplicar el perfil: la fuente ya está en Rust.
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
   expect(await appliedSources(page)).toHaveLength(1);
 });
 
@@ -763,15 +774,13 @@ test("la ventana sigue al perfil elegido en la bandeja sin volver a aplicar su o
   const zoom = { id: "profile-zoom", name: "Zoom", source: "veadotube", expression: { group: "mini", expression: "aaAAA! 2" }, mode: "color", color: "#20c040", fps: 15 };
   await mockTauri(page, { profiles: [zoom] });
   await page.goto("/");
-  const profile = page.getByRole("combobox", { name: "Perfil" });
-  const origin = page.getByRole("combobox", { name: "Origen", exact: true });
   const fps = page.getByRole("combobox", { name: "FPS" });
-  await expect(profile).toHaveValue("profile-1");
+  await expectProfile(page, "profile-1");
   await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1" });
   // Detenido: la ventana aplica ajustes, fondos y formato del perfil y su selector lo marca.
   await page.evaluate(() => window.__MASKI_TEST__.selectTrayProfile("profile-zoom"));
-  await expect(profile).toHaveValue("profile-zoom");
-  await expect(origin).toHaveValue("veadotube");
+  await expectProfile(page, "profile-zoom");
+  await expectOrigin(page, "veadotube");
   await expect(fps).toHaveValue("15");
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_processing_options").at(-1)?.args.options))
     .toMatchObject({ mode: "color", color: "#20c040", source: "veadotube", expression: zoom.expression });
@@ -783,13 +792,13 @@ test("la ventana sigue al perfil elegido en la bandeja sin volver a aplicar su o
   expect(calls.filter((call) => ["set_source", "start_engine", "stop_engine"].includes(call.command))).toHaveLength(0);
 
   // En marcha cambia en caliente; el formato cuenta al siguiente Iniciar.
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
   await page.evaluate(() => window.__MASKI_TEST__.selectTrayProfile("profile-1"));
-  await expect(profile).toHaveValue("profile-1");
-  await expect(origin).toHaveValue("/dev/video0");
+  await expectProfile(page, "profile-1");
+  await expectOrigin(page, "/dev/video0");
   await expect(fps).toHaveValue("30");
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
   calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
   expect(calls.filter((call) => call.command === "start_engine").map((call) => call.args.fps)).toEqual([15]);
   expect(calls.filter((call) => ["set_source", "stop_engine"].includes(call.command))).toHaveLength(0);
@@ -798,14 +807,14 @@ test("la ventana sigue al perfil elegido en la bandeja sin volver a aplicar su o
   // Un autoguardado que termina después de elegir en la bandeja no vuelve a
   // marcar el perfil anterior ni le pone los ajustes del nuevo.
   await page.evaluate(() => { window.__MASKI_TEST__.holdNextSave = true; });
-  await page.getByRole("button", { name: /^Espejar composición/ }).click();
+  await page.getByRole("button", { name: "Voltear", exact: true }).click();
   await expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseSave)).toBe("function");
   await page.evaluate(() => window.__MASKI_TEST__.selectTrayProfile("profile-zoom"));
-  await expect(profile).toHaveValue("profile-zoom");
+  await expectProfile(page, "profile-zoom");
   await page.evaluate(() => window.__MASKI_TEST__.releaseSave());
   await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-zoom", mode: "color", mirrorComposition: false });
   await page.waitForTimeout(600);
-  await expect(profile).toHaveValue("profile-zoom");
+  await expectProfile(page, "profile-zoom");
   const saves = (await page.evaluate(() => window.__MASKI_TEST__.calls)).filter((call) => call.command === "save_profile").map((call) => call.args.profile);
   expect(saves.filter((saved) => saved.id === "profile-1").every((saved) => saved.mode === "image")).toBe(true);
 });
@@ -813,16 +822,15 @@ test("la ventana sigue al perfil elegido en la bandeja sin volver a aplicar su o
 test("sin webcam se puede iniciar con la fuente veadotube, sin perfil que guardar", async ({ page }) => {
   await mockTauri(page, { withProfile: false, devices: [] });
   await page.goto("/");
-  const start = page.getByRole("button", { name: "Iniciar cámara" });
-  const source = page.getByRole("combobox", { name: "Origen", exact: true });
-  await expect(source).toContainText("No se encontraron cámaras");
-  await expect(source.locator('option[value=""]')).toHaveJSProperty("disabled", true);
+  const start = page.getByRole("button", { name: "Encender" });
+  await openOrigin(page);
+  await expect(page.getByRole("group", { name: "Origen" })).toContainText("Sin webcam");
   await expect(start).toBeDisabled();
-  await source.selectOption("veadotube");
+  await chooseOrigin(page, "veadotube");
   await expect(start).toBeEnabled();
   await start.click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await page.getByRole("button", { name: "Detener cámara" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
+  await page.getByRole("button", { name: "Apagar" }).click();
   await expect(start).toBeEnabled();
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
   expect(calls.filter((call) => call.command === "start_engine").map((call) => call.args)).toEqual([
@@ -837,46 +845,44 @@ test("elegir una webcam en Origen la usa aunque su perfil guarde veadotube; en m
     profiles: [{ id: "profile-2", name: "Avatar 2", cameraPath: "/dev/video2", source: "veadotube" }],
   });
   await page.goto("/");
-  const profile = page.getByRole("combobox", { name: "Perfil" });
-  await expect(profile).toHaveValue("profile-1");
-  const origin = page.getByRole("combobox", { name: "Origen", exact: true });
-  await origin.selectOption("/dev/video2");
-  await expect(profile).toHaveValue("profile-2");
-  await expect(origin).toHaveValue("/dev/video2");
+  await expectProfile(page, "profile-1");
+  await chooseOrigin(page, "/dev/video2");
+  await expectProfile(page, "profile-2");
+  await expectOrigin(page, "/dev/video2");
   expect((await appliedSources(page)).at(-1)).toMatchObject({ source: "camera", cameraPath: "/dev/video2" });
   await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-2", source: "camera" });
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
-  await expect(origin).toBeEnabled();
-  await expect(origin.locator('option[value="/dev/video0"]')).toHaveJSProperty("disabled", true);
-  await expect(origin.locator('option[value="veadotube"]')).toHaveJSProperty("disabled", false);
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
+  await expect(originChoice(page, "/dev/video0")).toBeDisabled();
+  await expect(originChoice(page, "veadotube")).toBeEnabled();
 });
 
 test("los efectos, el perfil y el arranque comparten las mismas opciones", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Perfil" })).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
-  const brightness = page.getByRole("slider", { name: "Brillo de imagen" });
+  await expectProfile(page, "profile-1");
+  await page.getByRole("tab", { name: originTab }).click();
+  const brightness = page.getByRole("slider", { name: "Brillo" });
   await brightness.press("End");
   for (let index = 0; index < 6; index++) await brightness.press("ArrowLeft");
-  await expect(page.getByRole("button", { name: /Fluidez/ })).toContainText("Exposición automática");
-  await page.getByRole("button", { name: /Fluidez/ }).click();
-  await expect(page.getByRole("button", { name: /Fluidez/ })).toContainText("exposición fija");
-  await page.getByRole("button", { name: /^Espejar cámara/ }).click();
-  const webcamBrightness = page.getByRole("combobox", { name: "Brillo de la webcam" });
+  await expect(page.getByRole("switch", { name: "Mantener los FPS con poca luz" })).toContainText("puede bajar los FPS");
+  await page.getByRole("switch", { name: "Mantener los FPS con poca luz" }).click();
+  await expect(page.getByRole("switch", { name: "Mantener los FPS con poca luz" })).toContainText("algo más de ruido");
+  await page.getByRole("switch", { name: "Voltear sólo mi imagen" }).click();
+  const webcamBrightness = page.getByRole("combobox", { name: "Luz de la webcam" });
   await expect(webcamBrightness).toHaveValue("camera");
-  await expect(page.getByRole("slider", { name: "Nivel de brillo de la webcam" })).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: "Nivel de luz de la webcam" })).toHaveCount(0);
   await webcamBrightness.selectOption("manual");
-  const webcamLevel = page.getByRole("slider", { name: "Nivel de brillo de la webcam" });
+  const webcamLevel = page.getByRole("slider", { name: "Nivel de luz de la webcam" });
   await expect(webcamLevel).toHaveValue("50");
   for (let index = 0; index < 4; index++) await webcamLevel.press("ArrowRight");
   await expect.poll(async () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.cameraBrightness)).toBe(70);
   await webcamBrightness.selectOption("auto");
-  await expect(page.getByRole("slider", { name: "Nivel de brillo de la webcam" })).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: "Nivel de luz de la webcam" })).toHaveCount(0);
   await expect(page.getByText("Mide el brillo de la persona", { exact: false })).toBeVisible();
   await page.getByRole("tab", { name: "Recorte", exact: true }).click();
   const quality = page.getByRole("combobox", { name: "Calidad del recorte" });
+  await page.getByRole("button", { name: "Ajuste fino" }).click();
   await expect(quality).toHaveValue("auto");
   await quality.selectOption("detail");
   await expect(page.getByText("Refina los bordes.", { exact: false })).toBeVisible();
@@ -885,8 +891,8 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   const callsBefore = await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length);
   await page.waitForTimeout(1200);
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length)).toBe(callsBefore);
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
   const payloads = await page.evaluate(() => {
     const calls = window.__MASKI_TEST__.calls;
     return { options: calls.filter((call) => call.command === "set_processing_options").at(-1).args.options,
@@ -896,12 +902,13 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
   expect(payloads.options).toMatchObject({ brightness: 120, prioritizeFrameRate: true, mirrorComposition: false, mirrorCamera: true, backgroundId: "bg-0", segmentationQuality: "detail", cameraBrightnessMode: "auto", cameraBrightness: 70 });
   for (const [key, value] of Object.entries(payloads.options)) expect(payloads.profile[key]).toEqual(value);
   expect(payloads.start).toEqual({ cameraPath: "/dev/video0", width: 1280, height: 720, fps: 30, modelId: "rvm-fp32" });
+  await page.getByRole("tab", { name: originTab }).click();
   await expect(page.getByRole("combobox", { name: "Resolución" })).toBeDisabled();
   await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="purple"/></svg>'), width: 640, height: 480 }));
   await expect(page.getByAltText("Vista previa procesada")).toHaveAttribute("src", /data:image/);
   expect(await page.getByAltText("Vista previa procesada").evaluate((image) => getComputedStyle(image).objectFit)).toBe("contain");
-  await page.getByRole("button", { name: "Detener cámara" }).click();
-  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Apagar" }).click();
+  await expect(page.getByRole("button", { name: "Encender" })).toBeEnabled();
   await expect(page.getByAltText("Vista previa procesada")).not.toHaveAttribute("src");
 });
 
@@ -909,17 +916,17 @@ test("los efectos, el perfil y el arranque comparten las mismas opciones", async
 test("inicio y detención pendientes conservan navegación y bloquean solicitudes duplicadas", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Encender" })).toBeEnabled();
   for (const command of ["start_engine", "stop_engine"]) {
     await page.evaluate((command) => { window.__MASKI_TEST__.holdEngine = command; }, command);
-    await page.getByRole("button", { name: command === "start_engine" ? "Iniciar cámara" : "Detener cámara" }).click();
+    await page.getByRole("button", { name: command === "start_engine" ? "Encender" : "Apagar" }).click();
     await expect(page.getByRole("button", { name: "Espera…" })).toBeDisabled();
     await page.getByRole("tab", { name: "Recorte", exact: true }).click();
-    await expect(page.getByRole("combobox", { name: "Modelo de segmentación" })).toBeDisabled();
-    await page.getByRole("tab", { name: "Origen", exact: true }).click();
-    await expect(page.getByRole("tab", { name: "Origen", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("combobox", { name: "Modelo" })).toBeDisabled();
+    await page.getByRole("tab", { name: originTab }).click();
+    await expect(page.getByRole("tab", { name: originTab })).toHaveAttribute("aria-selected", "true");
     await page.evaluate(() => { window.__MASKI_TEST__.holdEngine = null; window.__MASKI_TEST__.releaseEngine(); });
-    await expect(page.getByRole("button", { name: command === "start_engine" ? "Detener cámara" : "Iniciar cámara" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: command === "start_engine" ? "Apagar" : "Encender" })).toBeEnabled();
   }
   const operations = await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => ["start_engine", "stop_engine"].includes(command)).map(({ command }) => command));
   expect(operations).toEqual(["start_engine", "stop_engine"]);
@@ -929,20 +936,18 @@ test("inicio y detención pendientes conservan navegación y bloquean solicitude
 test("los avisos de dispositivos actualizan cámaras sin sondeo periódico", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  const camera = page.getByRole("combobox", { name: "Origen", exact: true });
-  await expect(camera).toHaveValue("/dev/video0");
+  await expectOrigin(page, "/dev/video0");
   await page.evaluate(() => window.__MASKI_TEST__.emit("video-devices-changed", []));
-  await expect(camera).toHaveValue("");
-  await expect(camera.locator("option:checked")).toHaveText("No se encontraron cámaras");
+  await expect(page.getByRole("group", { name: "Origen" })).toContainText("Sin webcam");
   await page.evaluate(() => window.__MASKI_TEST__.emit("video-devices-changed", [{ id: "video2", path: "/dev/video2", name: "Reconectada", isVirtual: false }]));
-  await expect(camera).toHaveValue("/dev/video2");
+  await expectOrigin(page, "/dev/video2");
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter(({ command }) => command === "list_video_devices").length)).toBe(1);
 });
 
 test("muestra el último error y permite exportar diagnóstico", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await page.locator(".diagnostics summary").click();
+  await page.locator(".diagnostics > summary").click();
   await expect(page.getByText("FFmpeg: error de captura de prueba", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Exportar diagnóstico" }).click();
   await expect(page.getByText("Guardado en /tmp/maski-diagnostico-test.json", { exact: true })).toBeVisible();
@@ -951,21 +956,21 @@ test("muestra el último error y permite exportar diagnóstico", async ({ page }
 test("explica cuándo falta exclusive_caps o la cámara virtual de Maski", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await expect(page.locator(".system-footer-statuses")).toContainText("Loopback");
-  await page.locator(".diagnostics summary").click();
+  await expect(page.locator(".diagnostics > summary")).toContainText("Todo listo");
+  await page.locator(".diagnostics > summary").click();
   await expect(page.getByText("Preparar cámara virtual", { exact: true })).not.toBeVisible();
 
   await mockTauri(page, { system: { virtualCameraExclusiveCaps: false } });
   await page.reload();
-  await expect(page.locator(".system-footer-statuses")).toContainText("Sin exclusive_caps");
-  await page.locator(".diagnostics summary").click();
+  await expect(page.locator(".diagnostics > summary")).toContainText("Chrome no verá la cámara");
+  await page.locator(".diagnostics > summary").click();
   await expect(page.getByText("Activar exclusive_caps", { exact: true })).toBeVisible();
   await expect(page.getByText(/\/dev\/video10 no usa exclusive_caps=1: Chrome, Meet y Discord no la mostrarán/)).toBeVisible();
 
   await mockTauri(page, { system: { virtualCameraDevice: null, virtualCameraExclusiveCaps: null } });
   await page.reload();
-  await expect(page.locator(".system-footer-statuses")).toContainText("Sin cámara virtual");
-  await page.locator(".diagnostics summary").click();
+  await expect(page.locator(".diagnostics > summary")).toContainText("Falta la cámara virtual");
+  await page.locator(".diagnostics > summary").click();
   await expect(page.getByText(/v4l2loopback está cargado sin «Maski Virtual Camera»/)).toBeVisible();
 });
 
@@ -978,7 +983,7 @@ test("la descarga muestra progreso de bytes y conserva la navegación", async ({
   const progress = page.getByRole("progressbar", { name: "Progreso de descarga del modelo" });
   await expect(progress).toHaveAttribute("value", "40");
   await expect(progress).toHaveAttribute("max", "100");
-  await page.getByRole("tab", { name: "Origen", exact: true }).click();
+  await page.getByRole("tab", { name: originTab }).click();
   await page.getByRole("tab", { name: "Recorte", exact: true }).click();
   await page.evaluate(() => window.__MASKI_TEST__.emit("model-download-progress", { modelId: "rvm-fp32", downloadedBytes: 100, totalBytes: 100, stage: "verifying" }));
   await expect(page.getByText("Verificando SHA-256…", { exact: true })).toBeVisible();
@@ -991,7 +996,7 @@ test("elegir un modelo sin descargar acepta su licencia y lo descarga", async ({
   await mockTauri(page);
   await page.goto("/");
   await page.getByRole("tab", { name: "Recorte", exact: true }).click();
-  const select = page.getByRole("combobox", { name: "Modelo de segmentación" });
+  const select = page.getByRole("combobox", { name: "Modelo" });
   await expect(select.locator('option[value="rvm-resnet50"]')).toHaveText("RVM ResNet50 · descargar 102.5 MB");
   page.once("dialog", (dialog) => void dialog.dismiss());
   await select.selectOption("rvm-resnet50");
@@ -1022,8 +1027,9 @@ test("la biblioteca carga sin retrasar cámaras, modelos ni perfiles", async ({ 
   await mockTauri(page);
   await page.addInitScript(() => { window.__MASKI_TEST__.holdLibrary = true; });
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: "Origen", exact: true })).toHaveValue("/dev/video0");
+  await expect(page.getByRole("button", { name: "Encender" })).toBeEnabled();
+  await expectOrigin(page, "/dev/video0");
+  await page.getByRole("tab", { name: "Fondo", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Cargando biblioteca y preparando miniaturas…" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Importar imagen o video" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeDisabled();
@@ -1037,11 +1043,11 @@ test("sin perfil elige el primer fondo cuando termina la biblioteca", async ({ p
   await mockTauri(page, { withProfile: false });
   await page.addInitScript(() => { window.__MASKI_TEST__.holdLibrary = true; });
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Iniciar cámara" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Encender" })).toBeEnabled();
   await page.evaluate(() => window.__MASKI_TEST__.releaseLibrary());
   await expect(page.getByRole("button", { name: "Actualizar todo" })).toBeEnabled();
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
-  await expect(page.getByRole("button", { name: "Detener cámara" })).toBeEnabled();
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
   const options = await page.evaluate(() => window.__MASKI_TEST__.calls.findLast(({ command }) => command === "set_processing_options").args.options);
   expect(options.backgroundId).toBe("bg-0");
 });
@@ -1086,7 +1092,7 @@ test("la CSP de producción permite app, assets y vista previa y bloquea imágen
   await page.goto("/");
   await expect(page.locator(".background-tile")).toHaveCount(30);
   await expect.poll(() => page.locator(".background-item img").first().evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
-  await page.getByRole("button", { name: "Iniciar cámara" }).click();
+  await page.getByRole("button", { name: "Encender" }).click();
   await page.evaluate(() => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>'), width: 640, height: 480 }));
   await expect.poll(() => page.locator(".effect-preview").evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
   expect(await page.evaluate(() => window.__CSP_VIOLATIONS__)).toEqual([]);
@@ -1103,6 +1109,8 @@ test("importar un video usa fragmentos, muestra progreso y guarda la variante po
   await page.evaluate(() => { window.__MASKI_TEST__.holdChunk = true; window.__MASKI_TEST__.holdImport = true; });
   await page.locator('input[type="file"]').setInputFiles({ name: "Parque.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(9 * 1024 * 1024, 1) });
   await expect(page.getByRole("button", { name: "Copiando 0 %" })).toBeDisabled();
+  // El fragmento se retiene después de pintar el 0 %.
+  await expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseChunk)).toBe("function");
   await page.evaluate(() => window.__MASKI_TEST__.releaseChunk());
   await expect(page.getByRole("button", { name: "Normalizando 40 %" })).toBeDisabled();
   await page.evaluate(() => window.__MASKI_TEST__.emit("background-import-progress", { uploadId: 99, stage: "normalizing", fraction: 0.9 }));
@@ -1180,48 +1188,36 @@ test("pausa con un segundo fondo y reanuda sin detener el servicio", async ({ pa
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await expect(page.getByRole("button", { name: "Fondo oscuro", exact: true })).toHaveAttribute("aria-pressed", "true");
-  const pause = page.getByRole("button", { name: "Pausar cámara", exact: true });
-  const resume = page.getByRole("button", { name: "Reanudar cámara", exact: true });
-  const dot = page.locator(".preview-badge > span");
-  await expect(pause).toBeDisabled();
-  await expect(pause).toHaveCSS("opacity", "0.5");
-  await expect(pause).toHaveCSS("cursor", "not-allowed");
-  await pause.hover();
-  await expect(pause).toHaveCSS("background-color", "rgb(56, 40, 25)");
-  await expect(dot).toHaveCSS("background-color", "rgb(133, 139, 153)");
+  const pause = page.getByRole("button", { name: "Pausar", exact: true });
+  const resume = page.getByRole("button", { name: "Volver", exact: true });
+  const stage = page.locator(".preview-stage");
+  const badge = page.locator(".preview-badge");
+  // Apagada sólo se puede encender: no hay nada que pausar ni que apagar.
+  await expect(pause).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Apagar", exact: true })).toHaveCount(0);
+  await expect(badge).toHaveText("Apagada");
+  await expect(stage).toHaveClass(/is-off/);
   await page.getByRole("button", { name: "Espera 1", exact: true }).click();
   await expect(page.getByRole("button", { name: "Espera 1", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
-  await expect(dot).toHaveCSS("background-color", "rgb(101, 232, 154)");
-  await expect(pause).toHaveCSS("color", "rgb(255, 192, 120)");
-  await pause.hover();
-  await expect(pause).toHaveCSS("background-color", "rgb(75, 50, 28)");
+  await page.getByRole("button", { name: "Encender", exact: true }).click();
+  await expect(badge).toHaveText("En vivo");
+  await expect(stage).toHaveClass(/is-live/);
   await page.keyboard.press("Tab");
   await pause.focus();
-  await expect(pause).toHaveCSS("outline-color", "rgb(244, 166, 69)");
   await expect(pause).toHaveCSS("outline-style", "solid");
   await pause.click();
-  await expect(page.getByText("EN ESPERA · SEÑAL ACTIVA", { exact: true })).toBeVisible();
-  await expect(dot).toHaveCSS("background-color", "rgb(244, 166, 69)");
-  await expect(resume).toHaveAttribute("aria-pressed", "true");
-  await expect(resume).toHaveCSS("color", "rgb(131, 229, 170)");
-  await resume.hover();
-  await expect(resume).toHaveCSS("background-color", "rgb(28, 62, 44)");
-  await page.keyboard.press("Tab");
-  await resume.focus();
-  await expect(resume).toHaveCSS("outline-color", "rgb(67, 218, 126)");
-  await expect(resume).toHaveCSS("outline-style", "solid");
-  await expect(page.getByRole("button", { name: "Detener cámara", exact: true })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Detener cámara", exact: true })).toHaveCSS("background-color", "rgb(206, 76, 98)");
+  await expect(badge).toHaveText("En pausa");
+  await expect(stage).toHaveClass(/is-paused/);
+  await expect(page.getByText("Estás en pausa", { exact: true })).toBeVisible();
+  await expect(resume).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Apagar", exact: true })).toBeEnabled();
   await assertWindowFits(page);
-  await page.screenshot({ path: "/tmp/maski-standby-ui.png" });
-  await page.getByRole("button", { name: "Reanudar cámara", exact: true }).click();
-  await expect(page.getByText("EFECTOS NATIVOS ACTIVOS", { exact: true })).toBeVisible();
-  await expect(dot).toHaveCSS("background-color", "rgb(101, 232, 154)");
-  await expect(pause).toHaveCSS("color", "rgb(255, 192, 120)");
-  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await resume.click();
+  await expect(badge).toHaveText("En vivo");
+  await expect(pause).toBeEnabled();
+  await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
   expect(calls.filter((call) => call.command === "start_engine")).toHaveLength(1);
@@ -1233,7 +1229,7 @@ test("pausa con un segundo fondo y reanuda sin detener el servicio", async ({ pa
 test("importa un video de espera sin cambiar el fondo habitual y sincroniza la pausa del tray", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
   await expect(page.getByTitle("Parque", { exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -1245,30 +1241,28 @@ test("importa un video de espera sin cambiar el fondo habitual y sincroniza la p
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.standbyBackgroundId)).toBe(null);
   await page.getByTitle("Parque", { exact: true }).click();
   await expect(page.getByLabel("Calidad del video")).toHaveValue("original");
-  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
   // El video se importó en la biblioteca de espera y no aparece en la habitual.
   await expect(page.getByTitle("Parque", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => window.__MASKI_TEST__.calls.find(({ command }) => command === "import_background_video").args.library)).toBe("standby");
-  await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
+  await page.getByRole("button", { name: "Encender", exact: true }).click();
   await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
     state: "running", standby: true, selectedCamera: "/dev/video0", virtualCamera: "/dev/video10",
     cameraConnected: true, consumerConnected: true, fps: 30, latency: {}, backend: "RVM CUDA", message: "En espera",
   }));
-  await expect(page.getByRole("button", { name: "Reanudar cámara", exact: true })).toBeEnabled();
-  await expect(page.getByText("EN ESPERA · SEÑAL ACTIVA", { exact: true })).toBeVisible();
-  await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(244, 166, 69)");
-  await expect(page.getByRole("button", { name: "Reanudar cámara", exact: true })).toHaveCSS("color", "rgb(131, 229, 170)");
+  await expect(page.getByRole("button", { name: "Volver", exact: true })).toBeEnabled();
+  await expect(page.locator(".preview-badge")).toHaveText("En pausa");
+  await expect(page.locator(".preview-badge")).toHaveText("En pausa");
   await page.evaluate(() => window.__MASKI_TEST__.emit("engine-status-changed", {
     state: "running", standby: false, selectedCamera: "/dev/video0", virtualCamera: "/dev/video10",
     cameraConnected: true, consumerConnected: true, fps: 30, latency: {}, backend: "RVM CUDA", message: "Cámara reanudada",
   }));
-  await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toHaveCSS("color", "rgb(255, 192, 120)");
-  await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(101, 232, 154)");
-  await page.getByRole("button", { name: "Detener cámara", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Pausar cámara", exact: true })).toBeDisabled();
-  await expect(page.locator(".preview-badge > span")).toHaveCSS("background-color", "rgb(133, 139, 153)");
+  await expect(page.getByRole("button", { name: "Pausar", exact: true })).toBeEnabled();
+  await expect(page.locator(".preview-badge")).toHaveText("En vivo");
+  await page.getByRole("button", { name: "Apagar", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Pausar", exact: true })).toHaveCount(0);
+  await expect(page.locator(".preview-badge")).toHaveText("Apagada");
 });
 
 test("cada pestaña de Fondo muestra, importa y borra sólo en su biblioteca", async ({ page }) => {
@@ -1277,7 +1271,7 @@ test("cada pestaña de Fondo muestra, importa y borra sólo en su biblioteca", a
   await page.goto("/");
   await expect(page.locator(".background-tile")).toHaveCount(30);
   await expect(page.getByRole("button", { name: "Espera 0", exact: true })).toHaveCount(0);
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   // «Fondo oscuro» y los tres de espera, sin los habituales.
   await expect(page.locator(".background-tile")).toHaveCount(4);
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveCount(0);
@@ -1287,7 +1281,7 @@ test("cada pestaña de Fondo muestra, importa y borra sólo en su biblioteca", a
   await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles(file);
   await expect(imported).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(imported).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
   // El mismo archivo en Habitual es otra copia; el mock devuelve el mismo id.
@@ -1300,12 +1294,12 @@ test("cada pestaña de Fondo muestra, importa y borra sólo en su biblioteca", a
   await page.getByRole("button", { name: "Eliminar Fondo año", exact: true }).click();
   await expect(imported).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await expect(imported).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Eliminar Fondo año", exact: true }).click();
   await expect(imported).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Fondo oscuro", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(page.getByRole("button", { name: "Fondo 0", exact: true })).toHaveAttribute("aria-pressed", "true");
   const calls = await page.evaluate(() => window.__MASKI_TEST__.calls);
   expect(calls.filter(({ command }) => command === "list_background_images").map(({ args }) => args.library).sort()).toEqual(["background", "standby"]);
@@ -1323,7 +1317,7 @@ test("un fondo de espera que no está en su biblioteca se trata como inexistente
   await page.addInitScript(() => { window.__MASKI_TEST__.missingStandby = "bg-3"; });
   await page.goto("/");
   await expect(page.getByRole("alert")).toHaveText("No se pudo abrir el fondo: No existe el archivo o el directorio (os error 2)");
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
   await expect(page.locator(".background-tile")).toHaveCount(4);
   await expect(page.locator('.background-item[aria-pressed="true"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Espera 0", exact: true }).click();
@@ -1334,7 +1328,7 @@ test("un fondo de espera que no está en su biblioteca se trata como inexistente
 test("la vista previa conserva el frame anterior hasta decodificar el siguiente y descarta cargas ocultas", async ({ page }) => {
   await mockTauri(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Iniciar cámara", exact: true }).click();
+  await page.getByRole("button", { name: "Encender", exact: true }).click();
   const image = page.locator(".effect-preview");
   const frame = (color) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="${color}"/></svg>`);
   const first = frame("red");
@@ -1354,7 +1348,7 @@ test("la vista previa conserva el frame anterior hasta decodificar el siguiente 
     };
     window.__MASKI_TEST__.holdPreview = true;
   });
-  await page.getByRole("button", { name: "Pausar cámara", exact: true }).click();
+  await page.getByRole("button", { name: "Pausar", exact: true }).click();
   await page.evaluate((dataUrl) => window.__MASKI_TEST__.emit("native-preview-frame", { dataUrl, width: 640, height: 480 }), second);
   await expect(image).toHaveAttribute("src", first);
   await page.evaluate(() => window.__MASKI_TEST__.releasePreview());
@@ -1384,10 +1378,10 @@ test("los subpaneles conservan calidad y espejo independientes con opciones visi
   await page.setViewportSize({ width: 960, height: 640 });
   await mockTauri(page);
   await page.goto("/");
-  await page.getByRole("tab", { name: "En espera", exact: true }).click();
-  const mirror = page.getByRole("button", { name: /^Espejar fondo/ });
-  await expect(mirror).toBeDisabled();
-  await expect(mirror).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: /^Cuando pausas/ }).click();
+  const mirror = page.getByRole("button", { name: "Voltear fondo" });
+  // «Fondo oscuro» no se puede voltear.
+  await expect(mirror).toHaveCount(0);
   await page.getByRole("button", { name: "Importar fondo de espera", exact: true }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "espera.mp4", mimeType: "video/mp4", buffer: Buffer.from("mock video") });
   const quality = page.getByLabel("Calidad del video");
@@ -1402,7 +1396,7 @@ test("los subpaneles conservan calidad y espejo independientes con opciones visi
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.standbyVideoResolution)).toBe("720");
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.mirrorStandbyBackground)).toBe(true);
   await page.screenshot({ path: "/tmp/maski-background-subtabs.png" });
-  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(mirror).toHaveAttribute("aria-pressed", "false");
   await mirror.click();
   // El video de espera no está en Habitual: se importa otra copia.
@@ -1414,15 +1408,15 @@ test("los subpaneles conservan calidad y espejo independientes con opciones visi
   await assertBackgroundPanelFits(page);
   await quality.selectOption("1080");
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.videoResolution)).toBe("1080");
-  await page.getByRole("tab", { name: "Habitual", exact: true }).focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: "En espera", exact: true })).toBeFocused();
+  await page.getByRole("button", { name: /^Cuando pausas/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /^Cuando pausas/ })).toHaveAttribute("aria-expanded", "true");
   await expect(quality).toHaveValue("720");
   await expect(mirror).toHaveAttribute("aria-pressed", "true");
   await mirror.click();
   await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile)).toMatchObject({ mirrorBackground: true, mirrorStandbyBackground: false });
   await assertBackgroundPanelFits(page);
-  await page.getByRole("tab", { name: "Habitual", exact: true }).click();
+  await page.getByRole("button", { name: /^En vivo/ }).click();
   await expect(quality).toHaveValue("1080");
   await expect(mirror).toHaveAttribute("aria-pressed", "true");
   await assertBackgroundPanelFits(page);
@@ -1430,4 +1424,63 @@ test("los subpaneles conservan calidad y espejo independientes con opciones visi
   expect(calls.filter((call) => call.command === "set_processing_options").at(-1).args.options).toMatchObject({ mirrorBackground: true, mirrorStandbyBackground: false });
   expect(calls.some((call) => call.command === "start_engine" || call.command === "set_standby")).toBe(false);
   await assertWindowFits(page);
+});
+
+test("la letra incluida se carga y ningún texto baja de 13 px", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await mockTauri(page);
+  await page.goto("/");
+  await expect(page.locator(".background-tile")).toHaveCount(30);
+  expect(await page.evaluate(async () => (await document.fonts.load('14px "Figtree Variable"')).length)).toBeGreaterThan(0);
+  await page.locator(".diagnostics > summary").click();
+  for (const name of ["Fondo", "Recorte", "Cámara"]) {
+    await page.getByRole("tab", { name, exact: true }).click();
+    const smallest = await page.evaluate(() => Math.min(...[...document.querySelectorAll("body *")]
+      .filter((element) => element.getClientRects().length && [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()))
+      .map((element) => parseFloat(getComputedStyle(element).fontSize))));
+    expect(smallest).toBeGreaterThanOrEqual(13);
+  }
+});
+
+test("el tema se elige en Configuración y se recuerda", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Configuración", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Oscuro" })).toBeChecked();
+  await page.getByText("Claro", { exact: true }).click();
+  await expect(root).toHaveAttribute("data-theme", "light");
+  await expect(page.locator(".app-shell")).toHaveCSS("background-color", "rgb(233, 232, 239)");
+  await page.reload();
+  await expect(root).toHaveAttribute("data-theme", "light");
+});
+
+test("el recorte se ajusta por síntoma y el ajuste fino muestra los valores", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Recorte", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Se ve bien/ })).toHaveAttribute("aria-pressed", "true");
+  const flicker = page.getByRole("button", { name: /^El borde parpadea/ });
+  await flicker.click();
+  await expect(flicker).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ detectionSensitivity: 65, edgeSoftness: 50, temporalSmoothing: 85 });
+  await page.getByRole("button", { name: "Ajuste fino" }).click();
+  await expect(page.getByRole("slider", { name: "Estabilidad" })).toHaveValue("85");
+  // Un valor propio ya no corresponde a ningún síntoma.
+  await page.getByRole("slider", { name: "Estabilidad" }).press("ArrowLeft");
+  await expect(page.getByRole("group", { name: "Ajuste del contorno" }).locator('[aria-pressed="true"]')).toHaveCount(0);
+});
+
+test("un perfil con el antiguo modo Recorte aparece como color negro sin reescribirlo", async ({ page }) => {
+  await mockTauri(page, { profile: { mode: "transparent" } });
+  await page.goto("/");
+  await expectProfile(page, "profile-1");
+  await expect(page.getByRole("button", { name: "Color", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Negro", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ mode: "transparent" });
+  await page.getByRole("button", { name: "Verde", exact: true }).click();
+  await expect.poll(() => savedProfile(page)).toMatchObject({ mode: "color", color: "#2f7d6b" });
+  await page.getByRole("button", { name: "Fondo 3", exact: true }).click();
+  await expect.poll(() => savedProfile(page)).toMatchObject({ mode: "image", backgroundId: "bg-3" });
 });
