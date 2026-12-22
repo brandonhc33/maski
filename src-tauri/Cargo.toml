@@ -34,6 +34,7 @@ pipewire = { version = "=0.10.1", features = ["v0_3_34"] }
 ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 nix = { version = "0.30", features = ["event", "poll"] }
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.4"

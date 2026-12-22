@@ -1822,6 +1822,12 @@ elegir en Recorte un modelo sin descargar pide su licencia y lo descarga.
 Un `model.json` que apunte a un modelo retirado del registro deja de
 considerarse activo y la interfaz elige otro disponible.
 
+### 6.4 — MediaPipe de vuelta y Longpipe (22-12-2026)
+
+A petición del usuario se ofrecen los dos como opcionales, con RVM FP32 como
+predeterminado. Comparación y límites en `MODELS.md`. Falta probarlos con la
+webcam y CUDA, en especial MediaPipe con el perfil que falló en 6.3.
+
 Fuentes: [MediaPipe Selfie (Qualcomm AI Hub)](https://huggingface.co/qualcomm/MediaPipe-Selfie-Segmentation),
 [rendimiento MediaPipe](https://www.forasoft.com/learn/ai-for-video-engineering/articles-ai/mediapipe-selfie-segmentation-webgpu-background-blur),
 [MatAnyone 2](https://github.com/pq-yang/MatAnyone2),

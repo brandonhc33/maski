@@ -11,6 +11,8 @@
 - `image` y `rayon` para composición paralela.
 - `fast_image_resize` 6.1 para escalado SIMD de desenfoque, fondos, vista previa
   y preproceso de inferencia.
+- `zip` 8.6 sólo con `deflate-flate2` para extraer MediaPipe Selfie, que se
+  publica como ZIP.
 - `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
 - `libloading` 0.9 (ISC) para cargar EGL/GLES sólo al usar la fuente
   veadotube.

@@ -60,6 +60,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
   Zen, Discord, Zoom, OBS o la que use la cámara) que lo activan al abrirla.
   Meet o Teams en el navegador cuentan como el navegador. Al cerrarla, el perfil
   se queda puesto, y sólo cambia entre perfiles de la misma webcam.
+- Modelos opcionales en Recorte: Longpipe (MIT) y MediaPipe Selfie (Apache-2.0),
+  además de RVM. Comparación en `docs/MODELS.md`.
 - Modo mini: una ventana de 380×460 con la vista previa, la pausa y cuatro
   fondos. Pide quedar siempre encima; en Wayland lo decide el escritorio.
 - Guía de primer uso: crear la cámara virtual, descargar el modelo y elegir el

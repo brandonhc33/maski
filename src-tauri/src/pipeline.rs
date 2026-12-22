@@ -524,7 +524,7 @@ enum RecurrentState {
     F16(RecurrentTensors<f16>),
 }
 
-fn rvm_session_builder() -> Result<SessionBuilder, String> {
+fn session_builder() -> Result<SessionBuilder, String> {
     // Limita la competencia con rayon a cuatro hilos y, en máquinas pequeñas,
     // a la mitad de los procesadores. Incluye las sesiones que se solapan
     // mientras se carga un modelo para sustituirlo en vivo.
@@ -539,6 +539,44 @@ fn rvm_session_builder() -> Result<SessionBuilder, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Prepara el motor en CUDA si se prefiere y, si falla, en CPU. `build` recibe
+/// la sesión y si corre en CUDA; devuelve también el nombre del backend.
+fn with_backend<T>(
+    path: &Path,
+    prefer_cuda: bool,
+    build: impl Fn(Session, bool) -> Result<T, String>,
+) -> Result<(T, String), String> {
+    let on_cpu = || {
+        session_builder()
+            .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
+            .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))
+            .and_then(|session| build(session, false))
+    };
+    if !prefer_cuda {
+        return Ok((on_cpu()?, "ONNX Runtime · CPU".to_string()));
+    }
+    let on_cuda = || {
+        let mut builder = session_builder()?
+            .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
+            .map_err(|error| error.to_string())?;
+        build(builder.commit_from_file(path).map_err(ort_error)?, true)
+    };
+    match on_cuda() {
+        Ok(engine) => Ok((engine, "ONNX Runtime · CUDA".to_string())),
+        Err(cuda_error) => {
+            let engine = on_cpu().map_err(|cpu_error| {
+                format!(
+                    "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
+                )
+            })?;
+            Ok((
+                engine,
+                "ONNX Runtime · CPU (CUDA no disponible)".to_string(),
+            ))
+        }
+    }
+}
+
 pub struct LoadedModel {
     pub(crate) segmenter: Box<dyn SegmentationEngine>,
     pub descriptor: ModelDescriptor,
@@ -551,9 +589,16 @@ impl LoadedModel {
         path: &Path,
         prefer_cuda: bool,
     ) -> Result<Self, String> {
-        let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
+        let (segmenter, backend): (Box<dyn SegmentationEngine>, String) =
+            if descriptor.family == "rvm" {
+                let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
+                (Box::new(segmenter), backend)
+            } else {
+                let (segmenter, backend) = FrameSegmenter::load(&descriptor, path, prefer_cuda)?;
+                (Box::new(segmenter), backend)
+            };
         Ok(Self {
-            segmenter: Box::new(segmenter),
+            segmenter,
             descriptor,
             backend,
         })
@@ -596,39 +641,9 @@ impl RvmSegmenter {
             return Err("Este modelo FP16 requiere CUDA Toolkit, cuBLAS y cuDNN; usa la variante FP32 en CPU".into());
         }
         let fp16 = descriptor.precision == "fp16";
-        if prefer_cuda {
-            let cuda_session = (|| -> Result<RvmSegmenter, String> {
-                let builder = rvm_session_builder()?;
-                let mut builder = builder
-                    .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
-                    .map_err(|error| error.to_string())?;
-                let session = builder.commit_from_file(path).map_err(ort_error)?;
-                RvmSegmenter::new(session, fp16, true)
-            })();
-            match cuda_session {
-                Ok(segmenter) => Ok((segmenter, "ONNX Runtime · CUDA".to_string())),
-                Err(cuda_error) => {
-                    let session = rvm_session_builder()
-                        .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-                        .and_then(|session| RvmSegmenter::new(session, fp16, false))
-                        .map_err(|cpu_error| format!(
-                            "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
-                        ))?;
-                    Ok((
-                        session,
-                        "ONNX Runtime · CPU (CUDA no disponible)".to_string(),
-                    ))
-                }
-            }
-        } else {
-            let session = rvm_session_builder()
-                .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-                .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
-            Ok((
-                RvmSegmenter::new(session, fp16, false)?,
-                "ONNX Runtime · CPU".to_string(),
-            ))
-        }
+        with_backend(path, prefer_cuda, |session, cuda| {
+            RvmSegmenter::new(session, fp16, cuda)
+        })
     }
 
     fn new(session: Session, fp16: bool, cuda: bool) -> Result<Self, String> {
@@ -716,6 +731,97 @@ impl SegmentationEngine for RvmSegmenter {
             RecurrentState::F16(state) => state.reset(),
         }
     }
+}
+
+/// Hasta este tamaño la CPU tarda pocos milisegundos: no vale la pena cargar CUDA.
+const CPU_ONLY_PIXELS: usize = 256 * 256;
+
+/// Modelos por frame de tamaño fijo y sin estado (MediaPipe Selfie, Longpipe),
+/// guiados por el contrato de su familia.
+struct FrameSegmenter {
+    session: Session,
+    family: models::FamilySpec,
+    size: InputSize,
+    configured: bool,
+}
+
+impl FrameSegmenter {
+    fn load(
+        descriptor: &ModelDescriptor,
+        path: &Path,
+        prefer_cuda: bool,
+    ) -> Result<(Self, String), String> {
+        let family = models::family(&descriptor.family)?;
+        family.check_supported()?;
+        let [width, height] = descriptor
+            .fixed_input
+            .ok_or_else(|| format!("{} no declara un tamaño de entrada fijo", descriptor.name))?;
+        if !family.recurrent.is_empty() || !family.parameters.is_empty() {
+            return Err(format!("{} necesita un motor propio", family.name));
+        }
+        let size = InputSize { width, height };
+        with_backend(
+            path,
+            prefer_cuda && size.pixels() > CPU_ONLY_PIXELS,
+            |session, _| {
+                family.check_session(
+                    session.inputs().iter().map(|input| input.name()),
+                    session.outputs().iter().map(|output| output.name()),
+                )?;
+                Ok(Self {
+                    session,
+                    family: family.clone(),
+                    size,
+                    configured: false,
+                })
+            },
+        )
+    }
+}
+
+impl SegmentationEngine for FrameSegmenter {
+    fn name(&self) -> &str {
+        &self.family.name
+    }
+
+    /// El tamaño es fijo: la calidad del perfil no cambia la entrada.
+    fn configure(&mut self, _quality: SegmentationQuality, _: u32, _: u32) -> (InputSize, bool) {
+        let changed = !self.configured;
+        self.configured = true;
+        (self.size, changed)
+    }
+
+    fn segment(&mut self, rgb_planar: Vec<f32>) -> Result<AlphaMap, MaskiError> {
+        let InputSize { width, height } = self.size;
+        if rgb_planar.len() != width * height * 3 {
+            return Err(MaskiError::InvalidBuffer {
+                actual: rgb_planar.len(),
+                expected: width * height * 3,
+            });
+        }
+        let processing = |error: ort::Error| MaskiError::Processing(error.to_string());
+        let image = Tensor::from_array(([1, 3, height, width], rgb_planar)).map_err(processing)?;
+        let outputs = self
+            .session
+            .run(ort::inputs! { self.family.image.name.as_str() => image })
+            .map_err(processing)?;
+        let (shape, values) = outputs
+            .get(&self.family.alpha.name)
+            .ok_or_else(|| MaskiError::Processing(format!("falta {}", self.family.alpha.name)))?
+            .try_extract_tensor::<f32>()
+            .map_err(processing)?;
+        match shape.as_ref() {
+            [1, 1, height, width] if *height > 0 && *width > 0 => {
+                AlphaMap::new(values.to_vec(), *width as usize, *height as usize)
+            }
+            other => Err(MaskiError::Processing(format!(
+                "{} entregó una máscara con forma inesperada {other:?}",
+                self.family.name
+            ))),
+        }
+    }
+
+    fn reset(&mut self) {}
 }
 
 fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
@@ -1543,6 +1649,88 @@ mod tests {
                 |value| value,
                 |value| value,
             );
+        }
+    }
+
+    #[test]
+    fn loads_available_frame_models_and_segments_without_state() {
+        for (id, size) in [
+            ("mediapipe-selfie-fp32", (256, 256)),
+            ("longpipe-medium-fp32", (512, 320)),
+            ("longpipe-large-fp32", (640, 400)),
+            ("longpipe-xl-fp32", (1280, 768)),
+        ] {
+            let descriptor = models::descriptor(id).unwrap();
+            assert_eq!(descriptor.fixed_input, Some([size.0, size.1]), "{id}");
+            let Ok(path) = models::model_path(id) else {
+                continue;
+            };
+            let loaded = LoadedModel::load(descriptor, &path, false).unwrap();
+            assert_eq!(loaded.backend, "ONNX Runtime · CPU");
+            let mut engine = loaded.segmenter;
+            // Ni la calidad del perfil ni la captura cambian la entrada.
+            let (input, changed) = engine.configure(SegmentationQuality::Detail, 1280, 720);
+            assert_eq!(((input.width, input.height), changed), (size, true));
+            assert!(
+                !engine
+                    .configure(SegmentationQuality::Performance, 640, 480)
+                    .1
+            );
+            let source: Vec<f32> = (0..input.pixels() * 3)
+                .map(|index| (index % 97) as f32 / 96.0)
+                .collect();
+            let alpha = engine.segment(source.clone()).unwrap();
+            assert_eq!((alpha.width, alpha.height), size);
+            assert!(alpha.values.iter().all(|value| (0.0..=1.0).contains(value)));
+            assert!(engine.segment(vec![0.0; 3]).is_err());
+            // Sin memoria temporal: el mismo frame produce la misma máscara.
+            assert_eq!(engine.segment(source).unwrap(), alpha);
+            // Un archivo de otra familia falla al cargar, antes del primer frame.
+            let rvm = models::descriptor("rvm-mobilenetv3-fp32").unwrap();
+            let error = LoadedModel::load(rvm, &path, false).err().unwrap();
+            assert!(error.contains("no corresponde"), "{error}");
+        }
+    }
+
+    /// Un frame de webcam (RGB crudo de 1280×720) en `MASKI_PORTRAIT_RGB`: la
+    /// persona debe quedar en la máscara también con los tres ajustes al máximo.
+    #[test]
+    #[ignore = "requiere MASKI_PORTRAIT_RGB y los modelos descargados"]
+    fn every_model_keeps_the_person_with_extreme_settings() {
+        let rgb = std::fs::read(std::env::var("MASKI_PORTRAIT_RGB").unwrap()).unwrap();
+        assert_eq!(rgb.len(), 1280 * 720 * 3);
+        for model in models::registry().unwrap() {
+            let (true, Ok(path)) = (model.compatible, models::model_path(&model.id)) else {
+                continue;
+            };
+            let id = model.id.clone();
+            let mut engine = LoadedModel::load(model, &path, false).unwrap().segmenter;
+            let (input, _) = engine.configure(SegmentationQuality::Auto, 1280, 720);
+            let mut planar = vec![0.0; input.pixels() * 3];
+            for y in 0..input.height {
+                for x in 0..input.width {
+                    let at = (y * 720 / input.height * 1280 + x * 1280 / input.width) * 3;
+                    for channel in 0..3 {
+                        planar[channel * input.pixels() + y * input.width + x] =
+                            f32::from(rgb[at + channel]) / 255.0;
+                    }
+                }
+            }
+            for (sensitivity, softness) in [(65, 40), (100, 100)] {
+                let mut smoother = TemporalMaskSmoother::default();
+                let mut covered = 0.0;
+                for _ in 0..30 {
+                    let alpha = engine.segment(planar.clone()).unwrap();
+                    let mask = smoother.smooth(process_alpha(alpha, sensitivity, softness), 100);
+                    covered = mask.alpha.iter().filter(|alpha| **alpha > 200).count() as f64
+                        / mask.alpha.len() as f64;
+                }
+                eprintln!(
+                    "{id} {sensitivity}/{softness}: {:.1} % opaco",
+                    covered * 100.0
+                );
+                assert!((0.05..0.95).contains(&covered), "{id}: {covered}");
+            }
         }
     }
 

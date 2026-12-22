@@ -24,6 +24,7 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
   const { models, modelSwitching, modelDownloading, modelError, downloadProgress, downloadableModel, changeModel, downloadAvailableModel } = runtime;
   const activeModel = models.find((model) => model.id === camera.modelId);
   const quality = qualityOptions.find((option) => option.value === options.segmentationQuality) ?? qualityOptions[0];
+  const fixedInput = activeModel?.fixedInput;
   const [fineOpen, setFineOpen] = useState(false);
   return <section className="panel-section">
     <div className="section-title"><h2>¿Cómo se ve tu contorno?</h2><p className="field-help">Elige lo que te pasa y Maski mueve los ajustes por ti.</p></div>
@@ -41,11 +42,11 @@ export function SegmentationTab({ profiles, runtime }: { profiles: ProfilesContr
       <ControlSlider label="Estabilidad" value={options.temporalSmoothing} onChange={(temporalSmoothing) => updateOptions({ temporalSmoothing })}
         help="Reduce el parpadeo; con valores altos sigue más lento tus movimientos." />
       <label htmlFor="segmentation-quality">Calidad del recorte
-        <select id="segmentation-quality" value={quality.value} aria-describedby="segmentation-quality-help"
+        <select id="segmentation-quality" value={quality.value} aria-describedby="segmentation-quality-help" disabled={Boolean(fixedInput)}
           onChange={(event) => updateOptions({ segmentationQuality: event.target.value as SegmentationQuality })}>
           {qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
-        <small id="segmentation-quality-help">{quality.help}</small>
+        <small id="segmentation-quality-help">{fixedInput ? `${activeModel?.name} usa siempre ${fixedInput[0]}×${fixedInput[1]}; la calidad sólo cambia los modelos RVM.` : quality.help}</small>
       </label>
     </div>}
     <div className="model-selector">

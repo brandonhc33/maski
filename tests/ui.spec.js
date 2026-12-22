@@ -45,6 +45,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
       : { version: 4, profiles: [], activeProfileIds: {}, lastProfileId: null };
     const model = { id: "rvm-fp32", name: "RVM FP32", family: "rvm", variant: "mobilenetv3", precision: "fp32", file: "rvm.onnx", sizeBytes: 100, sha256: "test", license: "GPL-3.0", source: "test", downloadUrl: "test", recommendedFor: "CPU y CUDA", available: modelAvailable, active: true, compatible: true, unavailableReason: null };
     const resnet = { ...model, id: "rvm-resnet50", name: "RVM ResNet50", variant: "resnet50", sizeBytes: 107479165, available: false, active: false };
+    const longpipe = { ...resnet, id: "longpipe-large", name: "Longpipe Large", family: "longpipe", sizeBytes: 14209298, license: "MIT", fixedInput: [640, 400] };
     const system = { platform: "Linux", v4l2loopbackLoaded: true, virtualCameraDevice: "/dev/video10", virtualCameraExclusiveCaps: true, cudaAvailable: true, modelAvailable, modelPath: "rvm.onnx", activeModelId: "rvm-fp32", ...systemOverrides };
     // Detenido, Rust deja la cámara virtual en reposo con la imagen de espera.
     const resting = "Motor detenido · la cámara virtual muestra la imagen de espera";
@@ -106,9 +107,9 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             }
             window.__MASKI_TEST__.emit("model-download-progress", { modelId: args.modelId, downloadedBytes: 40, totalBytes: 100, stage: "downloading" });
             await new Promise((resolve) => { window.__MASKI_TEST__.releaseDownload = resolve; });
-            if (args.modelId === resnet.id) {
-              resnet.available = true;
-              return resnet;
+            for (const other of [resnet, longpipe]) if (args.modelId === other.id) {
+              other.available = true;
+              return other;
             }
             model.available = true;
             system.modelAvailable = true;
@@ -164,7 +165,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             ] };
           }
           case "delete_background_image": if (!libraries.includes(args.library)) throw "La biblioteca de fondos no es válida"; return;
-          case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet];
+          case "list_models": return [model, { ...model, id: "rvm-fp16", name: "RVM FP16", precision: "fp16", active: false }, resnet, longpipe];
           case "get_preferences": return store;
           // Como Rust: sólo hay frame para quien lo está esperando.
           case "next_preview_frame": return new Promise((resolve) => { window.__MASKI_TEST__.previewWaiting = (bytes) => { window.__MASKI_TEST__.previewWaiting = null; resolve(bytes); }; });
@@ -1639,4 +1640,23 @@ test("la guía se puede saltar y no sale si no falta nada", async ({ page, conte
   await other.goto("/");
   await expect(other.getByRole("button", { name: "Encender" })).toBeEnabled();
   await expect(other.getByText("Tu cámara, sin distracciones")).toHaveCount(0);
+});
+
+test("un modelo de entrada fija se descarga con su licencia y bloquea la calidad", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Recorte", exact: true }).click();
+  await page.getByRole("button", { name: "Ajuste fino" }).click();
+  const quality = page.locator("#segmentation-quality");
+  await expect(quality).toBeEnabled();
+  let license = "";
+  page.once("dialog", (dialog) => { license = dialog.message(); void dialog.accept(); });
+  const select = page.locator(".model-selector select");
+  await select.selectOption("longpipe-large");
+  await expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseDownload)).toBe("function");
+  await page.evaluate(() => window.__MASKI_TEST__.releaseDownload());
+  await expect(select).toHaveValue("longpipe-large");
+  expect(license).toContain("licencia MIT");
+  await expect(quality).toBeDisabled();
+  await expect(page.getByText("Longpipe Large usa siempre 640×400; la calidad sólo cambia los modelos RVM.")).toBeVisible();
 });

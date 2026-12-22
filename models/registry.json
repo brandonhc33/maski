@@ -50,6 +50,58 @@
       "ignoredOutputs": [
         "fgr"
       ]
+    },
+    "mediapipe-selfie": {
+      "name": "MediaPipe Selfie Segmentation",
+      "description": "Segmentación por frame sin memoria temporal. Entrada cuadrada fija de 256×256: el frame se escala sin conservar la proporción, como en el grafo de MediaPipe, y la máscara vuelve al tamaño de la captura. mask es la probabilidad sigmoide de persona.",
+      "image": {
+        "name": "image",
+        "layout": "NCHW",
+        "channels": "RGB",
+        "range": [
+          0,
+          1
+        ],
+        "elementType": "float32",
+        "fixedSize": [
+          256,
+          256
+        ]
+      },
+      "parameters": [],
+      "recurrent": [],
+      "alpha": {
+        "name": "mask",
+        "range": [
+          0,
+          1
+        ]
+      },
+      "ignoredOutputs": []
+    },
+    "longpipe": {
+      "name": "Longpipe",
+      "description": "Matting por frame sin memoria temporal en el grafo. Cada variante tiene su tamaño horizontal fijo (fixedInput del modelo): el frame se escala sin conservar la proporción, como documenta Longpipe. alpha ya es 0..1.",
+      "image": {
+        "name": "rgb",
+        "layout": "NCHW",
+        "channels": "RGB",
+        "range": [
+          0,
+          1
+        ],
+        "elementType": "float32"
+      },
+      "parameters": [],
+      "recurrent": [],
+      "alpha": {
+        "name": "alpha",
+        "range": [
+          0,
+          1
+        ]
+      },
+      "ignoredOutputs": []
     }
   },
   "models": [
@@ -108,6 +160,90 @@
       "source": "PeterL1n/RobustVideoMatting v1.0.0",
       "downloadUrl": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp16.onnx",
       "recommendedFor": "NVIDIA CUDA / mayor calidad"
+    },
+    {
+      "id": "mediapipe-selfie-fp32",
+      "name": "MediaPipe Selfie",
+      "family": "mediapipe-selfie",
+      "variant": "square-256",
+      "precision": "fp32",
+      "file": "mediapipe_selfie.onnx",
+      "sizeBytes": 278122,
+      "sha256": "11a27ef3ad6aeb239b45fa4d0b1c89fa0d91e2dae4134091b98dfc1fa0b67f6b",
+      "license": "Apache-2.0",
+      "source": "Google MediaPipe Selfie Segmentation · exportación ONNX de Qualcomm AI Hub Models v0.64.0",
+      "downloadUrl": "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/mediapipe_selfie/releases/v0.64.0/mediapipe_selfie-onnx-float.zip",
+      "recommendedFor": "Bajo consumo en CPU · licencia Apache-2.0",
+      "archive": {
+        "files": [
+          {
+            "path": "mediapipe_selfie-onnx-float/mediapipe_selfie.onnx",
+            "file": "mediapipe_selfie.onnx",
+            "sizeBytes": 211188,
+            "sha256": "8cb5e243c146cea288bcff4798a61e2a0e924899eafe83b2c54e2e72330d7b80"
+          },
+          {
+            "path": "mediapipe_selfie-onnx-float/mediapipe_selfie.data",
+            "file": "mediapipe_selfie.data",
+            "sizeBytes": 410048,
+            "sha256": "91aef851b713db7a7e680ff5a63866e14be07f9dc2c9161812becbe6ba2beb9f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "longpipe-medium-fp32",
+      "name": "Longpipe Medium",
+      "family": "longpipe",
+      "variant": "medium",
+      "precision": "fp32",
+      "file": "longpipe_medium_landscape.onnx",
+      "sizeBytes": 12959999,
+      "sha256": "a0b385d6690b2d08c1e393ff2258b6f3b3065d8bee0f1ff0f0ce2d68a0ce0cf7",
+      "license": "MIT",
+      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
+      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/medium/matting_landscape.onnx",
+      "recommendedFor": "CPU · más ligero que RVM en Detalle",
+      "fixedInput": [
+        512,
+        320
+      ]
+    },
+    {
+      "id": "longpipe-large-fp32",
+      "name": "Longpipe Large",
+      "family": "longpipe",
+      "variant": "large",
+      "precision": "fp32",
+      "file": "longpipe_large_landscape.onnx",
+      "sizeBytes": 14209298,
+      "sha256": "2dab0b195cd712477a1549d38465e28dcca4ad05efe407c9406f08caa6c6e4da",
+      "license": "MIT",
+      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
+      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/large/matting_landscape.onnx",
+      "recommendedFor": "CPU o NVIDIA CUDA · equilibrio",
+      "fixedInput": [
+        640,
+        400
+      ]
+    },
+    {
+      "id": "longpipe-xl-fp32",
+      "name": "Longpipe XL",
+      "family": "longpipe",
+      "variant": "xl",
+      "precision": "fp32",
+      "file": "longpipe_xl_landscape.onnx",
+      "sizeBytes": 29198204,
+      "sha256": "9ee02f5a73df90d5b62af667eaf57ca85a4065e7fe676e845d4a28d410f56daa",
+      "license": "MIT",
+      "source": "Longpipe · exportación ONNX oficial, pesos v0.0.5",
+      "downloadUrl": "https://huggingface.co/Longpipe/longpipe/resolve/521aefefe13e238aeb8bab0916e6dfe2456bbdd1/onnx/xl/matting_landscape.onnx",
+      "recommendedFor": "NVIDIA CUDA · mayor detalle; en CPU no llega a 30 FPS",
+      "fixedInput": [
+        1280,
+        768
+      ]
     }
   ]
 }
