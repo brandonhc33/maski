@@ -313,6 +313,11 @@ async function launch({ env = {}, prepare, args = [] } = {}) {
 }
 
 async function waitReady(app, { camera: needsCamera = true } = {}) {
+  // Sin cámara virtual o sin modelo se abre la guía de primer uso.
+  await app.run(`
+    await __mv.until(() => { const refresh = document.querySelector('button[aria-label="Actualizar todo"]'); return refresh && !refresh.disabled; }, 120000);
+    __mv.button("Saltar por ahora")?.click();
+    return true;`);
   const ready = await app.run(`
     return await __mv.until(() => {
       const refresh = document.querySelector('button[aria-label="Actualizar todo"]');

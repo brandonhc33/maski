@@ -57,6 +57,11 @@ export async function minimizeWindow(): Promise<void> {
   return invoke("minimize_window");
 }
 
+/** Encoge la ventana al modo mini o le devuelve su tamaño. */
+export async function setMiniWindow(enabled: boolean): Promise<void> {
+  if (isTauri) await invoke("set_mini_window", { enabled });
+}
+
 /** El siguiente JPEG de la vista previa; vacío si no llega ninguno en un segundo. */
 export async function nextPreviewFrame(): Promise<ArrayBuffer> {
   return invoke("next_preview_frame");

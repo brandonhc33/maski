@@ -100,6 +100,8 @@ export type CameraProfile = ProcessingOptions & {
   height: number;
   fps: number;
   modelId: string;
+  /** Ids de las apps que activan el perfil: su nombre en minúsculas. */
+  apps?: string[];
 };
 
 /** Abrir Maski al iniciar sesión: el archivo de autoarranque es el estado. */
@@ -162,6 +164,8 @@ export type EngineStatus = {
   idleOutput: boolean;
   cameraConnected: boolean;
   consumerConnected: boolean;
+  /** Nombre de la app que usa la cámara, si se reconoce. */
+  consumerApp?: string | null;
   /** Nadie mira la cámara ni la ventana: el motor trabaja al mínimo. */
   resting?: boolean;
   fps: number;

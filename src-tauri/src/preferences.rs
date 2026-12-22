@@ -131,6 +131,9 @@ pub struct CameraProfile {
     /// el avatar.
     #[serde(default)]
     pub expression: Option<PreferredExpression>,
+    /// Ids de las apps que activan este perfil al abrir la cámara.
+    #[serde(default)]
+    pub apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +236,14 @@ fn validate(profile: &CameraProfile) -> Result<(), String> {
     if !(50..=150).contains(&profile.brightness) || !(50..=150).contains(&profile.contrast) {
         return Err("El brillo y el contraste deben estar entre 50% y 150%".into());
     }
+    if profile.apps.len() > 32
+        || profile
+            .apps
+            .iter()
+            .any(|app| app.trim().is_empty() || app.len() > 80)
+    {
+        return Err("La lista de apps del perfil no es válida".into());
+    }
     if profile.expression.as_ref().is_some_and(|preferred| {
         [&preferred.group, &preferred.expression]
             .iter()
@@ -257,6 +268,7 @@ pub fn save(app: &AppHandle, mut profile: CameraProfile) -> Result<PreferencesSt
         profile.id = format!("profile-{timestamp}");
     }
 
+    store.claim_apps(&profile);
     if let Some(existing) = store.profiles.iter_mut().find(|item| item.id == profile.id) {
         *existing = profile.clone();
     } else {
@@ -322,6 +334,27 @@ impl PreferencesStore {
             .and_then(|id| self.profiles.iter().position(|profile| profile.id == id))
             .unwrap_or(0);
         (index < self.profiles.len()).then_some(index)
+    }
+
+    /// Una app activa un solo perfil por webcam: el último que la pidió.
+    fn claim_apps(&mut self, profile: &CameraProfile) {
+        for other in &mut self.profiles {
+            if other.id != profile.id && other.camera_path == profile.camera_path {
+                other.apps.retain(|app| !profile.apps.contains(app));
+            }
+        }
+    }
+
+    /// El perfil que pide una app, si no es ya el activo. Sólo entre los de la
+    /// webcam en uso: cambiar de webcam no se hace sin pedirlo.
+    pub fn profile_for_app(&self, app: &str) -> Option<&CameraProfile> {
+        let active = &self.profiles[self.last_active_index()?];
+        self.profiles
+            .iter()
+            .find(|profile| {
+                profile.camera_path == active.camera_path && profile.apps.iter().any(|id| id == app)
+            })
+            .filter(|profile| profile.id != active.id)
     }
 
     fn last_active_mut(&mut self) -> Option<&mut CameraProfile> {
@@ -411,6 +444,37 @@ mod tests {
         assert!(store.active_profile_ids.is_empty());
     }
 
+    #[test]
+    fn an_app_asks_for_its_profile_only_within_the_current_webcam() {
+        let mut meeting = profile("reunion");
+        meeting.apps = vec!["zoom".into()];
+        let mut other_camera = profile("otra");
+        other_camera.camera_path = "/dev/video2".into();
+        other_camera.apps = vec!["discord".into()];
+        let mut store = PreferencesStore {
+            profiles: vec![profile("base"), meeting, other_camera],
+            last_profile_id: Some("base".into()),
+            ..PreferencesStore::default()
+        };
+        let wanted = |store: &PreferencesStore, app| {
+            store.profile_for_app(app).map(|profile| profile.id.clone())
+        };
+        assert_eq!(wanted(&store, "zoom").as_deref(), Some("reunion"));
+        assert_eq!(wanted(&store, "discord"), None);
+        assert_eq!(wanted(&store, "chrome"), None);
+        // Ya puesto: no se vuelve a aplicar.
+        store.last_profile_id = Some("reunion".into());
+        assert_eq!(wanted(&store, "zoom"), None);
+        assert_eq!(wanted(&PreferencesStore::default(), "zoom"), None);
+
+        let mut newcomer = profile("nuevo");
+        newcomer.apps = vec!["zoom".into(), "discord".into()];
+        store.claim_apps(&newcomer);
+        assert!(store.profiles[1].apps.is_empty());
+        // La de otra webcam conserva la suya.
+        assert_eq!(store.profiles[2].apps, ["discord"]);
+    }
+
     fn profile(id: &str) -> CameraProfile {
         CameraProfile {
             id: id.into(),
@@ -442,6 +506,7 @@ mod tests {
             camera_brightness: 50,
             source: SourceKind::Camera,
             expression: None,
+            apps: Vec::new(),
         }
     }
 

@@ -47,6 +47,10 @@ pub struct AppState {
     pub veadotube: Mutex<Option<VeadotubeClient>>,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub preview: Arc<Preview>,
+    /// App que usa la cámara, ya atendida por `follow_application`.
+    pub followed_app: Mutex<Option<String>>,
+    /// En modo mini, el tamaño al que volver y si estaba maximizada.
+    pub window_before_mini: Mutex<Option<(tauri::LogicalSize<f64>, bool)>>,
     pub standby: Arc<AtomicBool>,
     pub tray_ui: Mutex<Option<TrayUi>>,
 }
@@ -67,6 +71,8 @@ impl Default for AppState {
             veadotube: Mutex::new(None),
             settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
             preview: Arc::new(Preview::new(true)),
+            followed_app: Mutex::new(None),
+            window_before_mini: Mutex::new(None),
             standby: Arc::new(AtomicBool::new(false)),
             tray_ui: Mutex::new(None),
         }

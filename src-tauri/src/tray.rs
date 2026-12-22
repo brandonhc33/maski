@@ -207,7 +207,7 @@ pub fn refresh_profiles(app: &AppHandle) {
 }
 
 /// Devuelve si cambiaron los perfiles del submenú o el activo.
-fn reload_profiles(app: &AppHandle, state: &AppState) -> bool {
+pub(crate) fn reload_profiles(app: &AppHandle, state: &AppState) -> bool {
     let profiles = match preferences::load(app) {
         Ok(store) => store.tray_profiles(),
         Err(error) => {

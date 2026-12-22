@@ -11,7 +11,7 @@ const colors = [
 ];
 const sections = [{ id: "background", name: "En vivo" }, { id: "standby", name: "Cuando pausas" }] as const;
 
-function EffectTile({ name, active, onClick, disabled, children }: { name: string; active: boolean; onClick: () => void; disabled?: boolean; children?: ReactNode }) {
+export function EffectTile({ name, active, onClick, disabled, children }: { name: string; active: boolean; onClick: () => void; disabled?: boolean; children?: ReactNode }) {
   return <button type="button" className={active ? "background-item active" : "background-item"} aria-pressed={active} onClick={onClick} disabled={disabled}>
     {children}<span className="tile-name">{name}</span>
   </button>;

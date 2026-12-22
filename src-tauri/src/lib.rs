@@ -33,8 +33,8 @@ use commands::{
     get_veadotube_expressions, get_virtual_camera_command, import_background_video,
     list_background_images, list_models, list_video_devices, list_video_formats, minimize_window,
     next_preview_frame, save_background_image, save_profile, select_model, set_autostart,
-    set_processing_options, set_source, set_standby, set_veadotube_expression, start_engine,
-    stop_engine,
+    set_mini_window, set_processing_options, set_source, set_standby, set_veadotube_expression,
+    start_engine, stop_engine,
 };
 use state::AppState;
 use tauri::Manager;
@@ -111,6 +111,7 @@ pub fn run() {
             set_standby,
             next_preview_frame,
             minimize_window,
+            set_mini_window,
             get_virtual_camera_command,
             list_models,
             download_model,

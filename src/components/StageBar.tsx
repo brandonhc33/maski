@@ -23,7 +23,7 @@ export function StageBar({ profiles, runtime, library }: { profiles: ProfilesCon
   else if (state === "off") [title, detail] = ["Tu cámara está apagada", engine.idleOutput ? "Las apps ven tu imagen de espera." : "Las apps no reciben imagen."];
   else if (state === "paused") [title, detail] = ["Estás en pausa", engine.consumerConnected ? "Quien te mira ve tu imagen de espera." : "Se muestra tu imagen de espera."];
   else if (!engine.cameraConnected) [title, detail] = avatar ? ["Esperando a veadotube", engine.message] : ["Buscando la webcam", "Se muestra tu imagen de espera hasta que vuelva."];
-  else [title, detail] = [engine.consumerConnected ? "Te están viendo" : "Lista, nadie te ve todavía",
+  else [title, detail] = [engine.consumerConnected ? engine.consumerApp ? `${engine.consumerApp} te está viendo` : "Te están viendo" : "Lista, nadie te ve todavía",
     avatar ? "Con tu avatar de veadotube" : `Fondo: ${background}`];
 
   const toggle = state === "off" ? runtime.togglePreview : runtime.toggleStandby;

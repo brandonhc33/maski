@@ -311,6 +311,15 @@ pub fn video_device_has_readers(
     path: &str,
     ignored: &[(u32, Option<i32>)],
 ) -> Result<bool, String> {
+    video_device_reader(path, ignored).map(|reader| reader.is_some())
+}
+
+/// Proceso de un lector, con las reglas de `video_device_has_readers`. Si hay
+/// varios, prefiere uno que se reconozca como aplicación.
+pub fn video_device_reader(
+    path: &str,
+    ignored: &[(u32, Option<i32>)],
+) -> Result<Option<u32>, String> {
     let target =
         fs::metadata(path).map_err(|error| format!("No se pudo inspeccionar {path}: {error}"))?;
     if !target.file_type().is_char_device() {
@@ -319,6 +328,7 @@ pub fn video_device_has_readers(
     let target_rdev = target.rdev();
     let processes =
         fs::read_dir("/proc").map_err(|error| format!("No se pudo inspeccionar /proc: {error}"))?;
+    let mut other = None;
 
     for process in processes.filter_map(Result::ok) {
         let Some(pid) = process
@@ -353,11 +363,87 @@ pub fn video_device_has_readers(
                 .ok()
                 .is_some_and(|contents| fdinfo_opens_for_read(&contents))
             {
-                return Ok(true);
+                if application_of(pid).is_some() {
+                    return Ok(Some(pid));
+                }
+                other.get_or_insert(pid);
+                break;
             }
         }
     }
-    Ok(false)
+    Ok(other)
+}
+
+/// Aplicación que usa la cámara: `id` estable para los perfiles y nombre para
+/// mostrar. El `id` es siempre el nombre en minúsculas; la ventana cuenta con ello.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Application {
+    pub id: String,
+    pub name: String,
+}
+
+/// Parte del nombre del ejecutable, id y nombre. El orden importa: «chromium»
+/// antes que «chrome».
+const APPLICATIONS: &[(&str, &str, &str)] = &[
+    ("vesktop", "discord", "Discord"),
+    ("discord", "discord", "Discord"),
+    ("zoom", "zoom", "Zoom"),
+    ("teams", "teams", "Teams"),
+    ("obs", "obs", "OBS"),
+    ("zen", "zen", "Zen"),
+    ("firefox", "firefox", "Firefox"),
+    ("brave", "brave", "Brave"),
+    ("msedge", "edge", "Edge"),
+    ("chromium", "chromium", "Chromium"),
+    ("chrome", "chrome", "Chrome"),
+];
+
+/// Aplicación de un proceso; `None` si terminó o si es el servidor de video,
+/// que lee en nombre de otra.
+pub fn application_of(pid: u32) -> Option<Application> {
+    let process = Path::new("/proc").join(pid.to_string());
+    let executable = fs::read_link(process.join("exe")).ok();
+    let name = executable
+        .as_deref()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .or_else(|| fs::read_to_string(process.join("comm")).ok())?;
+    let command = fs::read(process.join("cmdline")).unwrap_or_default();
+    identify_application(name.trim(), &String::from_utf8_lossy(&command))
+}
+
+fn identify_application(executable: &str, command: &str) -> Option<Application> {
+    // Tras actualizar el paquete, el enlace del proceso en marcha lleva este sufijo.
+    let executable = executable.trim_end_matches(" (deleted)");
+    let lower = executable.to_lowercase();
+    if lower.is_empty() || matches!(lower.as_str(), "pipewire" | "wireplumber") {
+        return None;
+    }
+    let known = |text: &str| {
+        APPLICATIONS
+            .iter()
+            .find(|(prefix, ..)| {
+                // Al principio de una palabra: «jobs» no es OBS.
+                text.match_indices(prefix).any(|(index, _)| {
+                    !text[..index].ends_with(|character: char| character.is_alphanumeric())
+                })
+            })
+            .map(|(_, id, name)| Application {
+                id: (*id).into(),
+                name: (*name).into(),
+            })
+    };
+    // Con el Electron del sistema, la aplicación sólo está en los argumentos.
+    let from_command = lower
+        .starts_with("electron")
+        .then(|| known(&command.to_lowercase()))
+        .flatten();
+    known(&lower).or(from_command).or_else(|| {
+        Some(Application {
+            id: lower.clone(),
+            name: executable.to_string(),
+        })
+    })
 }
 
 fn fdinfo_opens_for_read(contents: &str) -> bool {
@@ -636,6 +722,62 @@ mod tests {
         assert!(watcher.wait(Duration::from_millis(500)).unwrap());
         drop(watcher);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn identifies_the_application_behind_a_reader() {
+        let id = |executable: &str, command: &str| {
+            super::identify_application(executable, command).map(|application| application.id)
+        };
+        for (executable, expected) in [
+            ("chrome", "chrome"),
+            ("chromium", "chromium"),
+            ("zen-bin", "zen"),
+            ("firefox", "firefox"),
+            ("Discord", "discord"),
+            ("vesktop.bin", "discord"),
+            ("zoom", "zoom"),
+            (".obs-wrapped", "obs"),
+            ("chrome (deleted)", "chrome"),
+            ("jobs", "jobs"),
+            ("electron", "electron"),
+        ] {
+            assert_eq!(
+                id(executable, "").as_deref(),
+                Some(expected),
+                "{executable}"
+            );
+        }
+        assert_eq!(
+            id(
+                "electron37",
+                "/usr/lib/electron37/electron\0/usr/share/discord/app.asar"
+            )
+            .as_deref(),
+            Some("discord")
+        );
+        // PipeWire lee en nombre de otra aplicación.
+        assert_eq!(id("wireplumber", ""), None);
+        assert!(super::application_of(std::process::id()).is_some());
+        assert_eq!(super::application_of(u32::MAX), None);
+    }
+
+    #[test]
+    fn finds_the_process_that_reads_a_device() {
+        // Casi nadie abre /dev/full: hace de cámara para el propio test.
+        let own = [(std::process::id(), None)];
+        let before = super::video_device_reader("/dev/full", &own).unwrap();
+        let _reader = std::fs::File::open("/dev/full").unwrap();
+        assert_eq!(
+            super::video_device_reader("/dev/full", &own).unwrap(),
+            before
+        );
+        if before.is_none() {
+            assert_eq!(
+                super::video_device_reader("/dev/full", &[]).unwrap(),
+                Some(std::process::id())
+            );
+        }
     }
 
     #[test]

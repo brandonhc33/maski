@@ -630,6 +630,29 @@ anterior es de medio segundo antes y podría destapar la habitación.
 Con veadotube el servicio publica menos, pero el hilo de PipeWire sigue
 recibiendo cada frame.
 
+## Perfil según la app
+
+`video_device_reader` (`maski-linux`) da el proceso que lee la cámara virtual y
+`application_of`, su app: por el ejecutable de `/proc/<pid>/exe` o, con el
+Electron del sistema, por sus argumentos. PipeWire no se cuenta como app porque
+lee en nombre de otra: por esa vía no se reconoce. El id es el nombre en minúsculas.
+
+El hilo de `spawn_consumer_detection`, el mismo que confirma el espectador,
+publica el nombre en `EngineStatus.consumer_app` y llama a `follow_application`.
+Si un perfil de la webcam en uso tiene esa app en `CameraProfile.apps`, se aplica
+como si se eligiera en la bandeja. Se atiende una vez por apertura
+(`AppState.followed_app`): reiniciar el motor no deshace una elección manual. Al
+guardar, cada app queda en un solo perfil por webcam.
+
+## Modo mini y guía de primer uso
+
+`set_mini_window` guarda el tamaño, encoge la ventana y pide «siempre encima».
+React conserva el mismo árbol (`.is-mini`), así que la vista previa no se corta.
+La guía (`SetupGuide`) cubre la ventana sin desmontarla cuando falta la cámara
+virtual o el modelo; `maski-setup-done` en `localStorage` recuerda que ya pasó.
+Consulta el sistema cada 2 s sólo mientras espera la cámara virtual; el comando
+con `sudo` se copia y lo ejecuta la persona.
+
 ## Errores y diagnóstico
 
 El respaldo FFmpeg drena stderr en un hilo y conserva 8 KiB; al finalizar

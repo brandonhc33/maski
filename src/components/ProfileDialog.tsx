@@ -2,13 +2,23 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Trash2, X } from "lucide-react";
 
-type Props = { mode: "create" | "edit"; initialName: string; onSave: (name: string) => Promise<boolean>; onDelete?: () => Promise<boolean>; onClose: () => void; error: string; saving: boolean };
+/** Las que Maski reconoce y se ofrecen siempre; el id es el nombre en minúsculas. */
+const commonApps = ["Chrome", "Firefox", "Zen", "Discord", "Zoom", "OBS"];
 
-export function ProfileDialog({ mode, initialName, onSave, onDelete, onClose, error, saving }: Props) {
+type Props = { mode: "create" | "edit"; initialName: string; initialApps: string[]; /** La que usa la cámara ahora, aunque no sea de las habituales. */ currentApp?: string | null; onSave: (name: string, apps: string[]) => Promise<boolean>; onDelete?: () => Promise<boolean>; onClose: () => void; error: string; saving: boolean };
+
+export function ProfileDialog({ mode, initialName, initialApps, currentApp, onSave, onDelete, onClose, error, saving }: Props) {
   const id = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initialName);
+  const [apps, setApps] = useState(initialApps);
+  const [choices] = useState(() => {
+    const names = currentApp ? [...commonApps, currentApp] : commonApps;
+    const known = new Map(names.map((item) => [item.toLowerCase(), item]));
+    for (const app of initialApps) if (!known.has(app)) known.set(app, app);
+    return [...known];
+  });
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const visibleError = submitted ? error : "";
@@ -33,7 +43,7 @@ export function ProfileDialog({ mode, initialName, onSave, onDelete, onClose, er
     if (submitting || saving || !name.trim()) return;
     setSubmitted(true);
     setSubmitting(true);
-    const saved = await onSave(name.trim());
+    const saved = await onSave(name.trim(), apps);
     setSubmitting(false);
     if (saved) onClose();
   }
@@ -55,11 +65,19 @@ export function ProfileDialog({ mode, initialName, onSave, onDelete, onClose, er
         <h2 id={`${id}-title`}>{editing ? "Editar perfil" : "Nuevo perfil"}</h2>
         <button type="button" className="icon-button" aria-label={editing ? "Cerrar edición de perfil" : "Cerrar nuevo perfil"} onClick={onClose} disabled={submitting}><X size={18} /></button>
       </div>
-      <p id={`${id}-help`}>{editing ? "Cambia el nombre del perfil. Los ajustes de cámara y efectos se guardan automáticamente." : "Guarda la configuración actual de esta cámara con un nombre."}</p>
+      <p id={`${id}-help`}>{editing ? "Cambia el nombre del perfil y las apps que lo activan. Los ajustes de cámara y efectos se guardan automáticamente." : "Guarda la configuración actual de esta cámara con un nombre."}</p>
       <label htmlFor={`${id}-name`}>Nombre del perfil
         <input ref={inputRef} id={`${id}-name`} type="text" value={name} onChange={(event) => setName(event.target.value)}
           required maxLength={80} disabled={submitting} aria-invalid={Boolean(visibleError)} aria-describedby={visibleError ? `${id}-error` : undefined} />
       </label>
+      <fieldset className="app-choices" disabled={submitting} aria-describedby={`${id}-apps-help`}>
+        <legend>Activar este perfil cuando abra la cámara</legend>
+        <div>{choices.map(([app, label]) => <label key={app}>
+          <input type="checkbox" checked={apps.includes(app)}
+            onChange={(event) => setApps(event.target.checked ? [...apps, app] : apps.filter((item) => item !== app))} /><span>{label}</span>
+        </label>)}</div>
+        <p id={`${id}-apps-help`}>Meet o Teams en el navegador cuentan como el navegador. Cada app activa un solo perfil.</p>
+      </fieldset>
       {visibleError && <p id={`${id}-error`} className="field-error" role="alert">{visibleError}</p>}
       <div className="profile-dialog-actions">
         {onDelete && <button type="button" className="danger-button" onClick={() => void remove()} disabled={submitting || saving}><Trash2 size={16} />Eliminar perfil</button>}

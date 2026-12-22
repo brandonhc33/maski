@@ -28,7 +28,9 @@ function previewColor(page) {
   });
 }
 
-async function mockTauri(page, { modelAvailable = true, withProfile = true, devices = lifeCam, profile: profileOverrides = {}, profiles: extraProfiles = [], system: systemOverrides = {} } = {}) {
+async function mockTauri(page, { modelAvailable = true, withProfile = true, devices = lifeCam, profile: profileOverrides = {}, profiles: extraProfiles = [], system: systemOverrides = {}, setupDone = true } = {}) {
+  // La guía de primer uso tapa la ventana: sólo la ven sus pruebas.
+  if (setupDone) await page.addInitScript(() => localStorage.setItem("maski-setup-done", "1"));
   await page.route("http://asset.localhost/**", (route) => route.fulfill({ contentType: "image/svg+xml", headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:1432" }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7451aa"/></svg>' }));
   await page.addInitScript(({ modelAvailable, withProfile, devices, profileOverrides, extraProfiles, systemOverrides }) => {
     const callbacks = new Map();
@@ -50,7 +52,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
     const libraries = ["background", "standby"];
     // El archivo de autoarranque; `autostart` lo cambia como si lo editara otro programa.
     let autostart = { enabled: false, path: "/home/prueba/.config/autostart/maski.desktop", otherExecutable: null };
-    window.__MASKI_TEST__ = { calls: [], failNextSave: false, pushPreview(bytes) { window.__MASKI_TEST__.previewWaiting?.(bytes); }, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
+    window.__MASKI_TEST__ = { calls: [], system, failNextSave: false, pushPreview(bytes) { window.__MASKI_TEST__.previewWaiting?.(bytes); }, emit(event, payload) { const callback = callbacks.get(listeners.get(event)); callback?.({ event, id: 1, payload }); } };
     // Lo que publica el cliente de veadotube; `veadotube` lo cambia como si avisara Rust.
     let expressions = { connected: false, message: "", groups: [] };
     window.__MASKI_TEST__.veadotube = (payload) => {
@@ -93,7 +95,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
         switch (command) {
           case "plugin:event|listen": listeners.set(args.event, args.handler); return nextId++;
           case "plugin:event|unlisten": return;
-          case "get_system_status": return system;
+          case "get_system_status": return { ...system };
           case "get_engine_status": return engine;
           case "get_recent_errors": return [{ timestampMs: 1, message: "FFmpeg: error de captura de prueba" }];
           case "export_diagnostics": return "/tmp/maski-diagnostico-test.json";
@@ -167,6 +169,7 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
           // Como Rust: sólo hay frame para quien lo está esperando.
           case "next_preview_frame": return new Promise((resolve) => { window.__MASKI_TEST__.previewWaiting = (bytes) => { window.__MASKI_TEST__.previewWaiting = null; resolve(bytes); }; });
           case "minimize_window": return;
+          case "set_mini_window": return;
           case "set_processing_options":
             // Como Rust con un id que no está en su biblioteca.
             if (args.options.standbyBackgroundId && args.options.standbyBackgroundId === window.__MASKI_TEST__.missingStandby) throw "No se pudo abrir el fondo: No existe el archivo o el directorio (os error 2)";
@@ -1551,4 +1554,89 @@ test("un perfil con el antiguo modo Recorte aparece como color negro sin reescri
   await expect.poll(() => savedProfile(page)).toMatchObject({ mode: "color", color: "#2f7d6b" });
   await page.getByRole("button", { name: "Fondo 3", exact: true }).click();
   await expect.poll(() => savedProfile(page)).toMatchObject({ mode: "image", backgroundId: "bg-3" });
+});
+
+test("un perfil guarda las apps que lo activan y el autoguardado las conserva", async ({ page }) => {
+  await mockTauri(page, { profile: { apps: ["zoom", "obs-raro"] } });
+  await page.goto("/");
+  const lastSaved = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").at(-1)?.args.profile.apps);
+  await expect.poll(lastSaved).toEqual(["zoom", "obs-raro"]);
+  await page.evaluate(async () => window.__MASKI_TEST__.emit("engine-status-changed", { ...await window.__TAURI_INTERNALS__.invoke("get_engine_status"), state: "running", cameraConnected: true, consumerConnected: true, consumerApp: "Brave" }));
+  await expect(page.getByText("Brave te está viendo", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Editar perfil" }).click();
+  const dialog = page.getByRole("dialog", { name: "Editar perfil" });
+  await expect(dialog.getByRole("checkbox", { name: "Zoom" })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "obs-raro" })).toBeChecked();
+  await dialog.getByRole("checkbox", { name: "Zoom" }).uncheck();
+  await dialog.getByRole("checkbox", { name: "Brave" }).check();
+  await dialog.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect.poll(lastSaved).toEqual(["obs-raro", "brave"]);
+  // Un ajuste posterior se guarda sin perder las apps.
+  const saves = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").length);
+  const before = await saves();
+  await page.getByRole("button", { name: "Voltear", exact: true }).first().click();
+  await expect.poll(saves).toBeGreaterThan(before);
+  expect(await lastSaved()).toEqual(["obs-raro", "brave"]);
+});
+
+test("el modo mini deja la vista previa, los fondos y la pausa, y vuelve", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await sendPreview(page, "#ff0000");
+  await expect.poll(() => previewColor(page)).toBe("red");
+  await page.getByRole("button", { name: "Modo mini" }).click();
+  await page.setViewportSize({ width: 380, height: 460 });
+  await expect(page.getByRole("tablist")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Perfiles" })).toHaveCount(0);
+  // La vista previa no se corta al cambiar de tamaño.
+  expect(await previewColor(page)).toBe("red");
+  await sendPreview(page, "#0000ff");
+  await expect.poll(() => previewColor(page)).toBe("blue");
+  const backgrounds = page.getByRole("group", { name: "Fondos" });
+  await expect(backgrounds.getByRole("button")).toHaveCount(4);
+  await backgrounds.getByRole("button", { name: "Desenfoque" }).click();
+  await expect.poll(() => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_processing_options").at(-1).args.options.mode)).toBe("blur");
+  const box = await page.getByRole("region", { name: "Vista previa" }).boundingBox();
+  expect(box.height).toBeGreaterThan(150);
+  for (const name of ["Pausar", "Apagar", "Ampliar"]) await expect(page.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Pausar" }).click();
+  await expect(page.getByText("Estás en pausa")).toBeVisible();
+  await page.getByRole("button", { name: "Ampliar" }).click();
+  await expect(page.getByRole("tablist")).toHaveCount(1);
+  expect(await page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "set_mini_window").map((call) => call.args.enabled))).toEqual([true, false]);
+});
+
+test("la guía de primer uso avanza sola y no vuelve a aparecer", async ({ page }) => {
+  await mockTauri(page, { modelAvailable: false, setupDone: false, system: { virtualCameraDevice: null } });
+  await page.goto("/");
+  const guide = page.getByRole("region", { name: "Tu cámara, sin distracciones" });
+  await expect(guide.locator("code")).toHaveText("sudo ./scripts/load-virtual-camera.sh");
+  await expect(guide.locator("[aria-current=step]")).toContainText("Crear la cámara virtual");
+  await page.evaluate(() => { window.__MASKI_TEST__.system.virtualCameraDevice = "/dev/video10"; });
+  await expect(guide.locator("[aria-current=step]")).toContainText("Descargar el modelo", { timeout: 6000 });
+  page.on("dialog", (dialog) => void dialog.accept());
+  await guide.getByRole("button", { name: "Ver licencia y descargar" }).click();
+  await expect(guide.getByRole("progressbar", { name: "Descarga del modelo" })).toHaveAttribute("value", "40");
+  await page.evaluate(() => window.__MASKI_TEST__.releaseDownload());
+  await guide.getByRole("button", { name: "Usar desenfoque" }).click();
+  await guide.getByRole("button", { name: "Abrir Maski" }).click();
+  await expect(guide).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Desenfoque" })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Encender" })).toBeVisible();
+  await expect(guide).toHaveCount(0);
+});
+
+test("la guía se puede saltar y no sale si no falta nada", async ({ page, context }) => {
+  await mockTauri(page, { modelAvailable: false, setupDone: false });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Saltar por ahora" }).click();
+  await expect(page.getByText("Tu cámara, sin distracciones")).toHaveCount(0);
+  const other = await context.newPage();
+  await mockTauri(other, { setupDone: false });
+  await other.goto("/");
+  await expect(other.getByRole("button", { name: "Encender" })).toBeEnabled();
+  await expect(other.getByText("Tu cámara, sin distracciones")).toHaveCount(0);
 });

@@ -285,6 +285,7 @@ fn mark_closed(engine: &Mutex<EngineStatus>, app: Option<&AppHandle>) {
     let status = engine.lock().ok().map(|mut engine| {
         engine.idle_output = false;
         engine.consumer_connected = false;
+        engine.consumer_app = None;
         if engine.state == EngineState::Idle {
             engine.message = "Motor detenido".into();
         }
@@ -492,6 +493,7 @@ pub(crate) fn close(state: &AppState) {
     if let Ok(mut engine) = state.engine.lock() {
         engine.idle_output = false;
         engine.consumer_connected = false;
+        engine.consumer_app = None;
     }
 }
 

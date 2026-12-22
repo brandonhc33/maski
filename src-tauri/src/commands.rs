@@ -475,6 +475,7 @@ fn start_engine_locked(
         engine.virtual_camera = Some(virtual_camera.clone());
         engine.camera_connected = false;
         engine.consumer_connected = false;
+        engine.consumer_app = None;
         engine.resting = false;
         engine.fps = 0;
         engine.latency = StageLatencies::default();
@@ -631,6 +632,7 @@ fn stop_engine_locked(
     engine.state = EngineState::Idle;
     engine.camera_connected = false;
     engine.consumer_connected = false;
+    engine.consumer_app = None;
     engine.resting = false;
     engine.fps = 0;
     engine.latency = StageLatencies::default();
@@ -1146,6 +1148,10 @@ fn parse_color(value: &str) -> Result<[u8; 3], String> {
     ])
 }
 
+const MINI_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(380.0, 460.0);
+/// Como `minWidth` y `minHeight` de `tauri.conf.json`.
+const MIN_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(960.0, 640.0);
+
 /// El siguiente JPEG de la vista previa, sin base64 ni JSON; vacío si no llega
 /// ninguno en un segundo.
 #[tauri::command]
@@ -1170,6 +1176,44 @@ pub fn minimize_window(app: AppHandle, window: tauri::WebviewWindow) -> Result<(
         .minimize()
         .map_err(|error| format!("No se pudo minimizar la ventana: {error}"))?;
     crate::tray::set_window_visible(&app, false);
+    Ok(())
+}
+
+/// Encoge la ventana al modo mini o le devuelve el tamaño anterior. Wayland
+/// puede ignorar «siempre encima»: lo decide el escritorio.
+#[tauri::command]
+pub fn set_mini_window(
+    enabled: bool,
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    let mut previous = state
+        .window_before_mini
+        .lock()
+        .map_err(|_| "No se pudo leer el tamaño de la ventana")?;
+    let failed = |error: tauri::Error| format!("No se pudo cambiar la ventana: {error}");
+    if enabled == previous.is_some() {
+        return Ok(());
+    }
+    if enabled {
+        let maximized = window.is_maximized().unwrap_or(false);
+        if maximized {
+            window.unmaximize().map_err(failed)?;
+        }
+        let scale = window.scale_factor().map_err(failed)?;
+        let size = window.inner_size().map_err(failed)?.to_logical(scale);
+        window.set_min_size(Some(MINI_SIZE)).map_err(failed)?;
+        window.set_size(MINI_SIZE).map_err(failed)?;
+        let _ = window.set_always_on_top(true);
+        *previous = Some((size, maximized));
+    } else if let Some((size, maximized)) = previous.take() {
+        let _ = window.set_always_on_top(false);
+        window.set_size(size).map_err(failed)?;
+        window.set_min_size(Some(MIN_SIZE)).map_err(failed)?;
+        if maximized {
+            window.maximize().map_err(failed)?;
+        }
+    }
     Ok(())
 }
 
@@ -1403,6 +1447,44 @@ pub(crate) fn select_tray_profile_impl(
     options
         .and(source.map(|_| ()))
         .inspect_err(|error| crate::diagnostics::record_error(error))
+}
+
+/// Una app abrió la cámara: aplica el perfil que la tiene asignada, igual que
+/// elegirlo en la bandeja. Al cerrarla (`None`) el perfil se queda puesto. Una
+/// vez por apertura: reiniciar el motor no deshace lo que se eligió a mano.
+pub(crate) fn follow_application(app: &AppHandle, application: Option<String>) {
+    {
+        let state = app.state::<AppState>();
+        let Ok(mut followed) = state.followed_app.lock() else {
+            return;
+        };
+        if *followed == application {
+            return;
+        }
+        followed.clone_from(&application);
+    }
+    let Some(application) = application else {
+        return;
+    };
+    let app = app.clone();
+    // Cambiar de fuente puede reiniciar el motor, y con él el hilo que avisa.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let wanted = match preferences::load(&app) {
+            Ok(store) => store
+                .profile_for_app(&application)
+                .map(|profile| profile.id.clone()),
+            Err(error) => {
+                crate::diagnostics::record_error(&error);
+                None
+            }
+        };
+        // Los errores ya quedan en el diagnóstico y la ventana los muestra.
+        if let Some(profile_id) = wanted {
+            let _ = select_tray_profile_impl(&app, &state, &profile_id);
+            crate::tray::reload_profiles(&app, &state);
+        }
+    });
 }
 
 pub(crate) fn start_last_profile_impl(

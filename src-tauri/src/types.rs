@@ -92,6 +92,8 @@ pub struct EngineStatus {
     pub idle_output: bool,
     pub camera_connected: bool,
     pub consumer_connected: bool,
+    /// Nombre de la app que usa la cámara, si se reconoce.
+    pub consumer_app: Option<String>,
     /// Nadie mira la cámara ni la ventana: se publica a ritmo mínimo.
     pub resting: bool,
     pub fps: u32,
@@ -145,6 +147,7 @@ impl Default for EngineStatus {
             idle_output: false,
             camera_connected: false,
             consumer_connected: false,
+            consumer_app: None,
             resting: false,
             fps: 0,
             latency: StageLatencies::default(),

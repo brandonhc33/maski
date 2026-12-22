@@ -733,6 +733,7 @@ fn run_service(
         engine.standby = false;
         engine.camera_connected = false;
         engine.consumer_connected = false;
+        engine.consumer_app = None;
         engine.resting = false;
         engine.fps = 0;
         engine.message = output_error.map_or_else(
@@ -771,9 +772,10 @@ pub(crate) fn spawn_consumer_detection(
         .spawn(move || {
             let opens = maski_linux::DeviceOpenWatcher::new(&path).ok();
             let mut tracker = ConsumerTracker::default();
+            let mut current_app = None::<maski_linux::Application>;
             while !stop.load(Ordering::Acquire) {
-                let detected =
-                    maski_linux::video_device_has_readers(&path, &[producer]).unwrap_or(false);
+                let reader = maski_linux::video_device_reader(&path, &[producer]).unwrap_or(None);
+                let detected = reader.is_some();
                 let confirmed = tracker.observe(detected);
                 connected.store(detected || tracker.connected(), Ordering::Release);
                 if let Some(state) = confirmed {
@@ -785,6 +787,24 @@ pub(crate) fn spawn_consumer_detection(
                         Some(state),
                         None,
                     );
+                }
+                let reader_app = tracker
+                    .connected()
+                    .then(|| reader.and_then(maski_linux::application_of))
+                    .flatten();
+                if reader_app != current_app && (detected || !tracker.connected()) {
+                    current_app = reader_app;
+                    let status = engine.lock().ok().map(|mut engine| {
+                        engine.consumer_app = current_app.as_ref().map(|app| app.name.clone());
+                        engine.clone()
+                    });
+                    emit_engine_status(app.as_ref(), status);
+                    if let (Some(app), Some(reader_app)) = (&app, &current_app) {
+                        crate::commands::follow_application(app, Some(reader_app.id.clone()));
+                    }
+                }
+                if let Some(app) = app.as_ref().filter(|_| !detected && !tracker.connected()) {
+                    crate::commands::follow_application(app, None);
                 }
                 let settled = opens.is_some() && !tracker.pending();
                 let interval = if settled {
@@ -1936,6 +1956,7 @@ pub(crate) mod tests {
             idle_output: false,
             camera_connected: true,
             consumer_connected: false,
+            consumer_app: None,
             resting: false,
             fps: 0,
             latency: StageLatencies::default(),

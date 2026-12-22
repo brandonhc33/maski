@@ -1,11 +1,13 @@
-import { useRef, useState, type KeyboardEvent } from "react";
-import { RefreshCw, SlidersHorizontal } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { PictureInPicture2, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { BackgroundTab } from "./components/BackgroundTab";
+import { MiniBackgrounds } from "./components/MiniBackgrounds";
 import { Preview } from "./components/Preview";
 import { ProfileBar } from "./components/ProfileBar";
 import { QuickBar } from "./components/QuickBar";
 import { SegmentationTab } from "./components/SegmentationTab";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { SetupGuide } from "./components/SetupGuide";
 import { SourceTab } from "./components/SourceTab";
 import { StageBar } from "./components/StageBar";
 import { WindowControls } from "./components/WindowControls";
@@ -13,9 +15,18 @@ import { useBackgrounds } from "./hooks/useBackgrounds";
 import { useEngine } from "./hooks/useEngine";
 import { useProfiles } from "./hooks/useProfiles";
 import { useTheme } from "./hooks/useTheme";
+import { setMiniWindow } from "./lib/api";
 
 const allTabs = ["fondo", "recorte", "origen"] as const;
 type Tab = (typeof allTabs)[number];
+
+const setupKey = "maski-setup-done";
+function readSetupDone() {
+  // En el navegador no hay cámara virtual que preparar.
+  if (!("__TAURI_INTERNALS__" in window)) return true;
+  try { return localStorage.getItem(setupKey) === "1"; }
+  catch { return true; }
+}
 
 function App() {
   const profiles = useProfiles();
@@ -24,6 +35,18 @@ function App() {
   const [theme, setTheme] = useTheme();
   const [activeTab, setActiveTab] = useState<Tab>("fondo");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mini, setMini] = useState(false);
+  // «pending» hasta la primera consulta del sistema: sin nada que preparar, la
+  // guía no aparece ni entonces ni más adelante.
+  const [setup, setSetup] = useState<"pending" | "open" | "done">(() => readSetupDone() ? "done" : "pending");
+  if (setup === "pending" && runtime.systemReady) {
+    setSetup(runtime.system.virtualCameraDevice && runtime.system.modelAvailable ? "done" : "open");
+  }
+  useEffect(() => {
+    if (setup !== "done") return;
+    try { localStorage.setItem(setupKey, "1"); }
+    catch { /* Sin almacenamiento, la guía vuelve la próxima vez. */ }
+  }, [setup]);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   // Con veadotube no hay webcam ni modelo: «Recorte» no aplica. Si estaba
@@ -33,6 +56,12 @@ function App() {
   if (avatar && activeTab === "recorte") setActiveTab("origen");
   const tabNames: Record<Tab, string> = { fondo: "Fondo", recorte: "Recorte", origen: avatar ? "Avatar" : "Cámara" };
 
+  async function changeMini(next: boolean) {
+    try {
+      await setMiniWindow(next);
+      setMini(next);
+    } catch (error) { console.error("No se pudo cambiar al modo mini:", error); }
+  }
   function selectTab(tab: Tab) {
     setActiveTab(tab);
     panelRef.current?.scrollTo(0, 0);
@@ -49,13 +78,17 @@ function App() {
     tabRefs.current[next]?.focus();
   }
 
-  return <main className="app-shell">
-    <header className="topbar" data-tauri-drag-region>
+  return <main className={mini ? "app-shell is-mini" : "app-shell"}>
+    {setup === "open" && <SetupGuide profiles={profiles} runtime={runtime} onClose={() => setSetup("done")} />}
+    <header className="topbar" data-tauri-drag-region inert={setup === "open"}>
       <div className="title-lockup" data-tauri-drag-region>
         <img src="/brand/maski-simbolo.png" alt="" /><h1>Maski</h1>
       </div>
-      <ProfileBar profiles={profiles} models={runtime.models} />
-      <div className="topbar-actions">
+      {!mini && <ProfileBar profiles={profiles} models={runtime.models} currentApp={runtime.engine.consumerApp} />}
+      {mini ? <div className="topbar-actions"><button type="button" className="mini-expand" onClick={() => void changeMini(false)}>Ampliar</button></div> : <div className="topbar-actions">
+        <button className="icon-button" onClick={() => void changeMini(true)} title="Modo mini: una ventana pequeña con lo justo" aria-label="Modo mini">
+          <PictureInPicture2 size={18} />
+        </button>
         <button className="icon-button" onClick={() => void runtime.refresh()} disabled={runtime.busy} title="Actualizar todo" aria-label="Actualizar todo">
           <RefreshCw size={17} className={runtime.busy ? "spin" : ""} />
         </button>
@@ -63,15 +96,15 @@ function App() {
           <SlidersHorizontal size={18} />
         </button>
         <WindowControls />
-      </div>
+      </div>}
     </header>
-    <div className="content-grid">
+    <div className="content-grid" inert={setup === "open"}>
       <div className="preview-column">
         <Preview runtime={runtime} optionsError={profiles.optionsError} />
         <StageBar profiles={profiles} runtime={runtime} library={library} />
-        <QuickBar profiles={profiles} runtime={runtime} onOpenOrigin={() => selectTab("origen")} />
+        {mini ? <MiniBackgrounds profiles={profiles} library={library} /> : <QuickBar profiles={profiles} runtime={runtime} onOpenOrigin={() => selectTab("origen")} />}
       </div>
-      <aside className="control-panel" aria-label="Ajustes de efectos">
+      {!mini && <aside className="control-panel" aria-label="Ajustes de efectos">
         <div className="panel-tabs" role="tablist" aria-label="Ajustes">
           {tabs.map((tab, index) => <button key={tab} ref={(element) => { tabRefs.current[index] = element; }} id={`tab-${tab}`} role="tab"
             aria-selected={activeTab === tab} aria-controls="settings-panel" tabIndex={activeTab === tab ? 0 : -1}
@@ -82,7 +115,7 @@ function App() {
           {activeTab === "recorte" && <SegmentationTab profiles={profiles} runtime={runtime} />}
           {activeTab === "origen" && <SourceTab profiles={profiles} runtime={runtime} />}
         </div>
-      </aside>
+      </aside>}
     </div>
     {settingsOpen && <SettingsDialog theme={theme} onThemeChange={setTheme} onClose={() => setSettingsOpen(false)} />}
   </main>;

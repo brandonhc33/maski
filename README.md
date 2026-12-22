@@ -56,6 +56,14 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
+- Perfil según la app: en **Editar perfil** se marcan las apps (Chrome, Firefox,
+  Zen, Discord, Zoom, OBS o la que use la cámara) que lo activan al abrirla.
+  Meet o Teams en el navegador cuentan como el navegador. Al cerrarla, el perfil
+  se queda puesto, y sólo cambia entre perfiles de la misma webcam.
+- Modo mini: una ventana de 380×460 con la vista previa, la pausa y cuatro
+  fondos. Pide quedar siempre encima; en Wayland lo decide el escritorio.
+- Guía de primer uso: crear la cámara virtual, descargar el modelo y elegir el
+  desenfoque. Sólo aparece si falta algo, y una vez.
 - Ventana sin scroll desde 960×640, con perfiles en la cabecera y vista previa
   adaptable; en Fondo los controles quedan visibles y sólo la biblioteca se
   desplaza. Los demás ajustes se desplazan dentro del panel lateral.

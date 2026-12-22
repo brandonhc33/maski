@@ -102,10 +102,12 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     finally { setBusy(false); }
   }, [failBackgrounds, initializeBackgrounds, initializeProfiles, reconcileBackgrounds]);
 
-  useEffect(() => {
-    void refresh();
-
-  }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  /** Sólo la cámara virtual y el modelo, para la guía de primer uso. */
+  const refreshSystem = useCallback(async () => {
+    try { setSystem(await getSystemStatus()); }
+    catch { /* Se vuelve a consultar enseguida. */ }
+  }, []);
 
   // Como al abrir Maski, pero sin volver a cambiar la fuente: ya la cambió Rust.
   const onTrayProfile = useEffectEvent((store: PreferencesStore) => followTrayProfile(store, models));
@@ -338,7 +340,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const actualFormat = startedFormat ? `${startedFormat.mode}${engine.source === "camera" && startedFormat.pixelFormats.length ? ` · ${startedFormat.pixelFormats.join(" / ")}` : ""}` : "";
   const downloadableModel = models.some((model) => model.available && model.compatible)
     ? undefined : models.find((model) => !model.available && model.compatible);
-  return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
+  return { system, systemReady: system !== initialSystem, refreshSystem, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
     expressions, expressionError, changeExpression, sourceSwitching: profileSourcesPending > 0,
     refresh, refreshDevices, togglePreview, toggleStandby, changeSource, changeModel, downloadAvailableModel, downloadableModel };

@@ -389,3 +389,8 @@ los dos árboles; la CPU por hilo de esa variante no vale.
   iniciar sin webcam conectada.
 - La versión completa de veadotube (en acceso anticipado el 17-10-2026): el
   descubrimiento y el cliente son genéricos, pero no se ha probado.
+- Perfil según la app: abrir la cámara desde Chrome, Zen, Discord y Zoom, y
+  comprobar el nombre («Discord te está viendo») y el cambio de perfil. La
+  identificación tiene pruebas con nombres de ejecutable, no con esas apps.
+- Modo mini en el escritorio propio: tamaño, «siempre encima» y vuelta desde una
+  ventana maximizada. En X11 (Xvfb con openbox) cambia y recupera el tamaño.

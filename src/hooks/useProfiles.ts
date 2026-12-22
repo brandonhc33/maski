@@ -79,9 +79,9 @@ export function useProfiles() {
     setOptions((current) => createProcessingOptions({ ...current, backgroundId: backgrounds.some((asset) => asset.id === current.backgroundId) ? current.backgroundId : backgrounds[0]?.id ?? null }));
   }, []);
 
-  function currentProfile(id: string, name: string): CameraProfile {
+  function currentProfile(id: string, name: string, apps: string[]): CameraProfile {
     const [width, height] = camera.resolution.split("x").map(Number);
-    return { ...options, id, name, cameraPath: camera.cameraPath, width, height, fps: Number(camera.fps), modelId: camera.modelId };
+    return { ...options, id, name, apps, cameraPath: camera.cameraPath, width, height, fps: Number(camera.fps), modelId: camera.modelId };
   }
 
   async function persistCurrentProfile(devices: VideoDevice[]) {
@@ -89,7 +89,7 @@ export function useProfiles() {
     const existing = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === camera.cameraPath);
     const name = devices.find((device) => device.path === camera.cameraPath)?.name ?? camera.cameraPath;
     const selections = traySelections.current;
-    const store = await saveProfile(currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`));
+    const store = await saveProfile(currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`, existing?.apps ?? []));
     if (selections !== traySelections.current) return;
     setProfiles(store.profiles);
     setActiveProfileId(store.lastProfileId ?? "");
@@ -151,7 +151,7 @@ export function useProfiles() {
     const profile = profiles.find((item) => item.id === profileId);
     if (profile) applyProfile(profile, models);
   }
-  async function createProfile(name: string): Promise<boolean> {
+  async function createProfile(name: string, apps: string[]): Promise<boolean> {
     if (!name.trim()) return false;
     if (!camera.cameraPath || !camera.modelId) {
       setProfileError("Selecciona una cámara y un modelo antes de crear el perfil.");
@@ -160,7 +160,7 @@ export function useProfiles() {
     setProfileSaving(true);
     setProfileError("");
     try {
-      const store = await saveProfile(currentProfile("", name.trim()));
+      const store = await saveProfile(currentProfile("", name.trim(), apps));
       setProfiles(store.profiles);
       setActiveProfileId(store.lastProfileId ?? "");
       return true;
@@ -170,7 +170,7 @@ export function useProfiles() {
     }
     finally { setProfileSaving(false); }
   }
-  async function editProfile(profileId: string, name: string): Promise<boolean> {
+  async function editProfile(profileId: string, name: string, apps: string[]): Promise<boolean> {
     if (!name.trim() || profileSaving) return false;
     const profile = profiles.find((item) => item.id === profileId && item.cameraPath === camera.cameraPath);
     if (!profile || profileId !== activeProfileId) {
@@ -182,7 +182,7 @@ export function useProfiles() {
     setProfileSaving(true);
     setProfileError("");
     try {
-      const updated = currentProfile(profile.id, name.trim());
+      const updated = currentProfile(profile.id, name.trim(), apps);
       const store = await saveProfile({ ...updated, modelId: updated.modelId || profile.modelId });
       setProfiles(store.profiles);
       return true;
