@@ -1440,6 +1440,13 @@ pub fn save_profile(
 }
 
 #[tauri::command]
+pub fn reorder_profiles(ids: Vec<String>, app: AppHandle) -> Result<PreferencesStore, String> {
+    let store = preferences::reorder(&app, &ids)?;
+    crate::tray::refresh_profiles(&app);
+    Ok(store)
+}
+
+#[tauri::command]
 pub fn delete_profile(profile_id: String, app: AppHandle) -> Result<PreferencesStore, String> {
     let store = preferences::delete(&app, &profile_id)?;
     crate::tray::refresh_profiles(&app);

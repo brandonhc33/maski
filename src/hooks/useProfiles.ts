@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { deleteProfile, errorMessage, saveProfile, setProcessingOptions } from "../lib/api";
+import { deleteProfile, errorMessage, reorderProfiles, saveProfile, setProcessingOptions } from "../lib/api";
 import { createProcessingOptions } from "../lib/processingOptions";
 import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, ProcessingOptions, SourceKind, SystemStatus, VideoDevice } from "../lib/types";
 
@@ -156,6 +156,19 @@ export function useProfiles() {
     const profile = profiles.find((item) => item.id === profileId);
     if (profile) applyProfile(profile, models);
   }
+  /** `ids`: los de la webcam en uso; los de otras conservan su puesto. */
+  async function moveProfiles(ids: string[]) {
+    const ordered = ids.flatMap((id) => profiles.find((profile) => profile.id === id) ?? []);
+    setProfiles(profiles.map((profile) => ids.includes(profile.id) ? ordered.shift() ?? profile : profile));
+    setProfileError("");
+    try {
+      const store = await reorderProfiles(ids);
+      if (store) applyStore(store);
+    } catch (error) {
+      setProfiles(profiles);
+      setProfileError(errorMessage(error, "No se pudo guardar el orden de los perfiles."));
+    }
+  }
   async function createProfile(name: string, apps: string[], startup: boolean): Promise<boolean> {
     if (!name.trim()) return false;
     if (!camera.cameraPath || !camera.modelId) {
@@ -217,7 +230,7 @@ export function useProfiles() {
     finally { setProfileSaving(false); }
   }
 
-  return { camera, options, updateOptions, updateCamera, initialize, followTrayProfile, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile,
+  return { camera, options, updateOptions, updateCamera, initialize, followTrayProfile, reconcileBackgrounds, reconcileDevices, persistCurrentProfile, changeCamera, changeProfile, createProfile, editProfile, removeProfile, moveProfiles,
     profiles, activeProfileId, startupProfileId, appliedProfile, profileSaving, profileError, optionsError, deviceProfiles: profiles.filter((profile) => profile.cameraPath === camera.cameraPath) };
 }
 export type ProfilesController = ReturnType<typeof useProfiles>;

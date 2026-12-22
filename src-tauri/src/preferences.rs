@@ -331,6 +331,16 @@ pub fn delete(app: &AppHandle, profile_id: &str) -> Result<PreferencesStore, Str
     Ok(store)
 }
 
+/// El orden de la lista es el de la ventana, el modo mini y la bandeja.
+pub fn reorder(app: &AppHandle, ids: &[String]) -> Result<PreferencesStore, String> {
+    let path = preferences_path(app)?;
+    let _store = lock_store()?;
+    let mut store = read(&path)?;
+    store.reorder(ids)?;
+    write(&path, &store)?;
+    Ok(store)
+}
+
 /// Submenú «Perfil» de la bandeja: id y nombre de cada perfil, en el orden
 /// del selector de la ventana, y el activo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -357,6 +367,26 @@ impl PreferencesStore {
         } else if self.startup_profile_id.as_deref() == Some(profile_id) {
             self.startup_profile_id = None;
         }
+    }
+
+    /// Reparte `ids` entre los puestos que ya ocupan: los perfiles de otras
+    /// webcams, que la ventana no muestra, no se mueven.
+    fn reorder(&mut self, ids: &[String]) -> Result<(), String> {
+        let slots: Vec<usize> = (0..self.profiles.len())
+            .filter(|&index| ids.contains(&self.profiles[index].id))
+            .collect();
+        let ordered: Vec<CameraProfile> = ids
+            .iter()
+            .filter_map(|id| self.profiles.iter().find(|profile| profile.id == *id))
+            .cloned()
+            .collect();
+        if slots.len() != ids.len() || ordered.len() != ids.len() {
+            return Err("La lista de perfiles cambió. Vuelve a ordenarla.".into());
+        }
+        for (slot, profile) in slots.into_iter().zip(ordered) {
+            self.profiles[slot] = profile;
+        }
+        Ok(())
     }
 
     fn check_removable(&self, profile: &CameraProfile) -> Result<(), String> {
@@ -611,6 +641,33 @@ mod tests {
         select_startup_at(&path).unwrap();
         assert_eq!(read(&path).unwrap().last_profile_id.as_deref(), Some("b"));
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reordering_keeps_the_profiles_of_other_webcams_in_place() {
+        let mut other_camera = profile("otra");
+        other_camera.camera_path = "/dev/video2".into();
+        let mut store = PreferencesStore {
+            profiles: vec![profile("a"), other_camera, profile("b"), profile("c")],
+            last_profile_id: Some("a".into()),
+            ..PreferencesStore::default()
+        };
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let order = |store: &PreferencesStore| -> Vec<String> {
+            store.profiles.iter().map(|item| item.id.clone()).collect()
+        };
+        store.reorder(&ids(&["c", "a", "b"])).unwrap();
+        assert_eq!(order(&store), ["c", "otra", "a", "b"]);
+        // La bandeja usa el mismo orden y el activo no cambia.
+        let tray = store.tray_profiles();
+        assert_eq!(tray.active.as_deref(), Some("a"));
+        let listed: Vec<_> = tray.entries.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(listed, ["c", "a", "b"]);
+        // Con uno que ya no existe o repetido no se pierde ninguno.
+        for wrong in [ids(&["a", "borrado"]), ids(&["a", "a"])] {
+            assert!(store.reorder(&wrong).is_err());
+            assert_eq!(order(&store), ["c", "otra", "a", "b"]);
+        }
     }
 
     #[test]

@@ -56,6 +56,8 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
+- Orden de los perfiles: se arrastran en la cabecera, o Alt+← y Alt+→ con uno
+  enfocado. El modo mini y la bandeja siguen el mismo orden.
 - Perfil de inicio: en **Editar perfil** se marca con cuál se abre siempre Maski.
   Sólo puede haber uno, y no se elimina mientras lo sea. Sin marcar, se abre con
   el último usado.

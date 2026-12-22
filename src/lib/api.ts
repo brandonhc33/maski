@@ -203,6 +203,11 @@ export async function saveProfile(profile: CameraProfile, startup?: boolean): Pr
   return invoke("save_profile", { profile, startup });
 }
 
+/** `ids`: los perfiles de la webcam en uso, en su orden nuevo. */
+export async function reorderProfiles(ids: string[]): Promise<PreferencesStore | null> {
+  return isTauri ? invoke("reorder_profiles", { ids }) : null;
+}
+
 export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
   return isTauri
     ? invoke("delete_profile", { profileId })

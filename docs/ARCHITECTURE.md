@@ -528,6 +528,11 @@ el formato de píxel de la webcam. Tampoco aparecen la pestaña «Recorte» (no
 hay webcam ni modelo; si estaba abierta, se pasa a «Avatar») ni el aviso de
 modelo ausente.
 
+**Orden**: el de `profiles` en `profiles.json`, común a la cabecera, el modo mini
+y la bandeja. `useChipOrder` lo cambia con eventos de puntero, porque Tauri
+reserva el arrastre nativo para los archivos, y `reorder_profiles` recibe sólo
+los de la webcam en uso: los de otras conservan su puesto.
+
 **Perfil de inicio**: `startupProfileId` en `profiles.json`. Al arrancar, antes
 de la bandeja y la ventana, `select_startup` lo deja como último usado y el
 resto lo sigue sin saberlo. Se cambia al guardar **Editar perfil**

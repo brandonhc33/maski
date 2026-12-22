@@ -185,9 +185,19 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
               throw new Error("No se pudo escribir el perfil de prueba.");
             }
             const saved = { ...args.profile, id: args.profile.id || `profile-${nextId++}` };
-            store = { ...store, profiles: [...store.profiles.filter((item) => item.id !== saved.id), saved], lastProfileId: saved.id, activeProfileIds: { [saved.cameraPath]: saved.id } };
+            // Como Rust: el guardado no cambia el orden.
+            const known = store.profiles.some((item) => item.id === saved.id);
+            store = { ...store, profiles: known ? store.profiles.map((item) => item.id === saved.id ? saved : item) : [...store.profiles, saved], lastProfileId: saved.id, activeProfileIds: { [saved.cameraPath]: saved.id } };
             if (args.startup) store.startupProfileId = saved.id;
             else if (args.startup === false && store.startupProfileId === saved.id) store.startupProfileId = null;
+            return store;
+          }
+          case "reorder_profiles": {
+            if (window.__MASKI_TEST__.failNextReorder) {
+              window.__MASKI_TEST__.failNextReorder = false;
+              throw "No se pudieron guardar los perfiles: disco lleno";
+            }
+            store = { ...store, profiles: args.ids.map((id) => store.profiles.find((item) => item.id === id)) };
             return store;
           }
           case "delete_profile": {
@@ -1586,6 +1596,68 @@ test("un perfil guarda las apps que lo activan y el autoguardado las conserva", 
   await page.getByRole("button", { name: "Voltear", exact: true }).first().click();
   await expect.poll(saves).toBeGreaterThan(before);
   expect(await lastSaved()).toEqual(["obs-raro", "brave"]);
+});
+
+test("los perfiles se reordenan arrastrándolos y el modo mini sigue ese orden", async ({ page }) => {
+  await mockTauri(page, { profiles: [{ id: "profile-largo", name: "Clases con un nombre bastante más largo" }, { id: "profile-zoom", name: "Zoom" }] });
+  await page.goto("/");
+  await expectProfile(page, "profile-1");
+  const nav = page.getByRole("navigation", { name: "Perfiles" });
+  const order = () => nav.getByRole("button").evaluateAll((chips) => chips.map((chip) => chip.dataset.profile));
+  const sent = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "reorder_profiles").map((call) => call.args.ids));
+  const chip = (id) => nav.locator(`[data-profile="${id}"]`);
+  const grab = async (id) => {
+    await expect(chip(id)).toBeEnabled();
+    const box = await chip(id).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+  };
+  const slide = async (id, side) => {
+    const box = await chip(id).boundingBox();
+    await page.mouse.move(side === "left" ? box.x + 2 : box.x + box.width - 2, box.y + box.height / 2, { steps: 12 });
+  };
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1" });
+  expect(await order()).toEqual(["profile-1", "profile-largo", "profile-zoom"]);
+
+  // El último pasa a ser el primero; se ve mientras se arrastra y no se elige.
+  await grab("profile-zoom");
+  await slide("profile-1", "left");
+  expect(await order()).toEqual(["profile-zoom", "profile-1", "profile-largo"]);
+  expect(await sent()).toEqual([]);
+  await page.mouse.up();
+  await expect.poll(sent).toEqual([["profile-zoom", "profile-1", "profile-largo"]]);
+  await expectProfile(page, "profile-1");
+  // El autoguardado conserva el orden, y un clic normal sigue eligiendo.
+  await page.getByRole("button", { name: "Voltear", exact: true }).click();
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", mirrorComposition: true });
+  await expect(chip("profile-zoom")).toBeEnabled();
+  expect(await order()).toEqual(["profile-zoom", "profile-1", "profile-largo"]);
+  await chip("profile-zoom").click();
+  await expectProfile(page, "profile-zoom");
+
+  // Escape, o soltarlo en su sitio, no guarda nada.
+  await grab("profile-zoom");
+  await slide("profile-largo", "right");
+  expect(await order()).toEqual(["profile-1", "profile-largo", "profile-zoom"]);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(await order()).toEqual(["profile-zoom", "profile-1", "profile-largo"]);
+  expect(await sent()).toHaveLength(1);
+
+  // Con el teclado, sin perder el foco.
+  await expect(chip("profile-zoom")).toBeEnabled();
+  await chip("profile-zoom").focus();
+  await page.keyboard.press("Alt+ArrowRight");
+  await expect.poll(order).toEqual(["profile-1", "profile-zoom", "profile-largo"]);
+  await expect(chip("profile-zoom")).toBeFocused();
+  // Si no se pudo guardar, vuelve al orden anterior y lo avisa.
+  await page.evaluate(() => { window.__MASKI_TEST__.failNextReorder = true; });
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(page.getByRole("alert").filter({ hasText: "Error al guardar" })).toBeVisible();
+  expect(await order()).toEqual(["profile-1", "profile-zoom", "profile-largo"]);
+
+  await page.getByRole("button", { name: "Modo mini", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Perfil" }).getByRole("option")).toHaveText(["Reunión", "Zoom", "Clases con un nombre bastante más largo"]);
 });
 
 test("un solo perfil de inicio, marcado en su diálogo, que no se puede eliminar", async ({ page }) => {

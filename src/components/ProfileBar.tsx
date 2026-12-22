@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Pencil, Pin, Plus } from "lucide-react";
 import { ProfileDialog } from "./ProfileDialog";
+import { useChipOrder } from "../hooks/useChipOrder";
 import type { ProfilesController } from "../hooks/useProfiles";
 import type { ModelDescriptor } from "../lib/types";
 
@@ -9,11 +10,17 @@ export function ProfileBar({ profiles, models, currentApp }: { profiles: Profile
   const { activeProfileId, startupProfileId, deviceProfiles, profileSaving, profileError } = profiles;
   const startupName = profiles.profiles.find((profile) => profile.id === startupProfileId)?.name;
   const activeProfile = deviceProfiles.find((profile) => profile.id === activeProfileId);
+  const { listRef, order, draggingId, chipProps, endsDrag } = useChipOrder(deviceProfiles.map((profile) => profile.id), (ids) => void profiles.moveProfiles(ids));
+  const chips = order.flatMap((id) => deviceProfiles.find((profile) => profile.id === id) ?? []);
+  function chipTitle(id: string) {
+    const parts = [id === startupProfileId && "Maski se abre con este perfil.", chips.length > 1 && "Arrastra para cambiar el orden."];
+    return parts.filter(Boolean).join(" ") || undefined;
+  }
   return <><div className="profile-bar">
-    <nav className="profile-chips" aria-label="Perfiles">
-      {deviceProfiles.map((profile) => <button key={profile.id} type="button" className="profile-chip" data-profile={profile.id} aria-pressed={profile.id === activeProfileId}
-        title={profile.id === startupProfileId ? `${profile.name}: Maski se abre con este perfil` : undefined}
-        onClick={() => { if (profile.id !== activeProfileId) profiles.changeProfile(profile.id, models); }} disabled={profileSaving}>{profile.id === startupProfileId && <Pin size={13} aria-hidden="true" />}{profile.name}</button>)}
+    <nav ref={listRef} className={draggingId ? "profile-chips is-sorting" : "profile-chips"} aria-label="Perfiles">
+      {chips.map((profile) => <button key={profile.id} type="button" {...chipProps(profile.id)} className={profile.id === draggingId ? "profile-chip is-dragging" : "profile-chip"} data-profile={profile.id} aria-pressed={profile.id === activeProfileId}
+        title={chipTitle(profile.id)}
+        onClick={() => { if (!endsDrag() && profile.id !== activeProfileId) profiles.changeProfile(profile.id, models); }} disabled={profileSaving}>{profile.id === startupProfileId && <Pin size={13} aria-hidden="true" />}{profile.name}</button>)}
       {!deviceProfiles.length && <span className="profile-empty">Sin perfiles</span>}
     </nav>
     <button className="icon-button" onClick={() => activeProfile && setDialog({ mode: "edit", name: activeProfile.name, apps: activeProfile.apps ?? [], profileId: activeProfile.id })} disabled={!activeProfile || profileSaving}
