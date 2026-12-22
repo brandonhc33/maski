@@ -13,6 +13,9 @@ export type VideoFormat = {
   frameRates: number[];
 };
 
+/** Cada uso tiene su biblioteca: la del fondo habitual y la del de espera. */
+export type BackgroundLibrary = "background" | "standby";
+
 export type BackgroundAsset = {
   id: string;
   name: string;
@@ -51,6 +54,8 @@ export type ModelDescriptor = {
   active: boolean;
   compatible: boolean;
   unavailableReason: string | null;
+  /** Ancho y alto fijos de la entrada; la calidad del perfil no los cambia. */
+  fixedInput: [number, number] | null;
 };
 
 /** Entrada del modelo: automática, 256×144 o 640×360 con refinador. */
@@ -97,6 +102,17 @@ export type CameraProfile = ProcessingOptions & {
   height: number;
   fps: number;
   modelId: string;
+  /** Ids de las apps que activan el perfil: su nombre en minúsculas. */
+  apps?: string[];
+};
+
+/** Abrir Maski al iniciar sesión: el archivo de autoarranque es el estado. */
+export type AutostartStatus = {
+  enabled: boolean;
+  /** El archivo `.desktop`, exista o no. */
+  path: string;
+  /** Activado con otro ejecutable; volver a activarlo pone el que está en uso. */
+  otherExecutable: string | null;
 };
 
 export type PreferencesStore = {
@@ -104,6 +120,8 @@ export type PreferencesStore = {
   profiles: CameraProfile[];
   activeProfileIds: Record<string, string>;
   lastProfileId: string | null;
+  /** Con el que Maski empieza siempre; sin él, con el último usado. */
+  startupProfileId?: string | null;
 };
 
 export type EngineState = "idle" | "starting" | "running" | "stopping" | "error";
@@ -146,8 +164,14 @@ export type EngineStatus = {
   standby: boolean;
   selectedCamera: string | null;
   virtualCamera: string | null;
+  /** Detenido, la cámara virtual sigue abierta con la imagen de espera. */
+  idleOutput: boolean;
   cameraConnected: boolean;
   consumerConnected: boolean;
+  /** Nombre de la app que usa la cámara, si se reconoce. */
+  consumerApp?: string | null;
+  /** Nadie mira la cámara ni la ventana: el motor trabaja al mínimo. */
+  resting?: boolean;
   fps: number;
   latency: StageLatencies;
   backend: string;

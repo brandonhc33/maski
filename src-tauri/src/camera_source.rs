@@ -3,8 +3,8 @@
 //! última máscara publicada; nunca escribe en la cámara virtual.
 use crate::{
     capture::{
-        AutomaticExposure, CameraBrightness, CaptureSession, CaptureTarget, ExposureUpdate,
-        FrameRateExposure,
+        AutomaticExposure, CameraBrightness, CaptureSession, CaptureSignals, CaptureTarget,
+        ExposureUpdate, FrameRateExposure,
     },
     pipeline::{
         CameraBrightnessSetting, InferencePreprocessor, LoadedModel, LumaMeter, MODEL_STAGES,
@@ -27,6 +27,8 @@ use tauri::AppHandle;
 
 const CAPTURE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const CAPTURE_STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Espera de la máscara propia de un frame en reposo.
+const FRESH_MASK_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Webcam y modelo con que arranca la fuente.
 pub(crate) struct CameraConfig {
@@ -56,6 +58,11 @@ pub(crate) struct CameraSource {
     fps: u32,
     /// Propio de la fuente: detiene captura e inferencia sin parar la salida.
     stop: Arc<AtomicBool>,
+    /// La captura decodifica sólo un frame cada `REST_INTERVAL`.
+    capture_resting: Arc<AtomicBool>,
+    /// El siguiente frame espera su propia máscara: en reposo la anterior es
+    /// de medio segundo antes y podría destapar la habitación.
+    align_mask: bool,
     capture_target: CaptureTarget,
     capture: Option<CaptureSession>,
     current_camera_path: String,
@@ -99,6 +106,8 @@ impl CameraSource {
             height,
             fps,
             stop: Arc::new(AtomicBool::new(false)),
+            capture_resting: Arc::new(AtomicBool::new(false)),
+            align_mask: false,
             capture: None,
             camera_connected: false,
             next_capture_attempt: Instant::now(),
@@ -155,7 +164,7 @@ impl CameraSource {
             height,
             fps,
             &config.camera_path,
-            Arc::clone(&source.stop),
+            source.capture_signals(),
             Arc::clone(&source.context.metrics),
         )?);
         source.inference_thread =
@@ -167,6 +176,33 @@ impl CameraSource {
         self.command_tx
             .send(InferenceCommand::Swap(model))
             .map_err(|_| "El pipeline dejó de aceptar modelos".to_string())
+    }
+
+    fn capture_signals(&self) -> CaptureSignals {
+        CaptureSignals {
+            stop: Arc::clone(&self.stop),
+            resting: Arc::clone(&self.capture_resting),
+        }
+    }
+
+    /// En reposo o en pausa la captura decodifica lo mínimo. La webcam sigue
+    /// abierta para volver con el siguiente frame.
+    pub(crate) fn set_pace(&mut self, resting: bool, standby: bool) {
+        self.capture_resting
+            .store(resting || standby, Ordering::Release);
+        self.align_mask = !standby && (resting || self.align_mask);
+    }
+
+    /// Espera una máscara posterior a `published`; devuelve si llegó.
+    fn wait_for_fresh_mask(&self, published: u64) -> bool {
+        let started = Instant::now();
+        while self.context.report.published_masks.load(Ordering::Acquire) == published {
+            if started.elapsed() >= FRESH_MASK_TIMEOUT {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        true
     }
 
     fn spawn_inference(
@@ -337,7 +373,7 @@ impl CameraSource {
                         self.height,
                         self.fps,
                         &path,
-                        Arc::clone(&self.stop),
+                        self.capture_signals(),
                         Arc::clone(&self.context.metrics),
                     ) {
                         Ok(session) => {
@@ -406,8 +442,13 @@ impl CameraSource {
                 Some(&self.current_camera_path),
             );
         }
-        if let Some(inference_tx) = &self.inference_tx {
-            let _ = inference_tx.try_send(Arc::clone(&frame));
+        let published = self.context.report.published_masks.load(Ordering::Acquire);
+        let sent = self
+            .inference_tx
+            .as_ref()
+            .is_some_and(|inference_tx| inference_tx.try_send(Arc::clone(&frame)).is_ok());
+        if std::mem::take(&mut self.align_mask) && !(sent && self.wait_for_fresh_mask(published)) {
+            return CameraPoll::Pending;
         }
         CameraPoll::Frame(frame)
     }
@@ -598,7 +639,7 @@ impl CameraSource {
             self.height,
             self.fps,
             &self.current_camera_path,
-            Arc::clone(&self.stop),
+            self.capture_signals(),
             Arc::clone(&self.context.metrics),
             frames,
         )

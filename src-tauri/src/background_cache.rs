@@ -1,14 +1,19 @@
 use image::{DynamicImage, ImageDecoder, RgbaImage};
-use std::{collections::VecDeque, path::Path, sync::Arc};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 16;
 
-/// Los archivos importados son inmutables; eliminar un id invalida su entrada.
-/// Los ajustes prestan el mismo Arc, que reconoce la caché del compositor.
+/// Los archivos importados son inmutables; eliminar un fondo invalida su
+/// entrada. Se indexa por ruta: cada biblioteca tiene sus ids. Los ajustes
+/// prestan el mismo Arc, que reconoce la caché del compositor.
 #[derive(Default)]
 pub(crate) struct BackgroundCache {
-    entries: VecDeque<(String, Arc<RgbaImage>)>,
+    entries: VecDeque<(PathBuf, Arc<RgbaImage>)>,
     bytes: usize,
 }
 
@@ -60,14 +65,14 @@ fn decode_reader<R: std::io::BufRead + std::io::Seek>(
 
 impl BackgroundCache {
     pub(crate) fn load(&mut self, directory: &Path, id: &str) -> Result<Arc<RgbaImage>, String> {
-        let id = safe_background_id(id)?;
-        if let Some(position) = self.entries.iter().position(|(key, _)| key == id) {
+        let path = directory.join(safe_background_id(id)?);
+        if let Some(position) = self.entries.iter().position(|(key, _)| *key == path) {
             let entry = self.entries.remove(position).expect("posición comprobada");
             let image = Arc::clone(&entry.1);
             self.entries.push_back(entry);
             return Ok(image);
         }
-        let image = Arc::new(decode_background(&directory.join(id))?);
+        let image = Arc::new(decode_background(&path)?);
         let bytes = image.as_raw().len();
         while !self.entries.is_empty()
             && (self.bytes + bytes > MAX_CACHE_BYTES || self.entries.len() >= MAX_CACHE_ENTRIES)
@@ -76,12 +81,13 @@ impl BackgroundCache {
             self.bytes -= evicted.as_raw().len();
         }
         self.bytes += bytes;
-        self.entries.push_back((id.into(), Arc::clone(&image)));
+        self.entries.push_back((path, Arc::clone(&image)));
         Ok(image)
     }
 
-    pub(crate) fn invalidate(&mut self, id: &str) {
-        if let Some(position) = self.entries.iter().position(|(key, _)| key == id) {
+    pub(crate) fn invalidate(&mut self, directory: &Path, id: &str) {
+        let path = directory.join(id);
+        if let Some(position) = self.entries.iter().position(|(key, _)| *key == path) {
             let (_, image) = self.entries.remove(position).expect("posición comprobada");
             self.bytes -= image.as_raw().len();
         }
@@ -129,7 +135,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let second = cache.load(&directory.0, "fondo.png").unwrap();
         assert!(Arc::ptr_eq(&first, &second));
-        cache.invalidate("fondo.png");
+        cache.invalidate(&directory.0, "fondo.png");
         assert!(cache.load(&directory.0, "fondo.png").is_err());
         RgbaImage::from_pixel(2, 2, Rgba([7, 8, 9, 255]))
             .save(&path)
@@ -138,6 +144,31 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &replaced));
         assert_eq!(first.get_pixel(0, 0).0, [1, 2, 3, 255]);
         assert_eq!(replaced.get_pixel(0, 0).0, [7, 8, 9, 255]);
+    }
+
+    #[test]
+    fn keeps_the_same_id_of_each_library_apart() {
+        let directory = TempDirectory::new();
+        let (habitual, standby) = (directory.0.join("habitual"), directory.0.join("espera"));
+        for (library, value) in [(&habitual, 1), (&standby, 2)] {
+            fs::create_dir_all(library).unwrap();
+            RgbaImage::from_pixel(1, 1, Rgba([value, 0, 0, 255]))
+                .save(library.join("fondo.png"))
+                .unwrap();
+        }
+        let mut cache = BackgroundCache::default();
+        let background = cache.load(&habitual, "fondo.png").unwrap();
+        let standby_image = cache.load(&standby, "fondo.png").unwrap();
+        assert_eq!(background.get_pixel(0, 0).0[0], 1);
+        assert_eq!(standby_image.get_pixel(0, 0).0[0], 2);
+        // Borrar el de espera no retira el habitual de la caché.
+        fs::remove_file(standby.join("fondo.png")).unwrap();
+        cache.invalidate(&standby, "fondo.png");
+        assert!(cache.load(&standby, "fondo.png").is_err());
+        assert!(Arc::ptr_eq(
+            &background,
+            &cache.load(&habitual, "fondo.png").unwrap()
+        ));
     }
 
     #[test]
@@ -156,8 +187,18 @@ mod tests {
             .save(directory.0.join("next.png"))
             .unwrap();
         cache.load(&directory.0, "next.png").unwrap();
-        assert!(cache.entries.iter().any(|(id, _)| id == "0.png"));
-        assert!(!cache.entries.iter().any(|(id, _)| id == "1.png"));
+        assert!(
+            cache
+                .entries
+                .iter()
+                .any(|(path, _)| *path == directory.0.join("0.png"))
+        );
+        assert!(
+            !cache
+                .entries
+                .iter()
+                .any(|(path, _)| *path == directory.0.join("1.png"))
+        );
         assert_eq!(cache.bytes, MAX_CACHE_ENTRIES * 4);
         for id in [
             "",

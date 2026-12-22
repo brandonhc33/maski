@@ -22,10 +22,10 @@
 10. Suspender y reanudar el equipo.
 11. Comparar el recorte con suavizado temporal al 0%, 65% y 100% en cabello y
     manos en movimiento, verificando reducción de parpadeo sin congelar la máscara.
-12. Con poca luz, alternar Fluidez: Sí debe fijar exposición para sostener los
-    FPS; No debe devolver el control de exposición a la webcam, permitiendo
+12. Con poca luz, alternar «Mantener los FPS con poca luz»: activado debe fijar exposición para sostener los
+    FPS; desactivado debe devolver el control de exposición a la webcam, permitiendo
     menos FPS. Cambiar en vivo varias veces y comprobar que vuelve la captura.
-13. Alternar Brillo de la webcam entre Sin cambios, Manual y Automático.
+13. Alternar Luz de la webcam entre Sin cambios, Manual y Automático.
     Comparar cabello y manos en el recorte y observar saturación y ruido.
     En Automático el valor debe quedarse cerca del de fábrica; al volver a
     Sin cambios o detener debe restaurarse el brillo original. Detener debe
@@ -51,6 +51,12 @@ Objetivo MVP en RTX 3060 Ti:
 
 - [x] Chrome/Chromium (preview WebRTC) (08-10-2026, Google Chrome 154 con
   perfil temporal, escenario `browsers`; detección del consumidor < 1 s).
+- [x] Chrome con Maski detenido (cámara virtual en reposo) (18-10-2026,
+  escenario `browsers`): la lista, recibe la imagen de espera y la misma pista
+  sigue viva al Iniciar y al Detener. Con el binario de
+  `measures_the_idle_output_cpu` como emisor (17-10-2026), Chrome 155 la ve en
+  la misma página sin recargar (con `devicechange`), al recargar y en una
+  pestaña nueva, y la pierde al cerrarse; Firefox, sólo en una pestaña nueva.
 - [ ] Google Meet en Chromium (preview y llamada de prueba).
 - [ ] Discord (preview y llamada de prueba).
 - [ ] Zoom (preview y llamada de prueba).
@@ -62,12 +68,13 @@ Objetivo MVP en RTX 3060 Ti:
 
 Ejecutar con el pipeline activo a 1280×720/30 FPS:
 
-1. Confirmar `Webcam: Conectada` y `Consumidor: En espera` en Maski.
+1. Abrir el estado («Todo bien») y confirmar `Webcam: Recibiendo imagen` y
+   `Uso: Ninguna app la está usando`.
 2. Abrir `/dev/video10` en cada aplicación de la matriz. En menos de un segundo
-   debe aparecer `Consumidor: Conectado`; al cerrar la captura debe volver a
-   `En espera` en menos de un segundo.
+   debe aparecer `Una app la está usando`; al cerrar la captura debe volver a
+   `Ninguna app la está usando` en menos de un segundo.
 3. Desconectar físicamente la webcam. El motor debe permanecer en estado activo,
-   marcar `Webcam: Reconectando`, publicar 0 FPS y conservar abierta la cámara
+   marcar `Webcam: Sin señal`, publicar 0 FPS y conservar abierta la cámara
    virtual.
 4. Reconectar la webcam al mismo puerto. La imagen debe volver sin intervención
    en aproximadamente 1–2 segundos aunque Linux le asigne otro `/dev/videoN`.
@@ -118,17 +125,45 @@ aislados en `/tmp/maski-native`; nunca usa la biblioteca ni los perfiles
 personales. Acciona la bandeja por StatusNotifierItem/dbusmenu y comprueba
 nodos, descriptores y controles de la webcam con `/proc` y `v4l2-ctl`.
 Exige Maski cerrado y los nodos libres; no compilar durante la ejecución.
+Usa `python3` con Pillow y numpy: si el de mise o pyenv no los tiene, poner
+delante en `PATH` una carpeta con un enlace `python3` a `/usr/bin/python3`.
 
 ```bash
 npx tauri build --no-bundle
 node scripts/native-validation/run.mjs library csp engine cycles errors diagnostics download
+node scripts/native-validation/run.mjs tray autostart browsers
 cargo build -p maski-app
 MASKI_BINARY=target/debug/maski-app node scripts/native-validation/run.mjs hmr
 ```
 
+Con Maski abierto y el motor detenido la salida sigue abierta en reposo:
+`nodesFree(pid)` exige la webcam libre y la salida sólo en manos de Maski, con
+un descriptor; sin pid, con la aplicación ya cerrada, ambas libres. `errors`
+espera la salida en reposo tras el error de inicio. `tray` acciona los
+submenús «Perfil» y «Origen» (antes «Fuente») con el motor detenido y en
+marcha: el submenú se rehace al guardar un perfil, elegir detenido no arranca
+nada ni vuelve a aplicar la fuente, y en marcha la salida publica el fondo
+del perfil con un solo descriptor. `autostart` abre Maski con `--bandeja`
+(ventana oculta, icono en la bandeja y cámara virtual en reposo) y comprueba
+que abrirlo otra vez muestra la ventana; `engine` comprueba que sin
+`--bandeja` se muestra. `browsers` abre Google Chrome antes de Iniciar: lista
+«Maski Virtual Camera» y recibe la imagen de espera (`#171923`), Maski cuenta
+la llamada, con esa misma pista Iniciar pasa al color publicado y Detener
+vuelve a la espera sin cortarla; después mide en marcha la detección del
+consumidor en 5 aperturas. El perfil del arnés usa 1280×720 a 30 FPS, el
+formato del reposo: con otro, el inicio se rechazaría con Chrome leyendo.
+
 `MASKI_NATIVE_LIBRARY` (200), `MASKI_NATIVE_SWITCHES` (60),
 `MASKI_NATIVE_CYCLES` (20), `MASKI_NATIVE_RATE` y `MASKI_NATIVE_CUT_BYTES`
-ajustan tamaños; `MASKI_NATIVE_KEEP_LIBRARY=1` reutiliza los fondos generados.
+ajustan tamaños; `MASKI_NATIVE_KEEP_LIBRARY=1` reutiliza los fondos generados
+(los devuelve a la raíz para repetir la migración). El escenario `library`
+genera la biblioteca con el formato anterior, en la raíz de `backgrounds/`, y
+comprueba que la primera apertura la lleva entera a `habitual/` con su
+resumen en `migracion.log`, sin tocar los originales, y que la segunda no
+vuelve a migrar. Importa además en la de espera por IPC (el botón abriría el
+selector de archivos del sistema): su miniatura carga por el protocolo de
+assets, la habitual no puede borrarla y se borra en la suya. `video` y `csp`
+usan `habitual/`.
 Los fotogramas capturados de la salida se borran al terminar. Siguen siendo
 manuales la reconexión física, el respaldo FFmpeg con una cámara que lo
 necesite y las revisiones visuales.
@@ -141,7 +176,8 @@ Además de las pruebas automáticas, revisar en Tauri nativo:
    ventana debe responder durante la carga ONNX y la espera del pipeline;
    los controles de inicio y modelo deben impedir solicitudes duplicadas.
 2. Alternar operaciones desde ventana y bandeja; debe existir como máximo
-   un pipeline y los nodos deben quedar libres al detener. Repetir 20 ciclos.
+   un pipeline y, al detener, la webcam libre y la salida sólo en manos de
+   Maski, con un descriptor (el reposo). Repetir 20 ciclos.
 3. Provocar un error de inicio, consultar el estado y volver a iniciar con una
    configuración válida. No debe quedar un estado de transición atascado.
 
@@ -167,10 +203,14 @@ del respaldo del 7.
 
 Acreditado en Tauri/WebKitGTK nativo el 08-10-2026 con los escenarios
 `library`, `csp` y `hmr`; las pruebas Chromium con IPC simulado comprueban el
-frontend y la política sobre el build, no el protocolo nativo.
+frontend y la política sobre el build, no el protocolo nativo. Con las dos
+bibliotecas ([`PLAN_FONDOS.md`](PLAN_FONDOS.md)) el arnés está adaptado pero
+aún no se ha ejecutado en nativo.
 
 1. Abrir una biblioteca existente: comprobar miniaturas sin perder ids,
-   originales ni fondos seleccionados. La siguiente apertura no debe volver
+   originales ni fondos seleccionados. Una biblioteca con el formato anterior
+   se reparte entre `habitual/` y `espera/` según los perfiles, con su
+   registro en `migracion.log`. La siguiente apertura no debe volver
    a decodificar originales que ya tengan miniatura.
 2. Importar PNG, JPEG y WebP, incluidos nombres con espacios/acentos. Probar
    una imagen corrupta y otra de más de 12 MiB: deben mostrar un error sin
@@ -182,8 +222,10 @@ frontend y la política sobre el build, no el protocolo nativo.
    siguientes, respuesta de navegación y RSS durante cambios de fondo. El
    límite LRU no limita todo el RSS ni los lectores retenidos.
 5. En el build de producción comprobar que preview, miniaturas, IPC y exportación
-   funcionan sin infracciones CSP. Comprobar que el protocolo de assets rechaza
-   archivos fuera de `backgrounds/thumbnails` y recursos remotos. Repetir en
+   funcionan sin infracciones CSP. Comprobar que el protocolo de assets carga
+   miniaturas de `backgrounds/habitual/thumbnails` y
+   `backgrounds/espera/thumbnails` y rechaza el resto de archivos (también los
+   originales) y los recursos remotos. Repetir en
    desarrollo para verificar HMR con su política separada: en escritorio la
    envía Vite como cabecera. Si WebKit conserva una respuesta HTML anterior,
    vaciar su caché para que se aplique.
@@ -193,8 +235,9 @@ frontend y la política sobre el build, no el protocolo nativo.
 1. Importar MP4, GIF y WebP animado. Comprobar primer frame en la miniatura,
    duración de una vuelta y cambios de imagen al reproducir. WebP estático
    debe continuar como imagen, sin selector de resolución del video.
-2. Reproducir 720p y 1080p con vista previa y confirmar un único FFmpeg,
-   `-hwaccel cuda` o `vaapi` cuando el equipo lo admite, y 30 FPS de salida.
+2. Reproducir 720p y 1080p con vista previa y confirmar un único FFmpeg por
+   CPU y 30 FPS de salida. Con un video de más de 1080p en Máxima, `-hwaccel
+   cuda` o `vaapi` cuando el equipo lo admite.
    Un dispositivo no disponible debe dar paso a CPU y conservar la cámara.
 3. Cerrar la ventana sin consumidor, esperar dos segundos y medir CPU del
    decodificador durante 1,5 s: no debe avanzar. Abrir desde la bandeja o una
@@ -216,7 +259,7 @@ cargo test -p maski-app decodes_with_nvdec_without_software_fallback -- --ignore
 ```
 
 Para repetir la comparación CPU de 40 s con un fondo en movimiento, usar
-`MASKI_SOAK_PREVIEW=1` junto con `MASKI_SOAK_BACKGROUND=/ruta/fondo.video`,
+`MASKI_SOAK_BACKGROUND=/ruta/fondo.video`,
 `MASKI_SOAK_SECONDS=40`, `MASKI_SOAK_CPU=1` y `MASKI_SOAK_PRIORITIZE_FPS=1`.
 Sin vista previa ni consumidor, el fondo se pausa y esa medición sólo ejercita
 la composición del último frame.
@@ -232,12 +275,16 @@ los soaks y las de veadotube). Entre paréntesis, el valor por defecto.
 | `maski-linux`: `reads_exclusive_caps_from_the_real_virtual_camera` | v4l2loopback con la cámara virtual de Maski | `MASKI_EXPECT_EXCLUSIVE_CAPS` (`1`: espera `exclusive_caps=1`) |
 | `maski-linux`: `detects_a_real_v4l2_consumer` | v4l2loopback y FFmpeg; ocupa la cámara virtual | `MASKI_VIRTUAL_CAMERA` (`/dev/video10`) |
 | `output::tests::publishes_frames_and_ignores_its_own_descriptor` | v4l2loopback y FFmpeg; ocupa la cámara virtual | `MASKI_VIRTUAL_CAMERA` (`/dev/video10`) |
+| `idle_output::tests::keeps_the_virtual_camera_announced_from_idle_to_running_and_back` | v4l2loopback con `exclusive_caps=1`, PipeWire y FFmpeg; ocupa la cámara virtual. Muestrea el anuncio cada 5 ms de reposo a marcha y de vuelta con el mismo descriptor | `MASKI_VIRTUAL_CAMERA` (la «Maski Virtual Camera») |
+| `idle_output::tests::measures_the_idle_output_cpu` | v4l2loopback y FFmpeg; ocupa la cámara virtual el doble de la duración. CPU de `maski-reposo` y `maski-consumer` sin y con un lector (en release) | `MASKI_IDLE_SECONDS` (20), `MASKI_VIRTUAL_CAMERA` |
 | `capture::tests::applies_and_restores_automatic_exposure` | Una webcam libre con exposición automática | — |
 | `pipeline::tests::fp32_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP32, CUDA, cuBLAS y cuDNN | — |
 | `pipeline::tests::fp16_cuda_preserves_recurrent_outputs_and_reset` | Pesos FP16, CUDA, cuBLAS y cuDNN | — |
 | `pipeline::tests::exports_refiner_comparison` | Una webcam; guarda imágenes de la cámara | `MASKI_REFINER_COMPARISON_DIR` (carpeta de salida, obligatoria), `MASKI_REFINER_COMPARISON_FRAMES` (90), `MASKI_SOAK_MODEL`, `MASKI_SOAK_CPU` |
 | `background_video::tests::decodes_with_nvdec_without_software_fallback` | NVIDIA con NVDEC y FFmpeg con CUDA | — |
-| `service::tests::sustains_processed_frames_for_ten_minutes` | Una webcam y v4l2loopback | `MASKI_SOAK_SECONDS` (600), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_MODEL` (`rvm-mobilenetv3-fp32`), `MASKI_SOAK_CPU` (sin CUDA), `MASKI_SOAK_REFINER` (`1` Detalle, `0` Rendimiento; Automática), `MASKI_SOAK_BRIGHTNESS` (`auto` o un porcentaje; sin cambios), `MASKI_SOAK_PRIORITIZE_FPS` (Fluidez), `MASKI_SOAK_TOGGLE_FLUIDITY` (la alterna cada 10 s), `MASKI_SOAK_PREVIEW`, `MASKI_SOAK_BACKGROUND` (imagen o carpeta `.video`; desenfoque), y a los 2 s `MASKI_SOAK_SWAP_MODEL`, `MASKI_SOAK_SWAP_BACKEND` (`cpu` o `cuda`) y `MASKI_SOAK_SWAP_REFINER` |
+| `background_migration::tests::migrates_a_copy_of_a_real_library` | Una **copia** de una biblioteca real y de su `profiles.json` (mueve los archivos de la copia) | `MASKI_MIGRATION_LIBRARY` (la copia de `backgrounds/`, obligatoria), `MASKI_MIGRATION_PROFILES` (la copia de `profiles.json`, obligatoria) |
+| `service::tests::measures_the_cost_with_and_without_viewers` | Una webcam, v4l2loopback, FFmpeg y un minuto | `MASKI_SOAK_MODEL`. Muestra la CPU a la vista, en reposo y con un lector, y cuánto tarda en despertar |
+| `service::tests::sustains_processed_frames_for_ten_minutes` | Una webcam y v4l2loopback | `MASKI_SOAK_SECONDS` (600), `MASKI_SOAK_MIN_FPS` (27), `MASKI_SOAK_MODEL` (`rvm-mobilenetv3-fp32`), `MASKI_SOAK_CPU` (sin CUDA), `MASKI_SOAK_REFINER` (`1` Detalle, `0` Rendimiento; Automática), `MASKI_SOAK_BRIGHTNESS` (`auto` o un porcentaje; sin cambios), `MASKI_SOAK_PRIORITIZE_FPS` (Fluidez), `MASKI_SOAK_TOGGLE_FLUIDITY` (la alterna cada 10 s), `MASKI_SOAK_BACKGROUND` (imagen o carpeta `.video`; desenfoque), y a los 2 s `MASKI_SOAK_SWAP_MODEL`, `MASKI_SOAK_SWAP_BACKEND` (`cpu` o `cuda`) y `MASKI_SOAK_SWAP_REFINER` |
 | `veadotube_source::tests::receives_a_shared_memory_producer_and_survives_its_restart` | PipeWire; crea un emisor sintético de memoria compartida en el proceso | — |
 | `veadotube_source::tests::receives_a_running_veadotube_through_the_gpu` | veadotube con su servidor PipeWire (instancia aislada) y la GPU | `MASKI_VEADOTUBE_INSTANCES` (`~/.veadotube/instances`), `MASKI_VEADOTUBE_DUMP` (PNG del frame, premultiplicado) |
 | `veadotube_client::tests::follows_a_running_veadotube` | veadotube con su servidor WebSocket (instancia aislada) | `MASKI_VEADOTUBE_INSTANCES`, `MASKI_VEADOTUBE_RESTART` (espera a que se cierre y se vuelva a abrir veadotube) |
@@ -322,7 +369,7 @@ fuente no va a 48 kHz (±2 %), es decir, si le falta el reloj.
 Frente a otro commit, soaks de 40 s (`MASKI_SOAK_SECONDS=40`) en orden ABBA
 en las variantes sin Fluidez, con Fluidez
 (`MASKI_SOAK_PRIORITIZE_FPS=1`) y con Fluidez, fondo de video y vista previa
-(`MASKI_SOAK_PREVIEW=1`, `MASKI_SOAK_BACKGROUND=<carpeta .video>`). El
+(`MASKI_SOAK_BACKGROUND=<carpeta .video>`). El
 commit anterior va en un worktree en `/tmp` con `dist/` y
 `models/rvm_mobilenetv3_fp32.onnx` copiados (en las pruebas el modelo se
 busca junto al repositorio) y, como `/tmp` es tmpfs, el `target` en disco
@@ -333,12 +380,18 @@ los dos árboles; la CPU por hilo de esa variante no vale.
 
 ### Pendiente manual
 
-- El submenú **Fuente** de la bandeja (Cámara · veadotube, marcado el
-  actual, guarda la elección en el perfil activo) no se probó en el
-  escritorio: la lógica tiene pruebas en Rust, pero no se abrió la interfaz
-  de Maski en la sesión del usuario.
+- El submenú **Origen** de la bandeja (antes **Fuente**; Cámara ·
+  veadotube, marcado el actual, guarda la elección en el perfil activo) y el
+  submenú **Perfil** no se han usado a mano: la lógica tiene pruebas en Rust
+  y en la interfaz, y el escenario `tray` del arnés los acciona por dbusmenu
+  (pasa el 18-10-2026).
 - En una llamada real (Meet, Discord o Zoom): cambiar Cámara ↔ veadotube con
   la llamada abierta, elegir expresiones, aplicar un perfil con veadotube e
   iniciar sin webcam conectada.
 - La versión completa de veadotube (en acceso anticipado el 17-10-2026): el
   descubrimiento y el cliente son genéricos, pero no se ha probado.
+- Perfil según la app: abrir la cámara desde Chrome, Zen, Discord y Zoom, y
+  comprobar el nombre («Discord te está viendo») y el cambio de perfil. La
+  identificación tiene pruebas con nombres de ejecutable, no con esas apps.
+- Modo mini en el escritorio propio: tamaño, «siempre encima» y vuelta desde una
+  ventana maximizada. En X11 (Xvfb con openbox) cambia y recupera el tamaño.

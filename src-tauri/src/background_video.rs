@@ -7,7 +7,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -129,11 +132,31 @@ struct Playback {
 type PlaybackControl = (Mutex<Playback>, Condvar);
 type DecoderProcess = Mutex<Option<FfmpegCapture>>;
 
+/// El último frame y cuántos se han publicado: los slots se reutilizan, así
+/// que su dirección no distingue un frame nuevo del que ya se vio.
+#[derive(Default)]
+struct Latest {
+    frame: Mutex<Option<Arc<Vec<u8>>>>,
+    published: AtomicU64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Decoder {
     Cuda,
     Vaapi(PathBuf),
     Software,
+}
+
+/// Hasta 1080p, por CPU: con GPU el frame vuelve igualmente a memoria y se
+/// ahorra poco. Medido con un video de 24 FPS y salida de 720p: 13 % de un
+/// núcleo en los dos casos con el de 720p, y 30 % por 26 % con el de 1080p, a
+/// cambio de 115 MiB de memoria y 210 MiB de vídeo.
+fn decoders_for(height: u32) -> Vec<Decoder> {
+    if height <= 1080 {
+        vec![Decoder::Software]
+    } else {
+        available_decoders()
+    }
 }
 
 fn available_decoders() -> Vec<Decoder> {
@@ -161,14 +184,19 @@ pub(crate) struct VideoPlayer {
     source: VideoSource,
     size: (u32, u32),
     control: Arc<PlaybackControl>,
-    latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    latest: Arc<Latest>,
     process: Arc<DecoderProcess>,
     reader: Option<JoinHandle<()>>,
 }
 
 impl VideoPlayer {
     pub(crate) fn start(source: VideoSource, width: u32, height: u32, active: bool) -> Self {
-        Self::with_decoders(source, width, height, active, available_decoders())
+        // Una fuente sin variantes no llega a decodificarse.
+        let decoders = match source.variants.is_empty() {
+            true => Vec::new(),
+            false => decoders_for(source.variant_for(height).height),
+        };
+        Self::with_decoders(source, width, height, active, decoders)
     }
 
     fn with_decoders(
@@ -188,7 +216,7 @@ impl VideoPlayer {
                 }),
                 Condvar::new(),
             )),
-            latest: Arc::new(Mutex::new(None)),
+            latest: Arc::default(),
             process: Arc::new(Mutex::new(None)),
             reader: None,
         };
@@ -274,7 +302,15 @@ impl VideoPlayer {
     /// Último frame decodificado. El mutex sólo protege el intercambio de Arc;
     /// nunca se mantiene durante lectura, decodificación o espera.
     pub(crate) fn latest(&self) -> Option<Arc<Vec<u8>>> {
-        self.latest.lock().ok().and_then(|latest| latest.clone())
+        self.latest
+            .frame
+            .lock()
+            .ok()
+            .and_then(|latest| latest.clone())
+    }
+
+    pub(crate) fn published(&self) -> u64 {
+        self.latest.published.load(Ordering::Acquire)
     }
 }
 
@@ -356,7 +392,7 @@ fn read_frames(
     frame_bytes: usize,
     interval: Duration,
     control: &PlaybackControl,
-    latest: &Mutex<Option<Arc<Vec<u8>>>>,
+    latest: &Latest,
 ) {
     let mut pool = FramePool::new(FRAME_SLOTS, frame_bytes);
     let mut deadline = Instant::now();
@@ -401,7 +437,8 @@ fn read_frames(
             break;
         }
         if first || playback.active {
-            *latest.lock().unwrap() = Some(Arc::clone(slot));
+            *latest.frame.lock().unwrap() = Some(Arc::clone(slot));
+            latest.published.fetch_add(1, Ordering::Release);
             first = false;
         }
         deadline += interval;

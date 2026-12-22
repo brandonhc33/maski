@@ -2,15 +2,18 @@
 //! consumidores, el compositor, la vista previa y el reloj. La fuente (la
 //! webcam con RVM o el avatar de veadotube) entrega el primer plano; el
 //! servicio lo compone sobre el fondo, lo convierte a YUYV y lo publica.
-//! Cambiar de fuente no cierra `/dev/video10`.
+//! Cambiar de fuente no cierra `/dev/video10`, y el descriptor llega del
+//! reposo (`idle_output`) y vuelve a él al detenerse.
 use crate::{
     camera_source::{CameraConfig, CameraPoll, CameraSource},
+    capture::REST_INTERVAL,
     frame_pool::FramePool,
     output::VirtualCameraOutput,
     pipeline::{
         ConsumerTracker, LoadedModel, NativeEffectSettings, OutputCompositor, PreviewEncoder,
         SharedStageMetrics, Stage, StageMetrics,
     },
+    preview::{PREVIEW_INTERVAL, Preview},
     types::{EngineState, EngineStatus, SourceKind, StageLatencies},
     veadotube_source::{VeadotubeConfig, VeadotubePoll, VeadotubeSource, VeadotubeState},
 };
@@ -27,6 +30,28 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 
 const CONSUMER_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Con los avisos de apertura, un barrido de respaldo para los descriptores
+/// heredados o pasados entre procesos, que no avisan.
+const CONSUMER_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
+/// Margen antes de bajar el ritmo: las apps abren y cierran la cámara al
+/// enumerarla o al cambiar de ajustes.
+const REST_AFTER: Duration = Duration::from_secs(3);
+
+/// Decide el reposo: nadie lee la cámara virtual ni ve la ventana.
+#[derive(Default)]
+struct RestClock {
+    unwatched_since: Option<Instant>,
+}
+
+impl RestClock {
+    fn resting(&mut self, watched: bool, now: Instant) -> bool {
+        if watched {
+            self.unwatched_since = None;
+            return false;
+        }
+        now - *self.unwatched_since.get_or_insert(now) >= REST_AFTER
+    }
+}
 
 /// Fuente con que arranca el servicio o a la que cambia.
 pub(crate) enum SourceConfig {
@@ -41,13 +66,15 @@ pub(crate) struct ServiceConfig {
 
 /// Formato de la cámara virtual y estado compartido con la aplicación.
 pub(crate) struct OutputConfig {
+    /// La salida ya abierta en reposo, con este formato; sin ella se abre aquí.
+    pub device: Option<VirtualCameraOutput>,
     pub virtual_camera_path: String,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub settings: Arc<RwLock<NativeEffectSettings>>,
     pub engine: Arc<Mutex<EngineStatus>>,
-    pub preview_enabled: Arc<AtomicBool>,
+    pub preview: Arc<Preview>,
     pub standby: Arc<AtomicBool>,
     pub app: Option<AppHandle>,
 }
@@ -107,9 +134,23 @@ impl SourceSwitch {
     }
 }
 
+/// Un inicio fallido devuelve la salida que recibió o abrió, para que vuelva
+/// al reposo sin cerrarse.
+pub(crate) struct StartError {
+    pub message: String,
+    pub output: Option<VirtualCameraOutput>,
+}
+
+impl std::fmt::Debug for StartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
 pub struct ServiceHandle {
     stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
+    /// El hilo devuelve la salida al terminar; `None` si dejó de poder escribir.
+    join: Option<JoinHandle<Option<VirtualCameraOutput>>>,
     command_tx: mpsc::Sender<ServiceCommand>,
     #[cfg_attr(not(test), allow(dead_code))]
     report: Arc<ServiceReport>,
@@ -156,11 +197,10 @@ impl ServiceHandle {
         .filter(|value| value.is_finite())
     }
 
-    pub fn stop(mut self) {
+    /// Devuelve la salida abierta para el reposo.
+    pub(crate) fn stop(mut self) -> Option<VirtualCameraOutput> {
         self.stop.store(true, Ordering::Release);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
+        self.join.take().and_then(|join| join.join().ok().flatten())
     }
 }
 
@@ -173,7 +213,7 @@ impl Drop for ServiceHandle {
     }
 }
 
-pub(crate) fn start(config: ServiceConfig) -> Result<ServiceHandle, String> {
+pub(crate) fn start(mut config: ServiceConfig) -> Result<ServiceHandle, Box<StartError>> {
     // Con nombre, la CPU de la composición paralela se distingue de la del
     // resto de hilos en las mediciones. Sólo el primer intento configura el
     // pool global; los siguientes devuelven error y se ignoran.
@@ -186,11 +226,19 @@ pub(crate) fn start(config: ServiceConfig) -> Result<ServiceHandle, String> {
     let (command_tx, command_rx) = mpsc::channel();
     let report = Arc::new(ServiceReport::default());
     let thread_report = Arc::clone(&report);
+    // Si el hilo no llega a crearse, la salida vuelve con el error.
+    let device = Arc::new(Mutex::new(config.output.device.take()));
+    let thread_device = Arc::clone(&device);
     let join = thread::Builder::new()
         .name("maski-output".into())
         .spawn(move || {
+            let mut device = thread_device
+                .lock()
+                .ok()
+                .and_then(|mut device| device.take());
             let result = run_service(
                 config,
+                &mut device,
                 thread_stop,
                 command_rx,
                 startup_tx.clone(),
@@ -199,27 +247,32 @@ pub(crate) fn start(config: ServiceConfig) -> Result<ServiceHandle, String> {
             if let Err(error) = result {
                 let _ = startup_tx.try_send(Err(error.clone()));
             }
+            device
         })
-        .map_err(|error| format!("No se pudo iniciar el pipeline: {error}"))?;
+        .map_err(|error| {
+            Box::new(StartError {
+                message: format!("No se pudo iniciar el pipeline: {error}"),
+                output: device.lock().ok().and_then(|mut device| device.take()),
+            })
+        })?;
 
-    match startup_rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(Ok(())) => Ok(ServiceHandle {
-            stop,
-            join: Some(join),
-            command_tx,
-            report,
-        }),
-        Ok(Err(error)) => {
-            stop.store(true, Ordering::Release);
-            let _ = join.join();
-            Err(error)
+    let message = match startup_rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(())) => {
+            return Ok(ServiceHandle {
+                stop,
+                join: Some(join),
+                command_tx,
+                report,
+            });
         }
-        Err(_) => {
-            stop.store(true, Ordering::Release);
-            let _ = join.join();
-            Err("El pipeline no respondió durante el inicio".into())
-        }
-    }
+        Ok(Err(error)) => error,
+        Err(_) => "El pipeline no respondió durante el inicio".into(),
+    };
+    stop.store(true, Ordering::Release);
+    Err(Box::new(StartError {
+        message,
+        output: join.join().ok().flatten(),
+    }))
 }
 
 /// Fuente activa del servicio.
@@ -305,6 +358,12 @@ impl ActiveSource {
         }
     }
 
+    fn set_pace(&mut self, resting: bool, standby: bool) {
+        if let Self::Camera(camera) = self {
+            camera.set_pace(resting, standby);
+        }
+    }
+
     fn drain(&self) {
         match self {
             Self::Camera(camera) => camera.drain(),
@@ -381,8 +440,11 @@ fn veadotube_message(
     }
 }
 
+/// `device`: la salida recibida del reposo o la que se abre aquí; queda ahí
+/// al terminar, salvo si falló una escritura.
 fn run_service(
     config: ServiceConfig,
+    device: &mut Option<VirtualCameraOutput>,
     stop: Arc<AtomicBool>,
     command_rx: Receiver<ServiceCommand>,
     startup_tx: SyncSender<Result<(), String>>,
@@ -407,45 +469,46 @@ fn run_service(
     if let Ok(mut engine) = config.engine.lock() {
         engine.source = source.kind();
     }
-    let mut output = VirtualCameraOutput::open(
-        &config.virtual_camera_path,
-        config.width,
-        config.height,
-        config.fps,
-    )?;
+    let output = match device {
+        Some(output) => output,
+        None => device.insert(VirtualCameraOutput::open(
+            &config.virtual_camera_path,
+            config.width,
+            config.height,
+            config.fps,
+        )?),
+    };
     let consumer_connected = Arc::new(AtomicBool::new(false));
     let consumer_thread = spawn_consumer_detection(
-        &config,
+        Arc::clone(&config.engine),
+        config.app.clone(),
+        config.virtual_camera_path.clone(),
         Arc::clone(&consumer_connected),
         Arc::clone(&stop),
-        (std::process::id(), Some(output.descriptor())),
+        output.producer(),
     );
 
     // PipeWire no siempre publica dispositivos v4l2loopback al WebView. La
-    // vista previa viaja por un evento Tauri independiente, reducido a 640 px
-    // y con un canal de capacidad 1 para nunca frenar la salida /dev/video10.
+    // vista previa viaja aparte, reducida a 640 px y sólo cuando la ventana
+    // pide un frame; el canal de capacidad 1 nunca frena /dev/video10.
     let preview_stop = Arc::clone(&stop);
-    let preview_enabled = Arc::clone(&config.preview_enabled);
+    let preview = Arc::clone(&config.preview);
     let (preview_tx, preview_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(1);
     let (preview_width, preview_height) = (config.width, config.height);
-    let preview_thread = config.app.clone().map(|app| {
-        thread::Builder::new()
-            .name("maski-preview".into())
-            .spawn(move || {
-                let mut encoder = PreviewEncoder::default();
-                while !preview_stop.load(Ordering::Acquire) {
-                    let Ok(frame) = preview_rx.recv_timeout(Duration::from_millis(100)) else {
-                        continue;
-                    };
-                    if preview_enabled.load(Ordering::Acquire)
-                        && let Ok(payload) = encoder.encode(&frame, preview_width, preview_height)
-                    {
-                        let _ = app.emit("native-preview-frame", payload);
-                    }
+    let preview_thread = thread::Builder::new()
+        .name("maski-preview".into())
+        .spawn(move || {
+            let mut encoder = PreviewEncoder::default();
+            while !preview_stop.load(Ordering::Acquire) {
+                let Ok(frame) = preview_rx.recv_timeout(Duration::from_millis(100)) else {
+                    continue;
+                };
+                if let Ok(jpeg) = encoder.encode(&frame, preview_width, preview_height) {
+                    preview.publish(jpeg);
                 }
-            })
-            .expect("no se pudo crear el hilo de la vista previa")
-    });
+            }
+        })
+        .expect("no se pudo crear el hilo de la vista previa");
 
     // Con exclusive_caps=1, v4l2loopback no se anuncia como dispositivo de
     // captura hasta que el productor abre la salida. No confirmamos el inicio
@@ -461,12 +524,17 @@ fn run_service(
     let mut frames = 0_u32;
     let mut fps_started = Instant::now();
     let mut output_error = None::<String>;
+    let mut write_failed = false;
     let empty_foreground = Arc::new(vec![0; width * height * 4]);
     let frame_interval = Duration::from_secs_f64(1.0 / config.fps.max(1) as f64);
     let mut next_standby_frame = Instant::now();
     let mut was_standby = false;
     // La fuente perdió la señal (sólo veadotube): se muestra el fondo de espera.
     let mut no_signal = false;
+    let mut last_preview = None::<Instant>;
+    let mut rest = RestClock::default();
+    let mut was_resting = false;
+    let mut next_rest_frame = Instant::now();
     while !stop.load(Ordering::Acquire) {
         while let Ok(command) = command_rx.try_recv() {
             match command {
@@ -492,15 +560,33 @@ fn run_service(
                 }
             }
         }
-        compositor.set_video_active(
-            consumer_connected.load(Ordering::Acquire)
-                || config.preview_enabled.load(Ordering::Acquire),
-        );
+        let watched = consumer_connected.load(Ordering::Acquire) || config.preview.visible();
+        compositor.set_video_active(watched);
+        let resting = startup_reported && rest.resting(watched, Instant::now());
+        if resting != was_resting {
+            was_resting = resting;
+            // Al despertar se publica ya, y los FPS se miden desde aquí.
+            next_standby_frame = Instant::now();
+            frames = 0;
+            fps_started = Instant::now();
+            let status = config.engine.lock().ok().map(|mut engine| {
+                engine.resting = resting;
+                engine.clone()
+            });
+            emit_engine_status(config.app.as_ref(), status);
+        }
         let standby = config.standby.load(Ordering::Acquire);
+        source.set_pace(resting, standby);
         if standby != was_standby {
             source.standby_changed();
             next_standby_frame = Instant::now();
             was_standby = standby;
+        }
+        // La webcam ya entrega menos frames en reposo; veadotube, no.
+        if resting && source.kind() == SourceKind::Veadotube && Instant::now() < next_rest_frame {
+            source.drain();
+            thread::sleep(Duration::from_millis(20));
+            continue;
         }
         let foreground = if standby {
             // La salida sigue a sus FPS aunque la fuente no entregue frames.
@@ -531,7 +617,12 @@ fn run_service(
                 thread::sleep((next_standby_frame - now).min(Duration::from_millis(10)));
                 continue;
             }
-            next_standby_frame = now + frame_interval;
+            next_standby_frame = now
+                + if resting {
+                    REST_INTERVAL
+                } else {
+                    frame_interval
+                };
         }
         let settings = config
             .settings
@@ -584,6 +675,7 @@ fn run_service(
             Ok(write_started) => write_started,
             Err(error) => {
                 output_error = Some(error);
+                write_failed = true;
                 break;
             }
         };
@@ -596,9 +688,13 @@ fn run_service(
             let _ = startup_tx.send(Ok(()));
             startup_reported = true;
         }
-        if config.preview_enabled.load(Ordering::Acquire) && frames.is_multiple_of(2) {
-            let _ = preview_tx.try_send(Arc::clone(composed));
+        if config.preview.wanted()
+            && last_preview.is_none_or(|last| last.elapsed() >= PREVIEW_INTERVAL)
+            && preview_tx.try_send(Arc::clone(composed)).is_ok()
+        {
+            last_preview = Some(Instant::now());
         }
+        next_rest_frame = Instant::now() + REST_INTERVAL;
         frames += 1;
         if fps_started.elapsed() >= Duration::from_secs(1) {
             source.per_second(standby, &settings, no_signal, &context);
@@ -622,12 +718,13 @@ fn run_service(
     drop(source);
     drop(preview_tx);
     // El hilo de consumidores ignora el número de descriptor de la salida: se
-    // cierra después para que nunca ignore un descriptor reutilizado.
+    // une antes de soltarla para que nunca ignore un descriptor reutilizado.
     let _ = consumer_thread.join();
-    drop(output);
-    if let Some(preview_thread) = preview_thread {
-        let _ = preview_thread.join();
+    // Tras un error de escritura la salida no sirve para el reposo.
+    if write_failed {
+        *device = None;
     }
+    let _ = preview_thread.join();
     let mut unexpected_status = None;
     if let Ok(mut engine) = config.engine.lock()
         && engine.state == EngineState::Running
@@ -636,6 +733,8 @@ fn run_service(
         engine.standby = false;
         engine.camera_connected = false;
         engine.consumer_connected = false;
+        engine.consumer_app = None;
+        engine.resting = false;
         engine.fps = 0;
         engine.message = output_error.map_or_else(
             || "El pipeline de cámara se detuvo inesperadamente".into(),
@@ -654,26 +753,32 @@ fn run_service(
     Ok(())
 }
 
-/// Observa cada 500 ms si alguien lee la cámara virtual, ignorando el
-/// descriptor propio del productor.
-fn spawn_consumer_detection(
-    config: &OutputConfig,
+/// Observa si alguien lee la cámara virtual, ignorando el descriptor propio
+/// del productor. La usan el servicio y el reposo. Cada barrido de `/proc`
+/// cuesta ~17 ms de CPU: se hace cuando alguien abre o cierra el nodo, cada
+/// 500 ms mientras se confirma un cambio y, si no, cada 5 s. Sin inotify,
+/// cada 500 ms. `connected` se activa con el primer lector visto, para salir
+/// del reposo cuanto antes; el estado publicado espera a la confirmación.
+pub(crate) fn spawn_consumer_detection(
+    engine: Arc<Mutex<EngineStatus>>,
+    app: Option<AppHandle>,
+    path: String,
     connected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     producer: (u32, Option<i32>),
 ) -> JoinHandle<()> {
-    let engine = Arc::clone(&config.engine);
-    let app = config.app.clone();
-    let path = config.virtual_camera_path.clone();
     thread::Builder::new()
         .name("maski-consumer".into())
         .spawn(move || {
+            let opens = maski_linux::DeviceOpenWatcher::new(&path).ok();
             let mut tracker = ConsumerTracker::default();
+            let mut current_app = None::<maski_linux::Application>;
             while !stop.load(Ordering::Acquire) {
-                let detected =
-                    maski_linux::video_device_has_readers(&path, &[producer]).unwrap_or(false);
-                if let Some(state) = tracker.observe(detected) {
-                    connected.store(state, Ordering::Release);
+                let reader = maski_linux::video_device_reader(&path, &[producer]).unwrap_or(None);
+                let detected = reader.is_some();
+                let confirmed = tracker.observe(detected);
+                connected.store(detected || tracker.connected(), Ordering::Release);
+                if let Some(state) = confirmed {
                     update_runtime_connections(
                         &engine,
                         app.as_ref(),
@@ -683,11 +788,44 @@ fn spawn_consumer_detection(
                         None,
                     );
                 }
+                let reader_app = tracker
+                    .connected()
+                    .then(|| reader.and_then(maski_linux::application_of))
+                    .flatten();
+                if reader_app != current_app && (detected || !tracker.connected()) {
+                    current_app = reader_app;
+                    let status = engine.lock().ok().map(|mut engine| {
+                        engine.consumer_app = current_app.as_ref().map(|app| app.name.clone());
+                        engine.clone()
+                    });
+                    emit_engine_status(app.as_ref(), status);
+                    if let (Some(app), Some(reader_app)) = (&app, &current_app) {
+                        crate::commands::follow_application(app, Some(reader_app.id.clone()));
+                    }
+                }
+                if let Some(app) = app.as_ref().filter(|_| !detected && !tracker.connected()) {
+                    crate::commands::follow_application(app, None);
+                }
+                let settled = opens.is_some() && !tracker.pending();
+                let interval = if settled {
+                    CONSUMER_FALLBACK_INTERVAL
+                } else {
+                    CONSUMER_POLL_INTERVAL
+                };
                 let sleep_started = Instant::now();
-                while sleep_started.elapsed() < CONSUMER_POLL_INTERVAL
-                    && !stop.load(Ordering::Acquire)
-                {
-                    thread::sleep(Duration::from_millis(50));
+                while sleep_started.elapsed() < interval && !stop.load(Ordering::Acquire) {
+                    match &opens {
+                        // Los avisos durante una confirmación sólo se descartan:
+                        // el siguiente barrido ve el estado actual.
+                        Some(opens) => {
+                            let opened_or_closed =
+                                opens.wait(Duration::from_millis(50)).unwrap_or(false);
+                            if opened_or_closed && settled {
+                                break;
+                            }
+                        }
+                        None => thread::sleep(Duration::from_millis(50)),
+                    }
                 }
             }
         })
@@ -725,9 +863,18 @@ pub(crate) fn update_runtime_connections(
                 engine.consumer_connected,
                 virtual_camera_path,
             );
+        } else if engine.state == EngineState::Idle && engine.idle_output {
+            engine.message = crate::idle_output::idle_message(engine.consumer_connected);
         }
         engine.clone()
     });
+    // En reposo, el tooltip de la bandeja dice si una llamada ve la imagen de
+    // espera.
+    if let (Some(app), Some(status)) = (app, &status)
+        && status.idle_output
+    {
+        crate::tray::sync_tray(app, &app.state::<crate::state::AppState>(), status);
+    }
     emit_engine_status(app, status);
 }
 
@@ -777,7 +924,7 @@ pub(crate) fn emit_engine_status(app: Option<&AppHandle>, status: Option<EngineS
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         background_video::VideoSource,
@@ -813,7 +960,7 @@ mod tests {
 
     /// Proceso hijo que se termina al soltarlo, también si la prueba falla:
     /// un FFmpeg huérfano dejaría ocupada la cámara virtual.
-    struct ChildGuard(std::process::Child);
+    pub(crate) struct ChildGuard(std::process::Child);
 
     impl Drop for ChildGuard {
         fn drop(&mut self) {
@@ -842,13 +989,13 @@ mod tests {
     /// FFmpeg que lee la cámara virtual como una videollamada; `seconds`
     /// limita la lectura. Informa por `-progress` en un archivo (una tubería
     /// se llenaría en las lecturas largas y lo bloquearía).
-    struct Reader {
+    pub(crate) struct Reader {
         child: ChildGuard,
         progress: std::path::PathBuf,
     }
 
     impl Reader {
-        fn start(path: &str, seconds: Option<u32>) -> Self {
+        pub(crate) fn start(path: &str, seconds: Option<u32>) -> Self {
             static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let progress = std::env::temp_dir().join(format!(
                 "maski-lector-{}-{}.txt",
@@ -883,7 +1030,7 @@ mod tests {
 
         /// Termina la lectura si sigue y devuelve el stream anunciado, los
         /// frames recibidos y los FPS medios según sus marcas de tiempo.
-        fn finish(mut self) -> (String, u64, f64) {
+        pub(crate) fn finish(mut self) -> (String, u64, f64) {
             let _ = self.child.0.kill();
             let _ = self.child.0.wait();
             let mut stderr = String::new();
@@ -917,7 +1064,7 @@ mod tests {
     }
 
     /// Guarda un frame de la cámara virtual tal como lo recibe quien la lee.
-    fn dump_virtual_camera(path: &str, target: &std::ffi::OsStr) {
+    pub(crate) fn dump_virtual_camera(path: &str, target: &std::ffi::OsStr) {
         let status = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-f", "v4l2", "-i"])
             .arg(path)
@@ -980,6 +1127,7 @@ mod tests {
         }));
         let handle = start(ServiceConfig {
             output: OutputConfig {
+                device: None,
                 virtual_camera_path: virtual_camera.clone(),
                 width: 1280,
                 height: 720,
@@ -991,7 +1139,7 @@ mod tests {
                     ..NativeEffectSettings::default()
                 })),
                 engine: Arc::clone(&engine),
-                preview_enabled: Arc::new(AtomicBool::new(false)),
+                preview: Arc::new(Preview::new(false)),
                 standby: Arc::new(AtomicBool::new(false)),
                 app: None,
             },
@@ -1159,7 +1307,7 @@ mod tests {
     }
 
     /// Ticks de CPU por nombre de hilo, sumando los que lo comparten.
-    fn thread_ticks() -> std::collections::BTreeMap<String, u64> {
+    pub(crate) fn thread_ticks() -> std::collections::BTreeMap<String, u64> {
         let mut ticks = std::collections::BTreeMap::new();
         for entry in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
             let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) else {
@@ -1207,6 +1355,7 @@ mod tests {
         }));
         let handle = start(ServiceConfig {
             output: OutputConfig {
+                device: None,
                 virtual_camera_path: virtual_camera.clone(),
                 width: 1280,
                 height: 720,
@@ -1216,7 +1365,7 @@ mod tests {
                     ..NativeEffectSettings::default()
                 })),
                 engine: Arc::clone(&engine),
-                preview_enabled: Arc::new(AtomicBool::new(
+                preview: Arc::new(Preview::new(
                     std::env::var_os("MASKI_SOAK_PREVIEW").is_some(),
                 )),
                 standby: Arc::new(AtomicBool::new(false)),
@@ -1514,13 +1663,14 @@ mod tests {
         }));
         let handle = start(ServiceConfig {
             output: OutputConfig {
+                device: None,
                 virtual_camera_path: virtual_camera.clone(),
                 width: 1280,
                 height: 720,
                 fps: 30,
                 settings: Arc::new(RwLock::new(NativeEffectSettings::default())),
                 engine: Arc::clone(&engine),
-                preview_enabled: Arc::new(AtomicBool::new(false)),
+                preview: Arc::new(Preview::new(false)),
                 standby: Arc::new(AtomicBool::new(false)),
                 app: None,
             },
@@ -1626,6 +1776,108 @@ mod tests {
     }
 
     #[test]
+    fn rests_only_after_a_while_without_viewers_and_wakes_at_once() {
+        let start = Instant::now();
+        let mut rest = RestClock::default();
+        assert!(!rest.resting(true, start));
+        assert!(!rest.resting(false, start + Duration::from_secs(1)));
+        assert!(!rest.resting(false, start + Duration::from_millis(3900)));
+        assert!(rest.resting(false, start + Duration::from_secs(4)));
+        assert!(!rest.resting(true, start + Duration::from_secs(5)));
+        // La cuenta vuelve a empezar.
+        assert!(!rest.resting(false, start + Duration::from_secs(6)));
+        assert!(rest.resting(false, start + Duration::from_secs(9)));
+    }
+
+    /// Compara en el mismo proceso la CPU con la ventana a la vista (el ritmo
+    /// de antes, también sin nadie mirando), en reposo y con un lector.
+    #[test]
+    #[ignore = "requiere una webcam, v4l2loopback, FFmpeg y un minuto; ocupa la cámara virtual"]
+    fn measures_the_cost_with_and_without_viewers() {
+        let physical = maski_linux::list_video_devices()
+            .into_iter()
+            .find(|device| !device.is_virtual)
+            .expect("no hay webcam");
+        let virtual_camera = maski_linux::maski_virtual_camera().expect("no hay cámara virtual");
+        let model_id =
+            std::env::var("MASKI_SOAK_MODEL").unwrap_or_else(|_| "rvm-mobilenetv3-fp32".into());
+        let path = models::model_path(&model_id).unwrap();
+        let descriptor = models::descriptor(&model_id).unwrap();
+        let model =
+            LoadedModel::load(descriptor.clone(), &path, maski_linux::cuda_available()).unwrap();
+        let engine = Arc::new(Mutex::new(EngineStatus {
+            state: EngineState::Running,
+            backend: descriptor.name,
+            ..EngineStatus::default()
+        }));
+        let preview = Arc::new(Preview::new(true));
+        let handle = start(ServiceConfig {
+            output: OutputConfig {
+                device: None,
+                virtual_camera_path: virtual_camera.clone(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                settings: Arc::new(RwLock::new(NativeEffectSettings {
+                    background: soak_background(),
+                    ..NativeEffectSettings::default()
+                })),
+                engine: Arc::clone(&engine),
+                preview: Arc::clone(&preview),
+                standby: Arc::new(AtomicBool::new(false)),
+                app: None,
+            },
+            source: SourceConfig::Camera(Box::new(CameraConfig {
+                camera_path: physical.path,
+                model,
+            })),
+        })
+        .unwrap();
+        // CPU de un núcleo (100 ticks por segundo) y máscaras por segundo.
+        let measure = |label: &str| {
+            thread::sleep(Duration::from_secs(5));
+            let (ticks, masks, started) =
+                (thread_ticks(), handle.published_masks(), Instant::now());
+            thread::sleep(Duration::from_secs(10));
+            let seconds = started.elapsed().as_secs_f64();
+            let mut threads: Vec<_> = thread_ticks()
+                .into_iter()
+                .map(|(name, used)| {
+                    let before = ticks.get(&name).copied().unwrap_or_default();
+                    (used.saturating_sub(before) as f64 / seconds, name)
+                })
+                .collect();
+            threads.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let total: f64 = threads.iter().map(|(used, _)| used).sum();
+            let rate = (handle.published_masks() - masks) as f64 / seconds;
+            threads.truncate(5);
+            eprintln!("{label}: {total:.1} % de un núcleo, {rate:.1} máscaras/s · {threads:.1?}");
+            (total, rate)
+        };
+        let (watched, _) = measure("a la vista");
+        preview.set_visible(false);
+        let (resting, resting_rate) = measure("en reposo");
+        assert!(engine.lock().unwrap().resting);
+        let reader = Reader::start(&virtual_camera, None);
+        let opened = Instant::now();
+        while engine.lock().unwrap().resting {
+            assert!(opened.elapsed() < Duration::from_secs(5), "no despertó");
+            thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!(
+            "despierta {} ms después de lanzar el lector",
+            opened.elapsed().as_millis()
+        );
+        measure("con un lector");
+        let (stream, frames, fps) = reader.finish();
+        eprintln!("lector: {stream} · {frames} frames · {fps:.1} FPS");
+        engine.lock().unwrap().state = EngineState::Stopping;
+        handle.stop();
+        assert!(resting_rate < 3.0, "{resting_rate:.1} máscaras/s en reposo");
+        assert!(resting < watched / 2.0, "{watched:.1} % → {resting:.1} %");
+    }
+
+    #[test]
     #[ignore = "requiere una webcam, v4l2loopback y 10 minutos"]
     fn sustains_processed_frames_for_ten_minutes() {
         let duration_seconds = std::env::var("MASKI_SOAK_SECONDS")
@@ -1701,8 +1953,11 @@ mod tests {
             standby: false,
             selected_camera: Some(physical.path.clone()),
             virtual_camera: Some(virtual_camera.clone()),
+            idle_output: false,
             camera_connected: true,
             consumer_connected: false,
+            consumer_app: None,
+            resting: false,
             fps: 0,
             latency: StageLatencies::default(),
             backend: descriptor.name,
@@ -1711,15 +1966,15 @@ mod tests {
         let started = Instant::now();
         let handle = start(ServiceConfig {
             output: OutputConfig {
+                device: None,
                 virtual_camera_path: virtual_camera,
                 width: 1280,
                 height: 720,
                 fps: 30,
                 settings: Arc::clone(&settings),
                 engine: Arc::clone(&engine),
-                preview_enabled: Arc::new(AtomicBool::new(
-                    std::env::var_os("MASKI_SOAK_PREVIEW").is_some(),
-                )),
+                // Sin lector: a la vista, para que no entre en reposo.
+                preview: Arc::new(Preview::new(true)),
                 standby: Arc::new(AtomicBool::new(false)),
                 app: None,
             },

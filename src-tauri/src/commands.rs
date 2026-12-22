@@ -1,8 +1,12 @@
 use crate::{
+    autostart::{self, AutostartStatus},
     background_cache::safe_background_id,
+    background_library::BackgroundLibrary,
     background_video::{VIDEO_EXTENSION, VideoSource},
     camera_source::CameraConfig,
+    idle_output,
     models::{self, ModelDescriptor},
+    output::OutputFormat,
     pipeline::{BackgroundSource, CameraBrightnessSetting, LoadedModel, NativeEffectSettings},
     preferences::{
         self, CameraBrightnessMode, CameraProfile, PreferencesStore, PreferredExpression,
@@ -60,24 +64,30 @@ fn resolve_model_path(model_id: Option<&str>) -> (String, bool) {
     (fallback.to_string_lossy().to_string(), false)
 }
 
-fn background_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::background_library::directory(app)
+fn background_directory(app: &AppHandle, library: BackgroundLibrary) -> Result<PathBuf, String> {
+    crate::background_library::directory(app, library)
 }
 
 #[tauri::command]
-pub async fn list_background_images(app: AppHandle) -> Result<Vec<BackgroundAsset>, String> {
-    tauri::async_runtime::spawn_blocking(move || list_background_images_impl(&app))
+pub async fn list_background_images(
+    library: BackgroundLibrary,
+    app: AppHandle,
+) -> Result<Vec<BackgroundAsset>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_background_images_impl(&app, library))
         .await
         .map_err(|error| format!("La consulta de fondos se interrumpió: {error}"))?
 }
 
-fn list_background_images_impl(app: &AppHandle) -> Result<Vec<BackgroundAsset>, String> {
+fn list_background_images_impl(
+    app: &AppHandle,
+    library: BackgroundLibrary,
+) -> Result<Vec<BackgroundAsset>, String> {
     let state = app.state::<AppState>();
     let _operation = state
         .background_library_operation
         .lock()
         .map_err(|_| "No se pudo acceder a la biblioteca")?;
-    crate::background_library::list(&background_directory(app)?)
+    crate::background_library::list(&background_directory(app, library)?)
 }
 
 #[tauri::command]
@@ -90,6 +100,13 @@ pub async fn save_background_image(
         .get("x-maski-file-name")
         .and_then(|header| header.to_str().ok())
         .ok_or("Falta el nombre del archivo importado")?;
+    let library = request
+        .headers()
+        .get("x-maski-library")
+        .and_then(|header| header.to_str().ok())
+        .ok_or("Falta la biblioteca de la importación")
+        .map_err(String::from)
+        .and_then(BackgroundLibrary::parse)?;
     let (file_name, bytes) = parse_background_upload(request.body(), encoded_name)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -97,7 +114,7 @@ pub async fn save_background_image(
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::background_library::save(&background_directory(&app)?, &file_name, &bytes)
+        crate::background_library::save(&background_directory(&app, library)?, &file_name, &bytes)
     })
     .await
     .map_err(|error| format!("La importación se interrumpió: {error}"))?
@@ -111,7 +128,7 @@ pub async fn begin_video_upload(app: AppHandle) -> Result<u64, String> {
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::video_import::begin_upload(&background_directory(&app)?)
+        crate::video_import::begin_upload(&crate::background_library::root(&app)?)
     })
     .await
     .map_err(|error| format!("La subida se interrumpió: {error}"))?
@@ -145,7 +162,12 @@ pub async fn append_video_upload(
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::video_import::append_upload(&background_directory(&app)?, id, offset, &bytes)
+        crate::video_import::append_upload(
+            &crate::background_library::root(&app)?,
+            id,
+            offset,
+            &bytes,
+        )
     })
     .await
     .map_err(|error| format!("La subida se interrumpió: {error}"))?
@@ -159,7 +181,7 @@ pub async fn cancel_video_upload(upload_id: u64, app: AppHandle) -> Result<(), S
             .background_library_operation
             .lock()
             .map_err(|_| "No se pudo acceder a la biblioteca")?;
-        crate::video_import::cancel_upload(&background_directory(&app)?, upload_id)
+        crate::video_import::cancel_upload(&crate::background_library::root(&app)?, upload_id)
     })
     .await
     .map_err(|error| format!("La limpieza de la subida se interrumpió: {error}"))?
@@ -169,17 +191,20 @@ pub async fn cancel_video_upload(upload_id: u64, app: AppHandle) -> Result<(), S
 pub async fn import_background_video(
     upload_id: u64,
     file_name: String,
+    library: BackgroundLibrary,
     app: AppHandle,
 ) -> Result<BackgroundAsset, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let directory = background_directory(&app)?;
+        // Las subidas son comunes; el video se normaliza y publica en su biblioteca.
+        let root = crate::background_library::root(&app)?;
+        let directory = background_directory(&app, library)?;
         let upload = {
             let _operation = state
                 .background_library_operation
                 .lock()
                 .map_err(|_| "No se pudo acceder a la biblioteca")?;
-            crate::video_import::claim_upload(&directory, upload_id)?
+            crate::video_import::claim_upload(&root, upload_id)?
         };
         let result = (|| {
             if file_name.is_empty() || file_name.len() > 4096 {
@@ -249,7 +274,11 @@ fn parse_background_upload(
 }
 
 #[tauri::command]
-pub async fn delete_background_image(background_id: String, app: AppHandle) -> Result<(), String> {
+pub async fn delete_background_image(
+    background_id: String,
+    library: BackgroundLibrary,
+    app: AppHandle,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _operation = state
@@ -260,12 +289,34 @@ pub async fn delete_background_image(background_id: String, app: AppHandle) -> R
             .backgrounds
             .lock()
             .map_err(|_| "No se pudo acceder a la caché de fondos")?;
-        crate::background_library::delete(&background_directory(&app)?, &background_id)?;
-        cache.invalidate(&background_id);
+        let directory = background_directory(&app, library)?;
+        crate::background_library::delete(&directory, &background_id)?;
+        cache.invalidate(&directory, &background_id);
         Ok(())
     })
     .await
     .map_err(|error| format!("La eliminación se interrumpió: {error}"))?
+}
+
+/// Cambia el nombre que se muestra; el archivo y su id siguen igual.
+#[tauri::command]
+pub async fn rename_background_image(
+    background_id: String,
+    library: BackgroundLibrary,
+    name: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = state
+            .background_library_operation
+            .lock()
+            .map_err(|_| "No se pudo acceder a la biblioteca")?;
+        let directory = background_directory(&app, library)?;
+        crate::background_library::rename(&directory, &background_id, &name)
+    })
+    .await
+    .map_err(|error| format!("El cambio de nombre se interrumpió: {error}"))?
 }
 
 #[tauri::command]
@@ -380,7 +431,8 @@ fn validate_camera(camera_path: &str) -> Result<(), String> {
 fn resolve_model(model_id: Option<String>) -> Result<(String, ModelDescriptor, PathBuf), String> {
     let model_id = model_id
         .or_else(models::active_model_id)
-        .unwrap_or_else(|| "rvm-mobilenetv3-fp32".to_string());
+        .or_else(|| models::default_model_id().ok())
+        .ok_or("El registro de modelos está vacío")?;
     let descriptor = models::descriptor(&model_id)?;
     let model_path = models::model_path(&model_id)?;
     Ok((model_id, descriptor, model_path))
@@ -407,6 +459,10 @@ fn start_engine_locked(
         return Err(format!("Resolución inválida: {width}x{height}"));
     }
     let virtual_camera = maski_linux::maski_virtual_camera().ok_or_else(missing_virtual_camera)?;
+    let format = OutputFormat { width, height, fps };
+    // Antes de cargar el modelo: con una llamada viendo la imagen de espera en
+    // otro formato no se inicia.
+    idle_output::check_start(state, format)?;
     // Validar también el modelo antes de retirar una sesión que funciona.
     let model = match source_kind {
         SourceKind::Camera => Some(resolve_model(model_id)?),
@@ -417,13 +473,16 @@ fn start_engine_locked(
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .take();
+    // La salida de un servicio anterior (uno que terminó por un error) vuelve
+    // al reposo hasta que el nuevo la reciba.
     if let Some(previous) = previous {
         state
             .engine
             .lock()
             .map_err(|_| "No se pudo leer el estado del motor")?
             .state = EngineState::Stopping;
-        previous.stop();
+        let output = previous.stop();
+        idle_output::resume(app, state, output);
     }
     let starting_status = {
         let mut engine = state
@@ -438,6 +497,8 @@ fn start_engine_locked(
         engine.virtual_camera = Some(virtual_camera.clone());
         engine.camera_connected = false;
         engine.consumer_connected = false;
+        engine.consumer_app = None;
+        engine.resting = false;
         engine.fps = 0;
         engine.latency = StageLatencies::default();
         engine.message = match &model {
@@ -447,6 +508,16 @@ fn start_engine_locked(
         engine.clone()
     };
     publish_engine_status(app, state, &starting_status);
+    let fail = |error: String| {
+        if let Ok(mut engine) = state.engine.lock() {
+            engine.state = EngineState::Error;
+            engine.message = error.clone();
+            let status = engine.clone();
+            drop(engine);
+            publish_engine_status(app, state, &status);
+        }
+        error
+    };
     let (source, backend) = match &model {
         Some((_, descriptor, model_path)) => {
             let loaded = match LoadedModel::load(
@@ -455,16 +526,7 @@ fn start_engine_locked(
                 maski_linux::cuda_available(),
             ) {
                 Ok(model) => model,
-                Err(error) => {
-                    if let Ok(mut engine) = state.engine.lock() {
-                        engine.state = EngineState::Error;
-                        engine.message = error.clone();
-                        let status = engine.clone();
-                        drop(engine);
-                        publish_engine_status(app, state, &status);
-                    }
-                    return Err(error);
-                }
+                Err(error) => return Err(fail(error)),
             };
             let backend = format!("{} · {}", descriptor.name, loaded.backend);
             (
@@ -480,15 +542,18 @@ fn start_engine_locked(
             VEADOTUBE_BACKEND.to_string(),
         ),
     };
+    // Con el modelo ya cargado: la imagen de espera se congela lo menos posible.
+    let device = idle_output::claim(app, state, &virtual_camera, format).map_err(fail)?;
     let service = match service::start(ServiceConfig {
         output: OutputConfig {
+            device,
             virtual_camera_path: virtual_camera.clone(),
             width,
             height,
             fps,
             settings: Arc::clone(&state.settings),
             engine: Arc::clone(&state.engine),
-            preview_enabled: Arc::clone(&state.preview_enabled),
+            preview: Arc::clone(&state.preview),
             standby: Arc::clone(&state.standby),
             app: Some(app.clone()),
         },
@@ -496,14 +561,9 @@ fn start_engine_locked(
     }) {
         Ok(service) => service,
         Err(error) => {
-            if let Ok(mut engine) = state.engine.lock() {
-                engine.state = EngineState::Error;
-                engine.message = error.clone();
-                let status = engine.clone();
-                drop(engine);
-                publish_engine_status(app, state, &status);
-            }
-            return Err(error);
+            let service::StartError { message, output } = *error;
+            idle_output::resume(app, state, output);
+            return Err(fail(message));
         }
     };
     *state
@@ -547,10 +607,27 @@ pub(crate) fn stop_engine_impl(app: &AppHandle, state: &AppState) -> Result<Engi
         .engine_operation
         .lock()
         .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
-    stop_engine_locked(app, state)
+    stop_engine_locked(app, state, true)
 }
 
-fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
+/// «Salir»: detiene el motor y cierra también la cámara virtual en reposo.
+pub(crate) fn quit_impl(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    stop_engine_locked(app, state, false)?;
+    idle_output::close(state);
+    Ok(())
+}
+
+/// `rest`: la cámara virtual queda en reposo con la imagen de espera; sin él
+/// (al salir) se cierra.
+fn stop_engine_locked(
+    app: &AppHandle,
+    state: &AppState,
+    rest: bool,
+) -> Result<EngineStatus, String> {
     let stopping_status = {
         let mut engine = state
             .engine
@@ -566,9 +643,8 @@ fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus,
         .lock()
         .map_err(|_| "No se pudo acceder al pipeline")?
         .take();
-    if let Some(service) = service {
-        service.stop();
-    }
+    let output = service.and_then(service::ServiceHandle::stop);
+    let resting = rest && idle_output::resume(app, state, output);
     let mut engine = state
         .engine
         .lock()
@@ -578,10 +654,16 @@ fn stop_engine_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus,
     engine.state = EngineState::Idle;
     engine.camera_connected = false;
     engine.consumer_connected = false;
+    engine.consumer_app = None;
+    engine.resting = false;
     engine.fps = 0;
     engine.latency = StageLatencies::default();
     engine.backend = "NoopSegmenter".to_string();
-    engine.message = "Motor detenido".to_string();
+    engine.message = if resting {
+        idle_output::idle_message(false)
+    } else {
+        "Motor detenido".to_string()
+    };
     let status = engine.clone();
     drop(engine);
     publish_engine_status(app, state, &status);
@@ -1088,6 +1170,103 @@ fn parse_color(value: &str) -> Result<[u8; 3], String> {
     ])
 }
 
+const MINI_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(380.0, 460.0);
+/// Con veadotube caben también dos filas de expresiones.
+const MINI_AVATAR_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(380.0, 550.0);
+/// Como `minWidth` y `minHeight` de `tauri.conf.json`.
+const MIN_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(960.0, 640.0);
+
+/// El siguiente JPEG de la vista previa, sin base64 ni JSON; vacío si no llega
+/// ninguno en un segundo.
+#[tauri::command]
+pub async fn next_preview_frame(app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    let preview = Arc::clone(&app.state::<AppState>().preview);
+    tauri::async_runtime::spawn_blocking(move || {
+        tauri::ipc::Response::new(
+            preview
+                .next(std::time::Duration::from_secs(1))
+                .unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|error| format!("La vista previa se interrumpió: {error}"))
+}
+
+/// Minimiza la ventana y detiene su vista previa. Wayland no avisa de que una
+/// ventana está minimizada, así que se hace desde aquí.
+#[tauri::command]
+pub fn minimize_window(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .minimize()
+        .map_err(|error| format!("No se pudo minimizar la ventana: {error}"))?;
+    crate::tray::set_window_visible(&app, false);
+    Ok(())
+}
+
+/// Tamaño al cambiar de origen en modo mini; `None` si la persona lo cambió.
+fn mini_size_for_source(
+    current: tauri::LogicalSize<f64>,
+    avatar: bool,
+) -> Option<tauri::LogicalSize<f64>> {
+    let (from, to) = if avatar {
+        (MINI_SIZE, MINI_AVATAR_SIZE)
+    } else {
+        (MINI_AVATAR_SIZE, MINI_SIZE)
+    };
+    let untouched =
+        (current.width - from.width).abs() < 2.0 && (current.height - from.height).abs() < 2.0;
+    untouched.then_some(to)
+}
+
+/// Encoge la ventana al modo mini o le devuelve el tamaño anterior. En modo
+/// mini, otra llamada ajusta el alto al origen (`avatar`: veadotube). Wayland
+/// puede ignorar «siempre encima»: lo decide el escritorio.
+#[tauri::command]
+pub fn set_mini_window(
+    enabled: bool,
+    avatar: bool,
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    let mut previous = state
+        .window_before_mini
+        .lock()
+        .map_err(|_| "No se pudo leer el tamaño de la ventana")?;
+    let failed = |error: tauri::Error| format!("No se pudo cambiar la ventana: {error}");
+    if enabled == previous.is_some() {
+        if enabled {
+            let scale = window.scale_factor().map_err(failed)?;
+            let size = window.inner_size().map_err(failed)?.to_logical(scale);
+            if let Some(size) = mini_size_for_source(size, avatar) {
+                window.set_size(size).map_err(failed)?;
+            }
+        }
+        return Ok(());
+    }
+    if enabled {
+        let maximized = window.is_maximized().unwrap_or(false);
+        if maximized {
+            window.unmaximize().map_err(failed)?;
+        }
+        let scale = window.scale_factor().map_err(failed)?;
+        let size = window.inner_size().map_err(failed)?.to_logical(scale);
+        window.set_min_size(Some(MINI_SIZE)).map_err(failed)?;
+        window
+            .set_size(if avatar { MINI_AVATAR_SIZE } else { MINI_SIZE })
+            .map_err(failed)?;
+        let _ = window.set_always_on_top(true);
+        *previous = Some((size, maximized));
+    } else if let Some((size, maximized)) = previous.take() {
+        let _ = window.set_always_on_top(false);
+        window.set_size(size).map_err(failed)?;
+        window.set_min_size(Some(MIN_SIZE)).map_err(failed)?;
+        if maximized {
+            window.maximize().map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_processing_options(
     options: ProcessingOptionsRequest,
@@ -1147,6 +1326,7 @@ fn prepare_processing_options(
                 .background_id
                 .as_deref()
                 .ok_or("Selecciona una imagen de fondo")?,
+            BackgroundLibrary::Background,
             options.video_resolution,
             app,
             state,
@@ -1154,7 +1334,13 @@ fn prepare_processing_options(
         _ => return Err(format!("Modo de fondo desconocido: {}", options.mode)),
     };
     let standby_background = match options.standby_background_id.as_deref() {
-        Some(id) => load_background_source(id, options.standby_video_resolution, app, state)?,
+        Some(id) => load_background_source(
+            id,
+            BackgroundLibrary::Standby,
+            options.standby_video_resolution,
+            app,
+            state,
+        )?,
         None => BackgroundSource::Color([23, 25, 35]),
     };
     Ok(NativeEffectSettings {
@@ -1179,13 +1365,15 @@ fn prepare_processing_options(
     })
 }
 
+/// Cada id se busca sólo en su biblioteca: uno de la otra no existe para él.
 fn load_background_source(
     id: &str,
+    library: BackgroundLibrary,
     resolution: VideoResolution,
     app: &AppHandle,
     state: &AppState,
 ) -> Result<BackgroundSource, String> {
-    let directory = background_directory(app)?;
+    let directory = background_directory(app, library)?;
     if Path::new(id)
         .extension()
         .is_some_and(|extension| extension == VIDEO_EXTENSION)
@@ -1259,14 +1447,105 @@ pub fn get_preferences(app: AppHandle) -> Result<PreferencesStore, String> {
     preferences::load(&app)
 }
 
+/// El submenú «Perfil» de la bandeja sigue a la lista, los nombres y el
+/// activo; un autoguardado que no los cambia no lo toca.
 #[tauri::command]
-pub fn save_profile(profile: CameraProfile, app: AppHandle) -> Result<PreferencesStore, String> {
-    preferences::save(&app, profile)
+pub fn save_profile(
+    profile: CameraProfile,
+    startup: Option<bool>,
+    app: AppHandle,
+) -> Result<PreferencesStore, String> {
+    let store = preferences::save(&app, profile, startup)?;
+    crate::tray::refresh_profiles(&app);
+    Ok(store)
+}
+
+#[tauri::command]
+pub fn reorder_profiles(ids: Vec<String>, app: AppHandle) -> Result<PreferencesStore, String> {
+    let store = preferences::reorder(&app, &ids)?;
+    crate::tray::refresh_profiles(&app);
+    Ok(store)
 }
 
 #[tauri::command]
 pub fn delete_profile(profile_id: String, app: AppHandle) -> Result<PreferencesStore, String> {
-    preferences::delete(&app, &profile_id)
+    let store = preferences::delete(&app, &profile_id)?;
+    crate::tray::refresh_profiles(&app);
+    Ok(store)
+}
+
+/// El submenú «Perfil» de la bandeja: como el selector de la ventana, sin
+/// arrancar ni detener nada. Aplica los ajustes, los fondos, la fuente y la
+/// expresión del perfil (con el motor en marcha, en caliente y sin cerrar la
+/// cámara virtual); modelo, resolución y FPS cuentan al siguiente Iniciar.
+/// La ventana lo sigue con `profile-selected` sin volver a cambiar la fuente.
+pub(crate) fn select_tray_profile_impl(
+    app: &AppHandle,
+    state: &AppState,
+    profile_id: &str,
+) -> Result<(), String> {
+    let _operation = state
+        .engine_operation
+        .lock()
+        .map_err(|_| "No se pudo acceder a las operaciones del motor")?;
+    let (store, profile) = preferences::select(app, profile_id)
+        .inspect_err(|error| crate::diagnostics::record_error(error))?;
+    // Queda elegido aunque falle un fondo o la fuente, como en la ventana: el
+    // perfil conserva su fuente y la ventana muestra el error del fondo.
+    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+    let options = apply_profile_options(app, state, &profile, revision);
+    let source = set_source_locked(
+        app,
+        state,
+        profile.source,
+        profile.camera_path.clone(),
+        Some(profile.model_id.clone()),
+    );
+    if source.is_ok() {
+        prefer_expression(state, profile.source, profile.expression.as_ref());
+    }
+    let _ = app.emit("profile-selected", &store);
+    options
+        .and(source.map(|_| ()))
+        .inspect_err(|error| crate::diagnostics::record_error(error))
+}
+
+/// Una app abrió la cámara: aplica el perfil que la tiene asignada, igual que
+/// elegirlo en la bandeja. Al cerrarla (`None`) el perfil se queda puesto. Una
+/// vez por apertura: reiniciar el motor no deshace lo que se eligió a mano.
+pub(crate) fn follow_application(app: &AppHandle, application: Option<String>) {
+    {
+        let state = app.state::<AppState>();
+        let Ok(mut followed) = state.followed_app.lock() else {
+            return;
+        };
+        if *followed == application {
+            return;
+        }
+        followed.clone_from(&application);
+    }
+    let Some(application) = application else {
+        return;
+    };
+    let app = app.clone();
+    // Cambiar de fuente puede reiniciar el motor, y con él el hilo que avisa.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let wanted = match preferences::load(&app) {
+            Ok(store) => store
+                .profile_for_app(&application)
+                .map(|profile| profile.id.clone()),
+            Err(error) => {
+                crate::diagnostics::record_error(&error);
+                None
+            }
+        };
+        // Los errores ya quedan en el diagnóstico y la ventana los muestra.
+        if let Some(profile_id) = wanted {
+            let _ = select_tray_profile_impl(&app, &state, &profile_id);
+            crate::tray::reload_profiles(&app, &state);
+        }
+    });
 }
 
 pub(crate) fn start_last_profile_impl(
@@ -1299,6 +1578,7 @@ pub(crate) fn start_last_profile_impl(
         && let Ok(mut engine) = state.engine.lock()
     {
         engine.state = EngineState::Error;
+        engine.resting = false;
         engine.fps = 0;
         engine.message = error.clone();
         let status = engine.clone();
@@ -1308,15 +1588,26 @@ pub(crate) fn start_last_profile_impl(
     result
 }
 
-fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
-    let profile = preferences::last_active(app)?;
-    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+/// Ajustes y fondos de un perfil, como si la ventana los enviara con
+/// `revision`.
+pub(crate) fn apply_profile_options(
+    app: &AppHandle,
+    state: &AppState,
+    profile: &CameraProfile,
+    revision: u64,
+) -> Result<(), String> {
     apply_processing_options(
-        ProcessingOptionsRequest::from(&profile),
+        ProcessingOptionsRequest::from(profile),
         app,
         state,
         revision,
-    )?;
+    )
+}
+
+fn start_last_profile_locked(app: &AppHandle, state: &AppState) -> Result<EngineStatus, String> {
+    let profile = preferences::last_active(app)?;
+    let revision = state.options_revision.fetch_add(1, Ordering::AcqRel) + 1;
+    apply_profile_options(app, state, &profile, revision)?;
     // Como al aplicar el perfil en la ventana: su fuente y su expresión.
     // Con el motor detenido sólo se elige la fuente.
     set_source_locked(
@@ -1379,9 +1670,40 @@ pub fn get_virtual_camera_command() -> String {
     virtual_camera_command(reload)
 }
 
+/// Abrir Maski al iniciar sesión, en la bandeja (ver `autostart`).
+#[tauri::command]
+pub fn get_autostart() -> Result<AutostartStatus, String> {
+    let (directory, executable) = autostart::environment()?;
+    autostart::status(&directory, &executable)
+}
+
+/// Activar escribe el autoarranque con el ejecutable en uso; desactivar lo
+/// borra.
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+    let (directory, executable) = autostart::environment()?;
+    autostart::set(&directory, &executable, enabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mini_height_follows_the_source_unless_resized() {
+        assert_eq!(
+            mini_size_for_source(MINI_SIZE, true),
+            Some(MINI_AVATAR_SIZE)
+        );
+        assert_eq!(
+            mini_size_for_source(MINI_AVATAR_SIZE, false),
+            Some(MINI_SIZE)
+        );
+        assert_eq!(mini_size_for_source(MINI_AVATAR_SIZE, true), None);
+        let resized = tauri::LogicalSize::new(420.0, 500.0);
+        assert_eq!(mini_size_for_source(resized, true), None);
+        assert_eq!(mini_size_for_source(resized, false), None);
+    }
 
     #[test]
     fn import_accepts_binary_bytes_and_encoded_names_without_json_arrays() {

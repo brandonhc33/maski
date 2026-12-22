@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
+import { applyProfileSource, downloadModel, errorMessage, exportDiagnostics, getRecentErrors, getEngineStatus, getPreferences, getSystemStatus, getVeadotubeExpressions, listBackgroundImages, listModels, listVideoDevices, listVideoFormats, nextPreviewFrame, selectModel, setProcessingOptions, setSource, setVeadotubeExpression, startEngine, stopEngine, setStandby, virtualCameraCommand } from "../lib/api";
+import type { CameraProfile, EngineStatus, ModelDescriptor, ModelDownloadProgress, PreferencesStore, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "../lib/types";
+import type { BackgroundLibraries } from "./useBackgrounds";
 import type { ProfilesController } from "./useProfiles";
 
 const initialSystem: SystemStatus = { platform: "Detectando…", v4l2loopbackLoaded: false, virtualCameraDevice: null, virtualCameraExclusiveCaps: null, cudaAvailable: false, modelAvailable: false, modelPath: "models/model.onnx", activeModelId: null };
 const initialEngine: EngineStatus = {
-  state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: null, cameraConnected: false, consumerConnected: false, fps: 0,
+  state: "idle", source: "camera", standby: false, selectedCamera: null, virtualCamera: null, idleOutput: false, cameraConnected: false, consumerConnected: false, fps: 0,
   latency: { capture: null, decode: null, preprocess: null, inference: null, postprocess: null, compose: null, convert: null, write: null },
   backend: "NoopSegmenter", message: "Motor detenido",
 };
@@ -14,8 +15,8 @@ const initialExpressions: VeadotubeExpressions = { connected: false, message: ""
 const fallbackResolutions = ["1280x720", "1920x1080", "640x480"];
 const fallbackFrameRates = [30, 60, 24];
 
-export function useEngine(profiles: ProfilesController, library: { initialize: (assets: BackgroundAsset[]) => void; fail: (message: string) => void }) {
-  const { camera, options, initialize: initializeProfiles, reconcileBackgrounds, updateCamera, updateOptions, reconcileDevices, appliedProfile } = profiles;
+export function useEngine(profiles: ProfilesController, library: { initialize: (libraries: BackgroundLibraries) => void; fail: (message: string) => void }) {
+  const { camera, options, initialize: initializeProfiles, followTrayProfile, reconcileBackgrounds, updateCamera, updateOptions, reconcileDevices, appliedProfile } = profiles;
   const { initialize: initializeBackgrounds, fail: failBackgrounds } = library;
   const [system, setSystem] = useState(initialSystem);
   const [engine, setEngine] = useState(initialEngine);
@@ -28,6 +29,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const [devicesBusy, setDevicesBusy] = useState(false);
   const [operationBusy, setOperationBusy] = useState(false);
   const [previewError, setPreviewError] = useState("");
+  const [windowVisible, setWindowVisible] = useState(true);
   // Modo con el que se inició; el formato de píxel sólo cuenta con la webcam.
   const [startedFormat, setStartedFormat] = useState<{ mode: string; pixelFormats: string[] } | null>(null);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
@@ -77,7 +79,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     setBusy(true);
     // La primera apertura puede generar miniaturas de toda la biblioteca: no retrasa
     // cámaras, modelos ni perfiles, que quedan disponibles antes.
-    const backgrounds = listBackgroundImages();
+    const backgrounds = Promise.all([listBackgroundImages("background"), listBackgroundImages("standby")]);
     backgrounds.catch(() => undefined);
     const expressionEventsBefore = expressionEvents.current;
     try {
@@ -93,52 +95,26 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       initializeProfiles(preferences, nextDevices, nextModels, nextSystem, nextEngine);
     } catch (error) { setPreviewError(errorMessage(error, "No se pudo actualizar el estado de Maski.")); }
     try {
-      const assets = await backgrounds;
-      initializeBackgrounds(assets);
-      reconcileBackgrounds(assets);
+      const [background, standby] = await backgrounds;
+      initializeBackgrounds({ background, standby });
+      reconcileBackgrounds(background);
     } catch (error) { failBackgrounds(errorMessage(error, "No se pudo abrir la biblioteca de fondos.")); }
     finally { setBusy(false); }
   }, [failBackgrounds, initializeBackgrounds, initializeProfiles, reconcileBackgrounds]);
 
-  useEffect(() => {
-    void refresh();
+  useEffect(() => { void refresh(); }, [refresh]);
+  /** Sólo la cámara virtual y el modelo, para la guía de primer uso. */
+  const refreshSystem = useCallback(async () => {
+    try { setSystem(await getSystemStatus()); }
+    catch { /* Se vuelve a consultar enseguida. */ }
+  }, []);
 
-  }, [refresh]);
-
+  // Como al abrir Maski, pero sin volver a cambiar la fuente: ya la cambió Rust.
+  const onTrayProfile = useEffectEvent((store: PreferencesStore) => followTrayProfile(store, models));
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let disposed = false;
-    let previewVisible = true;
-    let previewGeneration = 0;
-    let decodingPreview = false;
-    let pendingPreview: string | null = null;
     const stops: (() => void)[] = [];
-    function clearPreview() {
-      previewGeneration += 1;
-      pendingPreview = null;
-      previewImageRef.current?.removeAttribute("src");
-    }
-    async function displayPreview() {
-      if (decodingPreview) return;
-      decodingPreview = true;
-      try {
-        // Un frame decodificándose y sólo el último pendiente: sin acumular
-        // imágenes ni borrar la anterior durante la carga del siguiente JPEG.
-        while (!disposed && previewVisible && pendingPreview !== null) {
-          const source = pendingPreview;
-          pendingPreview = null;
-          const generation = previewGeneration;
-          const image = new Image();
-          image.src = source;
-          try {
-            await image.decode();
-            if (!disposed && previewVisible && generation === previewGeneration && previewImageRef.current) {
-              previewImageRef.current.src = source;
-            }
-          } catch { /* Un frame incompleto conserva la última vista válida. */ }
-        }
-      } finally { decodingPreview = false; }
-    }
     function track(promise: Promise<() => void>) {
       void promise.then((stop) => { if (disposed) stop(); else stops.push(stop); })
         .catch((error) => { if (!disposed) setPreviewError(String(error)); });
@@ -152,16 +128,11 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
     track(listen<ModelDownloadProgress>("model-download-progress", ({ payload }) => {
       if (!disposed && payload.modelId === downloadingModelId.current) setDownloadProgress(payload);
     }));
-    track(listen<{ dataUrl: string; width: number; height: number }>("native-preview-frame", ({ payload }) => {
-      if (!disposed && previewVisible) {
-        pendingPreview = payload.dataUrl;
-        void displayPreview();
-      }
-    }));
     track(listen<EngineStatus>("engine-status-changed", ({ payload }) => {
-      if (disposed) return;
-      setEngine(payload);
-      if (payload.state !== "running") clearPreview();
+      if (!disposed) setEngine(payload);
+    }));
+    track(listen<PreferencesStore>("profile-selected", ({ payload }) => {
+      if (!disposed) onTrayProfile(payload);
     }));
     track(listen<VeadotubeExpressions>("veadotube-expressions-changed", ({ payload }) => {
       if (disposed) return;
@@ -169,12 +140,48 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
       setExpressions(payload);
     }));
     track(listen<boolean>("gui-visibility-changed", ({ payload }) => {
-      if (disposed) return;
-      previewVisible = payload;
-      if (!payload) clearPreview();
+      if (!disposed) setWindowVisible(payload);
     }));
-    return () => { disposed = true; clearPreview(); stops.forEach((stop) => stop()); };
+    return () => { disposed = true; stops.forEach((stop) => stop()); };
   }, [reconcileDevices]);
+
+  // La ventana pide cada frame cuando ya mostró el anterior: sin ventana a la
+  // vista no se pide ninguno y Rust no los codifica.
+  useEffect(() => {
+    const image = previewImageRef.current;
+    if (!("__TAURI_INTERNALS__" in window) || !previewActive || !windowVisible || !image) return;
+    const target = image;
+    let stopped = false;
+    let shown = "";
+    async function run() {
+      while (!stopped) {
+        let source = "";
+        try {
+          const jpeg = await nextPreviewFrame();
+          if (stopped || !jpeg.byteLength) continue;
+          source = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+          const next = new Image();
+          next.src = source;
+          // Se cambia ya decodificado: la imagen anterior no parpadea.
+          await next.decode();
+          if (stopped) { URL.revokeObjectURL(source); continue; }
+          target.src = source;
+          if (shown) URL.revokeObjectURL(shown);
+          shown = source;
+        } catch {
+          // Un frame incompleto conserva la última vista válida.
+          if (source) URL.revokeObjectURL(source);
+          await new Promise((resolve) => window.setTimeout(resolve, 200));
+        }
+      }
+    }
+    void run();
+    return () => {
+      stopped = true;
+      target.removeAttribute("src");
+      if (shown) URL.revokeObjectURL(shown);
+    };
+  }, [previewActive, windowVisible]);
 
   // La consulta depende del dispositivo; al terminar valida la selección actual.
   const onFormats = useEffectEvent((formats: VideoFormat[]) => {
@@ -333,7 +340,7 @@ export function useEngine(profiles: ProfilesController, library: { initialize: (
   const actualFormat = startedFormat ? `${startedFormat.mode}${engine.source === "camera" && startedFormat.pixelFormats.length ? ` · ${startedFormat.pixelFormats.join(" / ")}` : ""}` : "";
   const downloadableModel = models.some((model) => model.available && model.compatible)
     ? undefined : models.find((model) => !model.available && model.compatible);
-  return { system, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
+  return { system, systemReady: system !== initialSystem, refreshSystem, engine, command, busy, devicesBusy, operationBusy, previewError, actualFormat, models, modelSwitching, modelDownloading, modelError, downloadProgress, diagnosticsBusy, diagnosticsError, diagnosticsPath, saveDiagnostics, recentErrors, refreshErrors,
     previewImageRef, previewActive, controlsLocked, physicalCameras, resolutionOptions, frameRateOptions, selectedPixelFormats, formatsBusy, formatsError,
     expressions, expressionError, changeExpression, sourceSwitching: profileSourcesPending > 0,
     refresh, refreshDevices, togglePreview, toggleStandby, changeSource, changeModel, downloadAvailableModel, downloadableModel };

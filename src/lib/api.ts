@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BackgroundAsset, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
+import type { AutostartStatus, BackgroundAsset, BackgroundLibrary, CameraProfile, EngineStatus, ModelDescriptor, PreferencesStore, PreferredExpression, ProcessingOptions, SourceKind, SystemStatus, VeadotubeExpressions, VideoDevice, VideoFormat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -27,6 +27,7 @@ const mockEngine: EngineStatus = {
   standby: false,
   selectedCamera: null,
   virtualCamera: null,
+  idleOutput: false,
   cameraConnected: false,
   consumerConnected: false,
   fps: 0,
@@ -49,6 +50,21 @@ export async function listVideoFormats(cameraPath: string): Promise<VideoFormat[
 
 export async function getEngineStatus(): Promise<EngineStatus> {
   return isTauri ? invoke("get_engine_status") : mockEngine;
+}
+
+/** También detiene la vista previa: Wayland no avisa de que está minimizada. */
+export async function minimizeWindow(): Promise<void> {
+  return invoke("minimize_window");
+}
+
+/** Encoge la ventana al modo mini, con más alto si `avatar`, o le devuelve su tamaño. */
+export async function setMiniWindow(enabled: boolean, avatar: boolean): Promise<void> {
+  if (isTauri) await invoke("set_mini_window", { enabled, avatar });
+}
+
+/** El siguiente JPEG de la vista previa; vacío si no llega ninguno en un segundo. */
+export async function nextPreviewFrame(): Promise<ArrayBuffer> {
+  return invoke("next_preview_frame");
 }
 
 export async function startEngine(cameraPath: string, width: number, height: number, fps: number, modelId: string | null): Promise<EngineStatus> {
@@ -117,13 +133,13 @@ function backgroundFromStorage(asset: StoredBackgroundAsset): BackgroundAsset {
   return { id: asset.id, name: asset.name, dataUrl: convertFileSrc(asset.thumbnailPath), kind: asset.kind, videoHeights: asset.videoHeights, videoVariants: asset.videoVariants ?? [], durationSeconds: asset.durationSeconds };
 }
 
-export async function listBackgroundImages(): Promise<BackgroundAsset[]> {
+export async function listBackgroundImages(library: BackgroundLibrary): Promise<BackgroundAsset[]> {
   if (!isTauri) return [];
-  const assets = await invoke<StoredBackgroundAsset[]>("list_background_images");
+  const assets = await invoke<StoredBackgroundAsset[]>("list_background_images", { library });
   return assets.map(backgroundFromStorage);
 }
 
-export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> {
+export async function saveBackgroundImage(file: File, library: BackgroundLibrary): Promise<BackgroundAsset> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!isTauri) {
     return {
@@ -134,13 +150,13 @@ export async function saveBackgroundImage(file: File): Promise<BackgroundAsset> 
     };
   }
   const asset = await invoke<StoredBackgroundAsset>("save_background_image", bytes, {
-    headers: { "x-maski-file-name": encodeURIComponent(file.name) },
+    headers: { "x-maski-file-name": encodeURIComponent(file.name), "x-maski-library": library },
   });
   return backgroundFromStorage(asset);
 }
 
 /** Sólo mantiene en memoria el fragmento de 8 MiB que está enviando. */
-export async function saveBackgroundVideo(file: File, progress: (message: string) => void): Promise<BackgroundAsset> {
+export async function saveBackgroundVideo(file: File, library: BackgroundLibrary, progress: (message: string) => void): Promise<BackgroundAsset> {
   if (file.size === 0 || file.size > 200 * 1024 * 1024) throw new Error("El video debe pesar entre 1 byte y 200 MB");
   if (!isTauri) throw new Error("Los videos sólo se importan dentro de Tauri.");
   const uploadId = await invoke<number>("begin_video_upload");
@@ -158,7 +174,7 @@ export async function saveBackgroundVideo(file: File, progress: (message: string
       progress(`Copiando ${Math.round(Math.min(offset + bytes.length, file.size) / file.size * 100)} %`);
     }
     progress("Normalizando 0 %");
-    const asset = await invoke<StoredBackgroundAsset>("import_background_video", { uploadId, fileName: file.name });
+    const asset = await invoke<StoredBackgroundAsset>("import_background_video", { uploadId, fileName: file.name, library });
     complete = true;
     return backgroundFromStorage(asset);
   } finally {
@@ -167,29 +183,51 @@ export async function saveBackgroundVideo(file: File, progress: (message: string
   }
 }
 
-export async function deleteBackgroundImage(backgroundId: string): Promise<void> {
+/** Devuelve el nombre como quedó guardado. */
+export async function renameBackgroundImage(backgroundId: string, library: BackgroundLibrary, name: string): Promise<string> {
+  if (!isTauri) return name;
+  return invoke("rename_background_image", { backgroundId, library, name });
+}
+
+export async function deleteBackgroundImage(backgroundId: string, library: BackgroundLibrary): Promise<void> {
   if (!isTauri) return;
-  return invoke("delete_background_image", { backgroundId });
+  return invoke("delete_background_image", { backgroundId, library });
 }
 
 export async function getPreferences(): Promise<PreferencesStore> {
   return isTauri
     ? invoke("get_preferences")
-    : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 8, profiles: [], activeProfileIds: {}, lastProfileId: null };
 }
 
-export async function saveProfile(profile: CameraProfile): Promise<PreferencesStore> {
+/** `startup` marca o desmarca el perfil de inicio; sin él no se toca. */
+export async function saveProfile(profile: CameraProfile, startup?: boolean): Promise<PreferencesStore> {
   if (!isTauri) {
     const saved = { ...profile, id: profile.id || `profile-${Date.now()}` };
-    return { version: 7, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id };
+    return { version: 8, profiles: [saved], activeProfileIds: { [saved.cameraPath]: saved.id }, lastProfileId: saved.id, startupProfileId: startup ? saved.id : null };
   }
-  return invoke("save_profile", { profile });
+  return invoke("save_profile", { profile, startup });
+}
+
+/** `ids`: los perfiles de la webcam en uso, en su orden nuevo. */
+export async function reorderProfiles(ids: string[]): Promise<PreferencesStore | null> {
+  return isTauri ? invoke("reorder_profiles", { ids }) : null;
 }
 
 export async function deleteProfile(profileId: string): Promise<PreferencesStore> {
   return isTauri
     ? invoke("delete_profile", { profileId })
-    : { version: 7, profiles: [], activeProfileIds: {}, lastProfileId: null };
+    : { version: 8, profiles: [], activeProfileIds: {}, lastProfileId: null };
+}
+
+const mockAutostart: AutostartStatus = { enabled: false, path: "~/.config/autostart/maski.desktop", otherExecutable: null };
+
+export async function getAutostart(): Promise<AutostartStatus> {
+  return isTauri ? invoke("get_autostart") : mockAutostart;
+}
+
+export async function setAutostart(enabled: boolean): Promise<AutostartStatus> {
+  return isTauri ? invoke("set_autostart", { enabled }) : { ...mockAutostart, enabled };
 }
 
 export async function exportDiagnostics(): Promise<string> {

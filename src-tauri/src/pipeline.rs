@@ -4,7 +4,6 @@ use crate::{
     resize::RgbaResizer,
     types::{LatencySummary, StageLatencies},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use fast_image_resize::FilterType;
 use half::f16;
 use image::{RgbaImage, codecs::jpeg::JpegEncoder};
@@ -19,7 +18,6 @@ use ort::{
     value::{PrimitiveTensorElementType, Tensor, TensorValueType},
 };
 use rayon::prelude::*;
-use serde::Serialize;
 use std::{
     collections::VecDeque,
     path::Path,
@@ -236,6 +234,15 @@ pub(crate) struct ConsumerTracker {
 }
 
 impl ConsumerTracker {
+    pub(crate) fn connected(&self) -> bool {
+        self.connected
+    }
+
+    /// Hay un cambio sin confirmar: hace falta otra observación.
+    pub(crate) fn pending(&self) -> bool {
+        self.candidate != self.connected
+    }
+
     pub(crate) fn observe(&mut self, candidate: bool) -> Option<bool> {
         if candidate == self.connected {
             self.candidate = candidate;
@@ -517,7 +524,7 @@ enum RecurrentState {
     F16(RecurrentTensors<f16>),
 }
 
-fn rvm_session_builder() -> Result<SessionBuilder, String> {
+fn session_builder() -> Result<SessionBuilder, String> {
     // Limita la competencia con rayon a cuatro hilos y, en máquinas pequeñas,
     // a la mitad de los procesadores. Incluye las sesiones que se solapan
     // mientras se carga un modelo para sustituirlo en vivo.
@@ -532,6 +539,44 @@ fn rvm_session_builder() -> Result<SessionBuilder, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Prepara el motor en CUDA si se prefiere y, si falla, en CPU. `build` recibe
+/// la sesión y si corre en CUDA; devuelve también el nombre del backend.
+fn with_backend<T>(
+    path: &Path,
+    prefer_cuda: bool,
+    build: impl Fn(Session, bool) -> Result<T, String>,
+) -> Result<(T, String), String> {
+    let on_cpu = || {
+        session_builder()
+            .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
+            .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))
+            .and_then(|session| build(session, false))
+    };
+    if !prefer_cuda {
+        return Ok((on_cpu()?, "ONNX Runtime · CPU".to_string()));
+    }
+    let on_cuda = || {
+        let mut builder = session_builder()?
+            .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
+            .map_err(|error| error.to_string())?;
+        build(builder.commit_from_file(path).map_err(ort_error)?, true)
+    };
+    match on_cuda() {
+        Ok(engine) => Ok((engine, "ONNX Runtime · CUDA".to_string())),
+        Err(cuda_error) => {
+            let engine = on_cpu().map_err(|cpu_error| {
+                format!(
+                    "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
+                )
+            })?;
+            Ok((
+                engine,
+                "ONNX Runtime · CPU (CUDA no disponible)".to_string(),
+            ))
+        }
+    }
+}
+
 pub struct LoadedModel {
     pub(crate) segmenter: Box<dyn SegmentationEngine>,
     pub descriptor: ModelDescriptor,
@@ -544,9 +589,16 @@ impl LoadedModel {
         path: &Path,
         prefer_cuda: bool,
     ) -> Result<Self, String> {
-        let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
+        let (segmenter, backend): (Box<dyn SegmentationEngine>, String) =
+            if descriptor.family == "rvm" {
+                let (segmenter, backend) = RvmSegmenter::load(&descriptor, path, prefer_cuda)?;
+                (Box::new(segmenter), backend)
+            } else {
+                let (segmenter, backend) = FrameSegmenter::load(&descriptor, path, prefer_cuda)?;
+                (Box::new(segmenter), backend)
+            };
         Ok(Self {
-            segmenter: Box::new(segmenter),
+            segmenter,
             descriptor,
             backend,
         })
@@ -589,39 +641,9 @@ impl RvmSegmenter {
             return Err("Este modelo FP16 requiere CUDA Toolkit, cuBLAS y cuDNN; usa la variante FP32 en CPU".into());
         }
         let fp16 = descriptor.precision == "fp16";
-        if prefer_cuda {
-            let cuda_session = (|| -> Result<RvmSegmenter, String> {
-                let builder = rvm_session_builder()?;
-                let mut builder = builder
-                    .with_execution_providers([ep::CUDA::default().build().error_on_failure()])
-                    .map_err(|error| error.to_string())?;
-                let session = builder.commit_from_file(path).map_err(ort_error)?;
-                RvmSegmenter::new(session, fp16, true)
-            })();
-            match cuda_session {
-                Ok(segmenter) => Ok((segmenter, "ONNX Runtime · CUDA".to_string())),
-                Err(cuda_error) => {
-                    let session = rvm_session_builder()
-                        .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-                        .and_then(|session| RvmSegmenter::new(session, fp16, false))
-                        .map_err(|cpu_error| format!(
-                            "CUDA no pudo cargar el modelo ({cuda_error}); CPU también falló ({cpu_error})"
-                        ))?;
-                    Ok((
-                        session,
-                        "ONNX Runtime · CPU (CUDA no disponible)".to_string(),
-                    ))
-                }
-            }
-        } else {
-            let session = rvm_session_builder()
-                .and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error))
-                .map_err(|error| format!("No se pudo cargar el modelo ONNX: {error}"))?;
-            Ok((
-                RvmSegmenter::new(session, fp16, false)?,
-                "ONNX Runtime · CPU".to_string(),
-            ))
-        }
+        with_backend(path, prefer_cuda, |session, cuda| {
+            RvmSegmenter::new(session, fp16, cuda)
+        })
     }
 
     fn new(session: Session, fp16: bool, cuda: bool) -> Result<Self, String> {
@@ -709,6 +731,97 @@ impl SegmentationEngine for RvmSegmenter {
             RecurrentState::F16(state) => state.reset(),
         }
     }
+}
+
+/// Hasta este tamaño la CPU tarda pocos milisegundos: no vale la pena cargar CUDA.
+const CPU_ONLY_PIXELS: usize = 256 * 256;
+
+/// Modelos por frame de tamaño fijo y sin estado (MediaPipe Selfie, Longpipe),
+/// guiados por el contrato de su familia.
+struct FrameSegmenter {
+    session: Session,
+    family: models::FamilySpec,
+    size: InputSize,
+    configured: bool,
+}
+
+impl FrameSegmenter {
+    fn load(
+        descriptor: &ModelDescriptor,
+        path: &Path,
+        prefer_cuda: bool,
+    ) -> Result<(Self, String), String> {
+        let family = models::family(&descriptor.family)?;
+        family.check_supported()?;
+        let [width, height] = descriptor
+            .fixed_input
+            .ok_or_else(|| format!("{} no declara un tamaño de entrada fijo", descriptor.name))?;
+        if !family.recurrent.is_empty() || !family.parameters.is_empty() {
+            return Err(format!("{} necesita un motor propio", family.name));
+        }
+        let size = InputSize { width, height };
+        with_backend(
+            path,
+            prefer_cuda && size.pixels() > CPU_ONLY_PIXELS,
+            |session, _| {
+                family.check_session(
+                    session.inputs().iter().map(|input| input.name()),
+                    session.outputs().iter().map(|output| output.name()),
+                )?;
+                Ok(Self {
+                    session,
+                    family: family.clone(),
+                    size,
+                    configured: false,
+                })
+            },
+        )
+    }
+}
+
+impl SegmentationEngine for FrameSegmenter {
+    fn name(&self) -> &str {
+        &self.family.name
+    }
+
+    /// El tamaño es fijo: la calidad del perfil no cambia la entrada.
+    fn configure(&mut self, _quality: SegmentationQuality, _: u32, _: u32) -> (InputSize, bool) {
+        let changed = !self.configured;
+        self.configured = true;
+        (self.size, changed)
+    }
+
+    fn segment(&mut self, rgb_planar: Vec<f32>) -> Result<AlphaMap, MaskiError> {
+        let InputSize { width, height } = self.size;
+        if rgb_planar.len() != width * height * 3 {
+            return Err(MaskiError::InvalidBuffer {
+                actual: rgb_planar.len(),
+                expected: width * height * 3,
+            });
+        }
+        let processing = |error: ort::Error| MaskiError::Processing(error.to_string());
+        let image = Tensor::from_array(([1, 3, height, width], rgb_planar)).map_err(processing)?;
+        let outputs = self
+            .session
+            .run(ort::inputs! { self.family.image.name.as_str() => image })
+            .map_err(processing)?;
+        let (shape, values) = outputs
+            .get(&self.family.alpha.name)
+            .ok_or_else(|| MaskiError::Processing(format!("falta {}", self.family.alpha.name)))?
+            .try_extract_tensor::<f32>()
+            .map_err(processing)?;
+        match shape.as_ref() {
+            [1, 1, height, width] if *height > 0 && *width > 0 => {
+                AlphaMap::new(values.to_vec(), *width as usize, *height as usize)
+            }
+            other => Err(MaskiError::Processing(format!(
+                "{} entregó una máscara con forma inesperada {other:?}",
+                self.family.name
+            ))),
+        }
+    }
+
+    fn reset(&mut self) {}
 }
 
 fn infer_rvm<T: PrimitiveTensorElementType + std::fmt::Debug + 'static + Default + Copy>(
@@ -1193,16 +1306,7 @@ mod tests {
         for (width, height) in [(1280, 720), (320, 241), (801, 603)] {
             for color in [[200, 30, 70, 255], [20, 180, 40, 0]] {
                 let source = color.repeat(width as usize * height as usize);
-                let payload = encoder.encode(&source, width, height).unwrap();
-                assert_eq!((payload.width, payload.height), (width, height));
-                let jpeg = BASE64
-                    .decode(
-                        payload
-                            .data_url
-                            .strip_prefix("data:image/jpeg;base64,")
-                            .unwrap(),
-                    )
-                    .unwrap();
+                let jpeg = encoder.encode(&source, width, height).unwrap();
                 let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
                 let target_width = width.min(640);
                 assert_eq!(
@@ -1545,6 +1649,88 @@ mod tests {
                 |value| value,
                 |value| value,
             );
+        }
+    }
+
+    #[test]
+    fn loads_available_frame_models_and_segments_without_state() {
+        for (id, size) in [
+            ("mediapipe-selfie-fp32", (256, 256)),
+            ("longpipe-medium-fp32", (512, 320)),
+            ("longpipe-large-fp32", (640, 400)),
+            ("longpipe-xl-fp32", (1280, 768)),
+        ] {
+            let descriptor = models::descriptor(id).unwrap();
+            assert_eq!(descriptor.fixed_input, Some([size.0, size.1]), "{id}");
+            let Ok(path) = models::model_path(id) else {
+                continue;
+            };
+            let loaded = LoadedModel::load(descriptor, &path, false).unwrap();
+            assert_eq!(loaded.backend, "ONNX Runtime · CPU");
+            let mut engine = loaded.segmenter;
+            // Ni la calidad del perfil ni la captura cambian la entrada.
+            let (input, changed) = engine.configure(SegmentationQuality::Detail, 1280, 720);
+            assert_eq!(((input.width, input.height), changed), (size, true));
+            assert!(
+                !engine
+                    .configure(SegmentationQuality::Performance, 640, 480)
+                    .1
+            );
+            let source: Vec<f32> = (0..input.pixels() * 3)
+                .map(|index| (index % 97) as f32 / 96.0)
+                .collect();
+            let alpha = engine.segment(source.clone()).unwrap();
+            assert_eq!((alpha.width, alpha.height), size);
+            assert!(alpha.values.iter().all(|value| (0.0..=1.0).contains(value)));
+            assert!(engine.segment(vec![0.0; 3]).is_err());
+            // Sin memoria temporal: el mismo frame produce la misma máscara.
+            assert_eq!(engine.segment(source).unwrap(), alpha);
+            // Un archivo de otra familia falla al cargar, antes del primer frame.
+            let rvm = models::descriptor("rvm-mobilenetv3-fp32").unwrap();
+            let error = LoadedModel::load(rvm, &path, false).err().unwrap();
+            assert!(error.contains("no corresponde"), "{error}");
+        }
+    }
+
+    /// Un frame de webcam (RGB crudo de 1280×720) en `MASKI_PORTRAIT_RGB`: la
+    /// persona debe quedar en la máscara también con los tres ajustes al máximo.
+    #[test]
+    #[ignore = "requiere MASKI_PORTRAIT_RGB y los modelos descargados"]
+    fn every_model_keeps_the_person_with_extreme_settings() {
+        let rgb = std::fs::read(std::env::var("MASKI_PORTRAIT_RGB").unwrap()).unwrap();
+        assert_eq!(rgb.len(), 1280 * 720 * 3);
+        for model in models::registry().unwrap() {
+            let (true, Ok(path)) = (model.compatible, models::model_path(&model.id)) else {
+                continue;
+            };
+            let id = model.id.clone();
+            let mut engine = LoadedModel::load(model, &path, false).unwrap().segmenter;
+            let (input, _) = engine.configure(SegmentationQuality::Auto, 1280, 720);
+            let mut planar = vec![0.0; input.pixels() * 3];
+            for y in 0..input.height {
+                for x in 0..input.width {
+                    let at = (y * 720 / input.height * 1280 + x * 1280 / input.width) * 3;
+                    for channel in 0..3 {
+                        planar[channel * input.pixels() + y * input.width + x] =
+                            f32::from(rgb[at + channel]) / 255.0;
+                    }
+                }
+            }
+            for (sensitivity, softness) in [(65, 40), (100, 100)] {
+                let mut smoother = TemporalMaskSmoother::default();
+                let mut covered = 0.0;
+                for _ in 0..30 {
+                    let alpha = engine.segment(planar.clone()).unwrap();
+                    let mask = smoother.smooth(process_alpha(alpha, sensitivity, softness), 100);
+                    covered = mask.alpha.iter().filter(|alpha| **alpha > 200).count() as f64
+                        / mask.alpha.len() as f64;
+                }
+                eprintln!(
+                    "{id} {sensitivity}/{softness}: {:.1} % opaco",
+                    covered * 100.0
+                );
+                assert!((0.05..0.95).contains(&covered), "{id}: {covered}");
+            }
         }
     }
 
@@ -2097,6 +2283,43 @@ mod tests {
                     );
                     assert_eq!(output, expected.concat());
                 }
+            }
+        }
+    }
+
+    /// Sin primer plano se copia el fondo en lugar de mezclarlo: debe dar lo
+    /// mismo que la mezcla con una máscara vacía.
+    #[test]
+    fn copying_the_background_matches_blending_an_empty_mask() {
+        let (width, height) = (7, 3);
+        let foreground = [200, 100, 50, 255].repeat((width * height) as usize);
+        let image = Arc::new(RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([(x * 30) as u8, (y * 80) as u8, 9, (x * 40) as u8])
+        }));
+        let empty = Mask {
+            width: 1,
+            height: 1,
+            alpha: vec![0],
+        };
+        for background in [
+            BackgroundSource::Image(image),
+            BackgroundSource::Color([10, 200, 30]),
+            BackgroundSource::Transparent,
+        ] {
+            for mirrors in 0..8 {
+                let settings = NativeEffectSettings {
+                    background: background.clone(),
+                    mirror_composition: mirrors & 1 != 0,
+                    mirror_background: mirrors & 2 != 0,
+                    mirror_camera: mirrors & 4 != 0,
+                    ..NativeEffectSettings::default()
+                };
+                let mut compositor = Compositor::new(width, height);
+                assert_eq!(
+                    compositor.compose(&foreground, None, &settings),
+                    compositor.compose(&foreground, Some(&empty), &settings),
+                    "{mirrors:03b}"
+                );
             }
         }
     }
@@ -2747,7 +2970,10 @@ mod tests {
             height,
             30,
             &physical.path,
-            Arc::clone(&stop),
+            crate::capture::CaptureSignals {
+                stop: Arc::clone(&stop),
+                ..Default::default()
+            },
             Arc::new(Mutex::new(StageMetrics::new())),
         )
         .unwrap();
@@ -2793,20 +3019,11 @@ mod tests {
     }
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PreviewFramePayload {
-    data_url: String,
-    width: u32,
-    height: u32,
-}
-
 #[derive(Default)]
 pub(crate) struct PreviewEncoder {
     resizer: RgbaResizer,
     rgba: Vec<u8>,
     rgb: Vec<u8>,
-    encoded: Vec<u8>,
 }
 
 impl PreviewEncoder {
@@ -2815,7 +3032,7 @@ impl PreviewEncoder {
         rgba: &[u8],
         source_width: u32,
         source_height: u32,
-    ) -> Result<PreviewFramePayload, String> {
+    ) -> Result<Vec<u8>, String> {
         if source_width == 0 || source_height == 0 {
             return Err("La vista previa requiere dimensiones distintas de cero".into());
         }
@@ -2835,8 +3052,8 @@ impl PreviewEncoder {
         for (source, target) in self.rgba.chunks_exact(4).zip(self.rgb.chunks_exact_mut(3)) {
             target.copy_from_slice(&source[..3]);
         }
-        self.encoded.clear();
-        JpegEncoder::new_with_quality(&mut self.encoded, 72)
+        let mut encoded = Vec::with_capacity(64 * 1024);
+        JpegEncoder::new_with_quality(&mut encoded, 72)
             .encode(
                 &self.rgb,
                 target_width,
@@ -2844,11 +3061,7 @@ impl PreviewEncoder {
                 image::ExtendedColorType::Rgb8,
             )
             .map_err(|error| format!("No se pudo codificar la vista previa: {error}"))?;
-        Ok(PreviewFramePayload {
-            data_url: format!("data:image/jpeg;base64,{}", BASE64.encode(&self.encoded)),
-            width: source_width,
-            height: source_height,
-        })
+        Ok(encoded)
     }
 }
 
@@ -2885,12 +3098,33 @@ impl OutputCompositor {
         }
     }
 
+    /// Para la cámara virtual en reposo: empieza ya en espera, sin fundido
+    /// desde el color inicial.
+    pub(crate) fn in_standby(width: u32, height: u32) -> Self {
+        Self {
+            requested_standby: true,
+            ..Self::new(width, height)
+        }
+    }
+
     pub(crate) fn set_video_active(&mut self, active: bool) {
         self.video_active = active;
         self.live
             .set_video_active(active && !self.requested_standby);
         self.standby
             .set_video_active(active && self.requested_standby);
+    }
+
+    /// Cuántos frames lleva publicados el video de espera; `None` si no hay
+    /// ninguno reproduciéndose.
+    pub(crate) fn standby_video_frames(&self) -> Option<u64> {
+        self.standby.video.as_ref().map(VideoPlayer::published)
+    }
+
+    /// Cierra el decodificador del video de espera. Vuelve a abrirse al
+    /// componer; hasta su primer frame se repite la última salida.
+    pub(crate) fn release_standby_video(&mut self) {
+        self.standby.video = None;
     }
 
     pub(crate) fn compose_output_into(
@@ -2910,6 +3144,33 @@ impl OutputCompositor {
             now,
             output,
         );
+    }
+
+    /// Sólo la vista de espera, para la cámara virtual en reposo. `blank` es un
+    /// primer plano del tamaño de salida que nunca se ve. Devuelve si la
+    /// imagen quedó estable (fondo listo y sin fundido): mientras no cambien
+    /// los ajustes, repetirla basta.
+    pub(crate) fn compose_standby_into(
+        &mut self,
+        blank: &[u8],
+        settings: &NativeEffectSettings,
+        now: Instant,
+        output: &mut [u8],
+    ) -> bool {
+        // El fondo habitual no se ve: sin prepararlo, un video habitual ni
+        // siquiera arranca su decodificador.
+        let settings = NativeEffectSettings {
+            background: BackgroundSource::Transparent,
+            ..settings.clone()
+        };
+        self.compose_view_into(
+            blank,
+            ForegroundAlpha::Mask(None),
+            &settings,
+            true,
+            now,
+            output,
+        )
     }
 
     /// Avatar de veadotube: RGBA premultiplicado al tamaño de salida. Se
@@ -2934,6 +3195,8 @@ impl OutputCompositor {
         );
     }
 
+    /// Devuelve si la salida es la definitiva: el fondo está listo y no hay
+    /// un fundido en curso.
     fn compose_view_into(
         &mut self,
         foreground: &[u8],
@@ -2942,7 +3205,7 @@ impl OutputCompositor {
         standby: bool,
         now: Instant,
         output: &mut [u8],
-    ) {
+    ) -> bool {
         if standby != self.requested_standby {
             self.requested_standby = standby;
             self.transition_pending = true;
@@ -2965,7 +3228,7 @@ impl OutputCompositor {
             output.copy_from_slice(&self.last_output);
             // El tiempo de carga no cuenta como parte del fundido.
             self.fade_started = None;
-            return;
+            return false;
         }
         if standby {
             self.standby
@@ -2997,6 +3260,7 @@ impl OutputCompositor {
             }
         }
         self.last_output.copy_from_slice(output);
+        !self.transition_pending
     }
 }
 
@@ -3138,6 +3402,11 @@ impl Compositor {
         };
         let background = self.background(foreground, settings);
         match alpha {
+            ForegroundAlpha::Mask(None)
+                if !matches!(settings.background, BackgroundSource::Blur) =>
+            {
+                self.copy_background(&background, settings, output);
+            }
             ForegroundAlpha::Mask(mask) => {
                 // El tamaño de la máscara depende de la entrada RVM (refinador
                 // o no): los mapas se derivan de la máscara recibida, no de una
@@ -3160,6 +3429,38 @@ impl Compositor {
             }
         }
         self.adjusted_foreground = adjusted;
+    }
+
+    /// Sin primer plano a la vista (en pausa o con la cámara apagada) la salida
+    /// es el fondo: copiarlo evita interpolar y mezclar cada píxel con nada.
+    fn copy_background(
+        &self,
+        background: &BackgroundFrame,
+        settings: &NativeEffectSettings,
+        output: &mut [u8],
+    ) {
+        let mirrored = settings.mirror_composition
+            != (settings.mirror_background
+                && matches!(
+                    settings.background,
+                    BackgroundSource::Image(_) | BackgroundSource::Video(_)
+                ));
+        let row_bytes = self.width as usize * 4;
+        for (source, target) in background
+            .pixels
+            .chunks_exact(row_bytes)
+            .zip(output.chunks_exact_mut(row_bytes))
+        {
+            let target = target.chunks_exact_mut(4);
+            let copy = |(source, target): (&[u8], &mut [u8])| {
+                target.copy_from_slice(&[source[0], source[1], source[2], 255]);
+            };
+            if mirrored {
+                source.chunks_exact(4).rev().zip(target).for_each(copy);
+            } else {
+                source.chunks_exact(4).zip(target).for_each(copy);
+            }
+        }
     }
 
     /// Mezcla primer plano y fondo por filas. Con `PREMULTIPLIED` el alfa sale

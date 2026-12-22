@@ -7,6 +7,7 @@ use crate::{
 };
 use image::RgbaImage;
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -18,15 +19,69 @@ use tauri::{AppHandle, Manager};
 pub(crate) const MAX_BACKGROUND_BYTES: usize = 12 * 1024 * 1024;
 const THUMBNAIL_SIZE: (u32, u32) = (320, 180);
 
-pub(crate) fn directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
+/// Biblioteca de cada uso: la del fondo habitual y la del fondo de espera no
+/// comparten archivos, y cada id de un perfil se busca sólo en la suya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BackgroundLibrary {
+    Background,
+    Standby,
+}
+
+impl BackgroundLibrary {
+    /// Carpeta dentro de `backgrounds/`, con sus propias miniaturas.
+    pub(crate) fn folder(self) -> &'static str {
+        match self {
+            Self::Background => "habitual",
+            Self::Standby => "espera",
+        }
+    }
+
+    /// Valor de la cabecera de una importación de imagen, igual que en JSON.
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "background" => Ok(Self::Background),
+            "standby" => Ok(Self::Standby),
+            _ => Err("La biblioteca de fondos no es válida".into()),
+        }
+    }
+}
+
+/// Fondos que lista una carpeta: imágenes y carpetas `.video`.
+pub(crate) fn is_background(path: &Path) -> bool {
+    (path.is_dir() && path.extension().is_some_and(|ext| ext == "video"))
+        || (path.is_file()
+            && matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("png" | "jpg" | "jpeg" | "webp")
+            ))
+}
+
+/// `backgrounds/`: las dos bibliotecas, las subidas de video en curso y el
+/// registro de la migración.
+pub(crate) fn root(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = app
         .path()
         .app_data_dir()
         .map_err(|error| format!("No se pudo resolver el directorio de Maski: {error}"))?
         .join("backgrounds");
+    fs::create_dir_all(&root)
+        .map_err(|error| format!("No se pudo crear la biblioteca de fondos: {error}"))?;
+    Ok(root)
+}
+
+pub(crate) fn library_directory(
+    root: &Path,
+    library: BackgroundLibrary,
+) -> Result<PathBuf, String> {
+    let directory = root.join(library.folder());
     fs::create_dir_all(directory.join("thumbnails"))
         .map_err(|error| format!("No se pudo crear la biblioteca de fondos: {error}"))?;
     Ok(directory)
+}
+
+pub(crate) fn directory(app: &AppHandle, library: BackgroundLibrary) -> Result<PathBuf, String> {
+    library_directory(&root(app)?, library)
 }
 
 fn image_extension(bytes: &[u8]) -> Option<&'static str> {
@@ -127,19 +182,77 @@ fn asset(directory: &Path, id: &str, thumbnail: &Path) -> BackgroundAsset {
     }
 }
 
+/// Nombres puestos a mano, por id. El id no cambia: es el del archivo, y lo
+/// usan los perfiles y los fondos fijados.
+const NAMES: &str = "names.json";
+const MAX_NAME_CHARS: usize = 80;
+
+fn read_names(directory: &Path) -> Result<BTreeMap<String, String>, String> {
+    match fs::read(directory.join(NAMES)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Los nombres de los fondos están dañados: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(format!(
+            "No se pudieron leer los nombres de los fondos: {error}"
+        )),
+    }
+}
+
+fn write_names(directory: &Path, names: &BTreeMap<String, String>) -> Result<(), String> {
+    let temporary = directory.join(format!("{NAMES}.tmp"));
+    serde_json::to_vec_pretty(names)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| fs::write(&temporary, bytes))
+        .and_then(|()| fs::rename(&temporary, directory.join(NAMES)))
+        .map_err(|error| {
+            let _ = fs::remove_file(&temporary);
+            format!("No se pudo guardar el nombre del fondo: {error}")
+        })
+}
+
+/// Cambia el nombre que se muestra y lo devuelve como quedó.
+pub(crate) fn rename(directory: &Path, id: &str, name: &str) -> Result<String, String> {
+    let id = safe_background_id(id)?;
+    if !is_background(&directory.join(id)) {
+        return Err("Ese fondo ya no está en la biblioteca".into());
+    }
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("Escribe un nombre para el fondo".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+        return Err(format!(
+            "El nombre admite hasta {MAX_NAME_CHARS} caracteres"
+        ));
+    }
+    let mut names = read_names(directory)?;
+    names.insert(id.into(), name.clone());
+    write_names(directory, &names)?;
+    Ok(name)
+}
+
 pub(crate) fn list(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
+    let mut assets = list_files(directory)?;
+    match read_names(directory) {
+        Ok(mut names) => {
+            for asset in &mut assets {
+                if let Some(name) = names.remove(&asset.id) {
+                    asset.name = name;
+                }
+            }
+        }
+        // Se ven con el nombre de su archivo.
+        Err(error) => crate::diagnostics::record_error(&error),
+    }
+    Ok(assets)
+}
+
+fn list_files(directory: &Path) -> Result<Vec<BackgroundAsset>, String> {
     let mut paths: Vec<_> = fs::read_dir(directory)
         .map_err(|error| format!("No se pudo abrir la biblioteca de fondos: {error}"))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            (path.is_dir() && path.extension().is_some_and(|ext| ext == "video"))
-                || (path.is_file()
-                    && matches!(
-                        path.extension().and_then(|ext| ext.to_str()),
-                        Some("png" | "jpg" | "jpeg" | "webp")
-                    ))
-        })
+        .filter(|path| is_background(path))
         .collect();
     paths.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
     let mut assets = Vec::new();
@@ -223,6 +336,14 @@ pub(crate) fn delete(directory: &Path, id: &str) -> Result<(), String> {
         crate::diagnostics::record_error(&format!(
             "No se pudo eliminar la miniatura de {id}: {error}"
         ));
+    }
+    // El fondo ya no está: un nombre que sobra no es un fallo al eliminarlo.
+    if let Err(error) = read_names(directory).and_then(|mut names| {
+        names
+            .remove(id)
+            .map_or(Ok(()), |_| write_names(directory, &names))
+    }) {
+        crate::diagnostics::record_error(&error);
     }
     Ok(())
 }
@@ -458,6 +579,40 @@ mod tests {
     }
 
     #[test]
+    fn renaming_changes_only_the_shown_name_and_goes_with_the_background() {
+        let directory = TempDirectory::new();
+        let first = save(&directory.0, "gemini_generated_image_1.png", &png()).unwrap();
+        let second = save(&directory.0, "playa.png", &png()).unwrap();
+        let name_of = |id: &str| {
+            let assets = list(&directory.0).unwrap();
+            assets
+                .into_iter()
+                .find(|asset| asset.id == id)
+                .unwrap()
+                .name
+        };
+        assert_eq!(
+            rename(&directory.0, &first.id, "  Oficina   Zen ✨ ").unwrap(),
+            "Oficina Zen ✨"
+        );
+        assert_eq!(name_of(&first.id), "Oficina Zen ✨");
+        assert_eq!(name_of(&second.id), "playa");
+        assert!(directory.0.join(&first.id).is_file());
+        for name in ["", "   ", "\u{7}", &"a".repeat(MAX_NAME_CHARS + 1)] {
+            assert!(rename(&directory.0, &first.id, name).is_err(), "{name:?}");
+        }
+        assert!(rename(&directory.0, "falta.png", "Otro").is_err());
+        assert!(rename(&directory.0, "../playa.png", "Otro").is_err());
+        assert_eq!(name_of(&first.id), "Oficina Zen ✨");
+
+        delete(&directory.0, &first.id).unwrap();
+        assert!(read_names(&directory.0).unwrap().is_empty());
+        // Con el archivo dañado se listan con el nombre del suyo.
+        fs::write(directory.0.join(NAMES), b"{").unwrap();
+        assert_eq!(name_of(&second.id), "playa");
+    }
+
+    #[test]
     fn migrates_legacy_thumbnails_once_without_changing_identifiers_or_originals() {
         let directory = TempDirectory::new();
         let path = directory.0.join("123-antiguo.png");
@@ -492,5 +647,45 @@ mod tests {
         fs::write(directory.0.join("thumbnails"), b"bloquea la carpeta").unwrap();
         assert!(save(&directory.0, "fondo.png", &png()).is_err());
         assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn each_library_lists_saves_and_deletes_only_its_own_backgrounds() {
+        let root = TempDirectory::new();
+        let habitual = library_directory(&root.0, BackgroundLibrary::Background).unwrap();
+        let standby = library_directory(&root.0, BackgroundLibrary::Standby).unwrap();
+        assert_eq!(habitual, root.0.join("habitual"));
+        assert_eq!(standby, root.0.join("espera"));
+        assert!(standby.join("thumbnails").is_dir());
+        let ids = |directory: &Path| {
+            list(directory)
+                .unwrap()
+                .into_iter()
+                .map(|asset| asset.id)
+                .collect::<Vec<_>>()
+        };
+        let background = save(&habitual, "habitual.png", &png()).unwrap();
+        let waiting = save(&standby, "espera.png", &png()).unwrap();
+        assert_eq!(ids(&habitual), std::slice::from_ref(&background.id));
+        assert_eq!(ids(&standby), std::slice::from_ref(&waiting.id));
+        // Cada miniatura queda en las de su biblioteca, dentro del ámbito de assets.
+        assert!(Path::new(&background.thumbnail_path).starts_with(habitual.join("thumbnails")));
+        assert!(Path::new(&waiting.thumbnail_path).starts_with(standby.join("thumbnails")));
+        // Un id de la otra biblioteca no existe para ésta.
+        assert!(delete(&standby, &background.id).is_err());
+        assert!(habitual.join(&background.id).is_file());
+        // El mismo archivo importado en las dos da copias independientes.
+        let bytes = fs::read(habitual.join(&background.id)).unwrap();
+        let copy = save(&standby, "habitual.png", &bytes).unwrap();
+        delete(&habitual, &background.id).unwrap();
+        assert!(ids(&habitual).is_empty());
+        assert_eq!(ids(&standby), [copy.id.clone(), waiting.id]);
+        assert_eq!(fs::read(standby.join(&copy.id)).unwrap(), bytes);
+        assert!(Path::new(&copy.thumbnail_path).is_file());
+        assert_eq!(
+            BackgroundLibrary::parse("standby"),
+            Ok(BackgroundLibrary::Standby)
+        );
+        assert!(BackgroundLibrary::parse("../espera").is_err());
     }
 }

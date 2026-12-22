@@ -12,29 +12,67 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 
 ## Lo que contiene este proyecto
 
-- Aplicación Tauri 2 con interfaz compacta y pestañas Fondo / Recorte / Cámara.
+- Aplicación Tauri 2 con interfaz compacta, tema oscuro o claro y pestañas
+  Fondo / Recorte / Cámara (Avatar con veadotube).
 - Espejo independiente de la composición completa, de la cámara y su recorte
-  (**Origen → Espejar cámara**), del fondo habitual y del fondo de espera.
+  (**Cámara → Voltear sólo mi imagen**), del fondo habitual y del fondo de espera.
   Los cuatro ajustes se guardan por perfil y se aplican en vivo; el espejo de
   composición también invierte la salida en espera.
 - Modo de espera con un segundo fondo o video en bucle por perfil. Configúralo
-  en **Fondo → En espera**, con espejo independiente del fondo habitual,
-  y usa **Pausar cámara** / **Reanudar cámara**
-  en la ventana, o **Pausar** / **Continuar** en el menú de la bandeja. Los dos
+  en **Fondo → Cuando pausas**, con espejo independiente del fondo habitual,
+  y usa **Pausar** / **Volver**
+  en la ventana, o **Pausar** / **Volver** en el menú de la bandeja. Los dos
   fondos se precargan y el cambio usa un fundido de 300 ms; al continuar espera
-  también al recorte antes de mostrar la cámara. Cada subpestaña
+  también al recorte antes de mostrar la cámara. Cada grupo
   tiene selección de fondo y calidad de video independiente (Automática, 720p,
   1080p o Máxima). La cámara virtual
   permanece abierta y publica sólo el fondo de espera, incluso si la webcam
   deja de entregar cuadros; la segmentación queda en pausa. La captura física
-  sigue abierta para poder volver de inmediato. **Detener** detiene
-  la salida por completo; **Salir** detiene la cámara y cierra Maski.
+  sigue abierta para poder volver de inmediato.
+- Cámara virtual disponible desde que se abre Maski: con la cámara detenida,
+  «Maski Virtual Camera» sigue abierta y publica la imagen de espera del
+  último perfil, así que los navegadores la ven sin cerrarlos: Chrome en la
+  misma página o al recargar; Firefox y Zen, en una pestaña nueva (Discord y
+  Zoom, sin comprobar). **Apagar** apaga la webcam y el modelo, pero Maski sigue en las
+  llamadas con la imagen de espera; al **Encender** la llamada pasa a tu
+  cámara sin cortarse. Sólo **Salir** cierra la cámara virtual. Si una llamada
+  la está leyendo, un perfil con otra resolución o FPS no se puede iniciar
+  hasta cerrarla. El estado de la ventana y el tooltip de la bandeja dicen si
+  una llamada ve la imagen de espera.
+- Reposo automático: si ninguna app usa la cámara y la ventana está oculta o
+  minimizada, a los 3 s el motor baja a unos 2 cuadros por segundo. La webcam
+  sigue abierta y el ritmo normal vuelve en cuanto alguien la abre.
+- Bandeja: Abrir Maski · Encender · Pausar · Apagar · **Perfil** · **Origen** ·
+  Salir. **Perfil** elige el perfil activo, también con la cámara en marcha y
+  sin cortarla (modelo, resolución y FPS cuentan al siguiente Encender); con la
+  cámara detenida queda elegido para Encender. **Origen** cambia entre la
+  webcam y veadotube.
+- Abrir Maski al iniciar sesión, oculto en la bandeja: en **Configuración**
+  (el engranaje de la cabecera), desactivado por defecto (ver
+  [Instalar y actualizar](#instalar-y-actualizar-en-este-equipo)).
 - Fuente alternativa a la webcam: el avatar de veadotube mini por PipeWire,
   con sus expresiones elegibles desde Maski, guardado por perfil y
   intercambiable en vivo (ver [Avatar con veadotube](#avatar-con-veadotube)).
 - Workspace Rust separado por responsabilidades.
 - Detección real de dispositivos `/dev/video*`.
 - Filtrado de nodos V4L2 de metadatos y actualización automática de cámaras.
+- Orden de los perfiles: se arrastran en la cabecera, o Alt+← y Alt+→ con uno
+  enfocado. El modo mini y la bandeja siguen el mismo orden.
+- Perfil de inicio: en **Editar perfil** se marca con cuál se abre siempre Maski.
+  Sólo puede haber uno, y no se elimina mientras lo sea. Sin marcar, se abre con
+  el último usado.
+- Perfil según la app: en **Editar perfil** se marcan las apps (Chrome, Firefox,
+  Zen, Discord, Zoom, OBS o la que use la cámara) que lo activan al abrirla.
+  Meet o Teams en el navegador cuentan como el navegador. Al cerrarla, el perfil
+  se queda puesto, y sólo cambia entre perfiles de la misma webcam.
+- Modelos en Recorte: Longpipe Large (MIT) es el predeterminado; también hay
+  Longpipe Medium y XL, RVM (GPL-3.0) y MediaPipe Selfie (Apache-2.0). Comparación en `docs/MODELS.md`.
+- Modo mini: una ventana de 380×460 con la vista previa, la pausa, el
+  selector de perfil, el desenfoque y cuatro fondos, que se eligen con la chincheta
+  de cada uno en Fondo; con veadotube, también las expresiones
+  (380×550). Pide quedar siempre encima; en Wayland lo decide el escritorio.
+- Guía de primer uso: crear la cámara virtual, descargar el modelo y elegir el
+  desenfoque. Sólo aparece si falta algo, y una vez.
 - Ventana sin scroll desde 960×640, con perfiles en la cabecera y vista previa
   adaptable; en Fondo los controles quedan visibles y sólo la biblioteca se
   desplaza. Los demás ajustes se desplazan dentro del panel lateral.
@@ -51,10 +89,15 @@ en el backend nativo, que publica el resultado mediante `v4l2loopback`.
 - Brillo de la webcam por perfil: sin cambios, manual o automático según la
   persona; se restaura al detener.
 - Biblioteca de imágenes, videos, GIF y WebP animados, con copia persistente
-  en los datos de Maski. Videos H.264 sin audio, hasta 60 s/200 MiB, variantes
-  720/1080 y resolución de origen para videos mayores, con compresión CRF 18
-  y escalado Lanczos; calidad independiente por fondo y por perfil, decodificación NVDEC/VAAPI con respaldo CPU y pausa cuando
-  no hay consumidor ni vista previa.
+  en los datos de Maski: una para el fondo habitual y otra para el de espera,
+  y lo que se importa en una pestaña sólo aparece en ella. Al abrir, Maski
+  reparte la biblioteca única de versiones anteriores sin copiar ni borrar
+  nada (registro en `backgrounds/migracion.log`). Videos H.264 sin audio,
+  hasta 60 s/200 MiB, variantes 720/1080 y resolución de origen para videos
+  mayores, con compresión CRF 18 y escalado Lanczos; calidad independiente por
+  fondo y por perfil, decodificación por CPU hasta 1080p y NVDEC/VAAPI por
+  encima, y pausa cuando no hay consumidor ni vista previa. Cada fondo se puede
+  renombrar.
 - Detección de NVIDIA/CUDA mediante `nvidia-smi`.
 - Detección de `v4l2loopback` y cámara virtual Maski.
 - Contrato `SegmentationEngine` para intercambiar modelos.
@@ -192,27 +235,29 @@ En veadotube:
 
 En Maski:
 
-- **Origen** (abajo, junto a resolución y FPS): elige tu webcam o
+- **Origen** (en la pestaña Cámara, sobre los ajustes): elige tu webcam o
   «veadotube». Con la cámara en marcha cambia en vivo entre la webcam en uso y
   veadotube, sin cortar la cámara virtual de la llamada. Con veadotube no se
   abre la webcam ni se carga el modelo, se puede iniciar sin webcam conectada
   y resolución y FPS son los de la salida.
-- **Pestaña Origen**: muestra sólo las opciones del origen elegido. Con
+- **Pestaña Cámara o Avatar**: muestra sólo las opciones del origen elegido. Con
   veadotube, su estado, las miniaturas de las expresiones del avatar (un clic
   la cambia en veadotube en unos 100 ms) y el espejo del avatar; con la
-  webcam, sus ajustes de imagen y Fluidez.
+  webcam, sus ajustes de imagen y «Mantener los FPS con poca luz». La pestaña **Recorte** sólo
+  aparece con la webcam: el avatar no usa el modelo.
 - **Perfiles**: cada perfil guarda su fuente y la última expresión elegida en
   la cuadrícula. Al aplicarlo cambia de fuente y pone esa expresión si existe
   en el avatar; si no existe lo avisa y el perfil la conserva. Los perfiles
   siguen ligados a una webcam: sin ninguna conectada, la fuente se elige en
   cada sesión.
-- **Bandeja**: el submenú **Fuente** (Cámara · veadotube) cambia de fuente y
-  guarda la elección en el perfil activo.
+- **Bandeja**: el submenú **Origen** (Cámara · veadotube) cambia de fuente y
+  guarda la elección en el perfil activo; **Perfil** aplica un perfil entero,
+  con su fuente y su expresión.
 - Con veadotube cerrado se publica el fondo de espera con «veadotube no está
   abierto», y al volver a abrirlo Maski se reconecta solo. Con varias
   instancias abiertas usa la más reciente.
 - Al avatar no se le aplican el brillo de la webcam, el brillo y contraste de
-  imagen ni Fluidez, y «Desenfoque» usa el fondo de espera. Los espejos sí se
+  imagen ni «Mantener los FPS con poca luz», y «Desenfoque» usa el fondo de espera. Los espejos sí se
   aplican.
 
 Medido con veadotube mini 2.2: 1280×720 a 30 FPS durante 30 minutos con
@@ -234,7 +279,8 @@ sudo ./scripts/load-virtual-camera.sh
 # exclusive_caps=1 (elimina también sus otras cámaras virtuales)
 sudo ./scripts/load-virtual-camera.sh --reload
 
-# Descargar la cámara virtual
+# Descargar la cámara virtual. Maski la mantiene abierta incluso detenido:
+# para recargar o descargar el módulo, primero «Salir» en la bandeja.
 sudo ./scripts/unload-virtual-camera.sh
 
 # Descargar modelo
@@ -307,19 +353,29 @@ el renderizador DMABUF de WebKitGTK para evitar el error de protocolo que puede
 cerrar la aplicación al iniciar. Un valor definido manualmente en
 `WEBKIT_DISABLE_DMABUF_RENDERER` siempre tiene prioridad.
 
+Para que Maski se abra al iniciar sesión, oculto en la bandeja y con la cámara
+virtual ya disponible, activa en **Configuración** (el engranaje junto a
+«Actualizar todo») la casilla **Abrir Maski al iniciar sesión, en la
+bandeja**. Escribe `~/.config/autostart/maski.desktop` (o el de
+`$XDG_CONFIG_HOME`) con el ejecutable en uso: actívala desde la versión
+instalada, no desde `npm run tauri:dev`. En un AppImage apunta al propio
+`.AppImage`; si lo mueves, desactívala y vuelve a activarla. Si el archivo abre
+otro ejecutable, el diálogo lo indica. Abrir Maski otra vez muestra la ventana.
+
 Para desinstalar la aplicación local sin borrar esos datos:
 
 ```bash
 npm run uninstall:local
 ```
 
-Usa `npm run uninstall:local -- --purge` únicamente si también quieres borrar
+También borra el autoarranque si abre esa instalación. Usa
+`npm run uninstall:local -- --purge` únicamente si también quieres borrar
 perfiles, fondos, preferencias y modelos. La configuración de la cámara virtual
 se administra por separado con
 `sudo ./scripts/uninstall-virtual-camera-autoload.sh`.
 
 Si falta un modelo, Maski ofrece un botón de descarga en la pestaña **Recorte**.
-Antes de descargar muestra la licencia GPL-3.0 y, al terminar, valida
+Antes de descargar muestra la licencia del modelo y, al terminar, valida
 el tamaño y SHA-256 del archivo. Por eso no necesitas volver a descargar los
 modelos con cada actualización.
 

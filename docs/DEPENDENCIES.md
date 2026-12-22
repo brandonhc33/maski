@@ -11,6 +11,8 @@
 - `image` y `rayon` para composición paralela.
 - `fast_image_resize` 6.1 para escalado SIMD de desenfoque, fondos, vista previa
   y preproceso de inferencia.
+- `zip` 8.6 sólo con `deflate-flate2` para extraer MediaPipe Selfie, que se
+  publica como ZIP.
 - `v4l`, `zune-jpeg` y `yuvutils-rs` para captura y salida V4L2 directas.
 - `libloading` 0.9 (ISC) para cargar EGL/GLES sólo al usar la fuente
   veadotube.
@@ -45,7 +47,7 @@
 - FFmpeg (opcional) como respaldo de captura; no es requisito de inicio.
   FFmpeg y ffprobe son necesarios para importar y reproducir fondos de video
   o GIF. WebP animado necesita una compilación con soporte de animaciones WebP.
-  NVDEC necesita el driver NVIDIA y FFmpeg con CUDA; VAAPI necesita un nodo
+  Los videos de más de 1080p se decodifican con la GPU si se puede: NVDEC necesita el driver NVIDIA y FFmpeg con CUDA; VAAPI necesita un nodo
   render DRM, su driver VAAPI y FFmpeg con VAAPI. Si fallan, se reproduce por CPU.
 - `jq` para administrar el registro de modelos.
 - Fuente veadotube: `libEGL.so.1` y `libGLESv2.so.2` (libglvnd, Mesa o el

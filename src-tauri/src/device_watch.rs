@@ -43,6 +43,8 @@ impl DeviceMonitor {
                         changed_at = None;
                         let _ =
                             app.emit("video-devices-changed", maski_linux::list_video_devices());
+                        // Por ejemplo, al cargar v4l2loopback con Maski abierto.
+                        crate::idle_output::retry(&app);
                     }
                     thread::sleep(Duration::from_millis(100));
                 }
