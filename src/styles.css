@@ -37,7 +37,8 @@ button, select, input { font: inherit; color: inherit; }
 button { padding: 0; border: 0; background: none; cursor: pointer; }
 button:hover:not(:disabled) { filter: brightness(1.1); }
 :root[data-theme="light"] button:hover:not(:disabled) { filter: brightness(.96); }
-button:disabled { cursor: not-allowed; opacity: .5; }
+/* Lo que se bloquea sólo un instante no llega a atenuarse: se vería como un parpadeo. */
+button:disabled { cursor: not-allowed; opacity: .5; transition: opacity .1s .2s, filter 0s .2s; }
 :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 svg { flex-shrink: 0; }
 small { font-size: 13px; font-weight: 500; }
@@ -140,7 +141,7 @@ label { display: grid; gap: 8px; min-width: 0; font-weight: 600; }
 label small, .switch-text small { color: var(--muted); }
 select { width: 100%; min-width: 0; height: 40px; padding: 0 34px 0 12px; appearance: none; border: 1px solid var(--line); border-radius: 10px; background: var(--raised) linear-gradient(45deg, transparent 50%, var(--muted) 50%) calc(100% - 17px) 50% / 5px 5px no-repeat; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; font-weight: 500; text-overflow: ellipsis; cursor: pointer; }
 select option { background: var(--surface); color: var(--text); }
-select:disabled { opacity: .6; cursor: not-allowed; }
+select:disabled { opacity: .6; cursor: not-allowed; transition: opacity .1s .2s; }
 .control-slider { gap: 10px; }
 .range-header { display: flex; justify-content: space-between; gap: 8px; }
 input[type="range"] { width: 100%; height: 6px; margin: 6px 0; appearance: none; border-radius: 3px; background: linear-gradient(90deg, var(--accent) var(--fill), var(--line) var(--fill)); cursor: pointer; }
@@ -312,4 +313,4 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; appearanc
   .topbar { gap: 12px; }
   .stage-bar .primary-button { min-width: 140px; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .spin { animation: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition-duration: 0s !important; } .spin { animation: none; } }

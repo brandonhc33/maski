@@ -1,6 +1,7 @@
 import { Pause, Play, Power } from "lucide-react";
 import type { BackgroundsController } from "../hooks/useBackgrounds";
 import type { EngineController } from "../hooks/useEngine";
+import { useLasting } from "../hooks/useLasting";
 import type { ProfilesController } from "../hooks/useProfiles";
 import { onAir } from "../lib/status";
 
@@ -11,6 +12,7 @@ export function StageBar({ profiles, runtime, library }: { profiles: ProfilesCon
   const state = onAir(engine);
   const avatar = engine.source === "veadotube";
   const waiting = operationBusy || modelSwitching || engine.state === "starting" || engine.state === "stopping";
+  const showWaiting = useLasting(waiting);
   const background = options.mode === "image"
     ? library.backgrounds.background.find((item) => item.id === options.backgroundId)?.name ?? "imagen"
     : options.mode === "blur" ? "desenfoque" : "color";
@@ -37,7 +39,7 @@ export function StageBar({ profiles, runtime, library }: { profiles: ProfilesCon
       disabled={waiting || (state === "off" && !camera.cameraPath && !avatar)}
       title={state === "live" ? "Muestra tu imagen de espera sin cortar la cámara virtual" : undefined}>
       {state === "live" ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
-      {waiting ? "Espera…" : state === "live" ? "Pausar" : state === "paused" ? "Volver" : "Encender"}
+      {showWaiting ? "Espera…" : state === "live" ? "Pausar" : state === "paused" ? "Volver" : "Encender"}
     </button>
   </section>;
 }

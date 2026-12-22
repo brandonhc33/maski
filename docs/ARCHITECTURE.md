@@ -551,6 +551,13 @@ elegirlo, al cambiar de cámara, al borrar el activo y al abrir Maski, pero
 no con «Actualizar todo») llama a `apply_profile_source` con su fuente y su
 expresión; con el motor en marcha cambia en caliente.
 
+**Guardado automático**: 450 ms después del último cambio, y al momento si se
+elige otro perfil o cámara antes. No desactiva ni cambia ningún control, porque
+ocurre tras cada clic y se vería como un parpadeo. `inOrder` hace los guardados
+de uno en uno y `selections` evita que uno que termina tarde vuelva a marcar el
+perfil anterior. Por lo mismo, los botones que sí se bloquean un instante, como
+al pausar, sólo se atenúan y dicen «Espera…» si pasan 200 ms (`useLasting`).
+
 **Bandeja**: Abrir Maski · Encender · Pausar · Apagar · Perfil · Origen ·
 Salir. «Apagar» apaga la webcam y el modelo y deja la cámara virtual en
 reposo; sólo «Salir» la cierra. «Encender» aplica el perfil activo entero

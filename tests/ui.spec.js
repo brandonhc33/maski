@@ -238,7 +238,9 @@ async function mockTauri(page, { modelAvailable = true, withProfile = true, devi
             setTimeout(() => window.__MASKI_TEST__.veadotube(confirmed), 100);
             return;
           }
-          case "set_standby": engine = { ...engine, standby: args.enabled, message: args.enabled ? "En espera · cámara virtual activa con el fondo de pausa" : "Cámara reanudada · efectos activos" }; return engine;
+          case "set_standby":
+            await new Promise((resolve) => setTimeout(resolve, window.__MASKI_TEST__.standbyDelay ?? 0));
+            engine = { ...engine, standby: args.enabled, message: args.enabled ? "En espera · cámara virtual activa con el fondo de pausa" : "Cámara reanudada · efectos activos" }; return engine;
           case "select_model": system.activeModelId = args.modelId; return { ...model, id: args.modelId };
           default: throw new Error(`IPC inesperado: ${command}`);
         }
@@ -1658,6 +1660,93 @@ test("los perfiles se reordenan arrastrándolos y el modo mini sigue ese orden",
 
   await page.getByRole("button", { name: "Modo mini", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "Perfil" }).getByRole("option")).toHaveText(["Reunión", "Zoom", "Clases con un nombre bastante más largo"]);
+});
+
+test("guardar los cambios solos no parpadea ni pierde nada al cambiar de perfil", async ({ page }) => {
+  await mockTauri(page, { profiles: [{ id: "profile-zoom", name: "Zoom" }] });
+  await page.goto("/");
+  await expectProfile(page, "profile-1");
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1" });
+  const saves = () => page.evaluate(() => window.__MASKI_TEST__.calls.filter((call) => call.command === "save_profile").map((call) => call.args.profile));
+  const bar = page.locator(".profile-bar");
+  const flip = page.getByRole("button", { name: "Voltear", exact: true });
+  // Cualquier cambio en la barra o el selector mientras se guarda.
+  const watch = (selector) => page.evaluate((selector) => {
+    const changes = window.__MASKI_TEST__.changes = [];
+    new MutationObserver((records) => changes.push(...records.map((record) => `${record.type} ${record.attributeName ?? ""}`)))
+      .observe(document.querySelector(selector), { attributes: true, childList: true, characterData: true, subtree: true });
+  }, selector);
+  const changes = () => page.evaluate(() => window.__MASKI_TEST__.changes);
+  const holdSave = () => page.evaluate(() => { window.__MASKI_TEST__.releaseSave = null; window.__MASKI_TEST__.holdNextSave = true; });
+  const saving = () => expect.poll(() => page.evaluate(() => typeof window.__MASKI_TEST__.releaseSave)).toBe("function");
+  const release = () => page.evaluate(() => window.__MASKI_TEST__.releaseSave());
+
+  await watch(".profile-bar");
+  await holdSave();
+  await flip.click();
+  await saving();
+  await expect(bar.getByRole("button", { disabled: true })).toHaveCount(0);
+  // Elegir otro mientras se guarda: sigue siendo ese y el primero queda guardado.
+  expect(await changes()).toEqual([]);
+  await chooseProfile(page, "profile-zoom");
+  await release();
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-zoom", mirrorComposition: false });
+  await expectProfile(page, "profile-zoom");
+  await chooseProfile(page, "profile-1");
+  await expect(flip).toHaveAttribute("aria-pressed", "true");
+
+  // Un cambio seguido de otro perfil, antes de que se guarde solo, tampoco se pierde.
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-1", mirrorComposition: true });
+  const before = (await saves()).length;
+  await page.evaluate(() => {
+    [...document.querySelectorAll(".quick-button")].find((button) => button.textContent === "Voltear").click();
+  });
+  await expect(flip).toHaveAttribute("aria-pressed", "false");
+  await chooseProfile(page, "profile-zoom");
+  await expect.poll(async () => (await saves()).slice(before).map(({ id, mirrorComposition }) => [id, mirrorComposition]))
+    .toEqual([["profile-1", false], ["profile-zoom", false]]);
+  await expectProfile(page, "profile-zoom");
+
+  // En el modo mini, al cambiar de fondo.
+  await page.getByRole("button", { name: "Modo mini", exact: true }).click();
+  await page.setViewportSize({ width: 380, height: 460 });
+  await watch(".profile-select");
+  await holdSave();
+  await page.getByRole("group", { name: "Fondos" }).getByRole("button", { name: "Desenfoque" }).click();
+  await saving();
+  await expect(page.getByRole("combobox", { name: "Perfil" })).toBeEnabled();
+  await release();
+  await expect.poll(() => savedProfile(page)).toMatchObject({ id: "profile-zoom", mode: "blur" });
+  expect(await changes()).toEqual([]);
+});
+
+test("pausar no atenúa los botones ni enseña una espera de un instante", async ({ page }) => {
+  await mockTauri(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Encender" }).click();
+  await expect(page.getByRole("button", { name: "Apagar" })).toBeEnabled();
+  await page.evaluate(() => {
+    const test = window.__MASKI_TEST__;
+    test.standbyDelay = 80;
+    test.seen = { opacity: 1, disabled: false, waiting: false };
+    const sample = () => {
+      const buttons = [...document.querySelectorAll(".stage-bar button, [data-origin]")];
+      test.seen.disabled ||= buttons.some((button) => button.disabled);
+      test.seen.opacity = Math.min(test.seen.opacity, ...buttons.map((button) => Number(getComputedStyle(button).opacity)));
+      test.seen.waiting ||= /Espera…|Actualizando cámara/.test(document.body.textContent);
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await page.getByRole("button", { name: "Pausar" }).click();
+  await expect(page.getByText("Estás en pausa")).toBeVisible();
+  // Bloqueados mientras dura, pero sin que se vea.
+  expect(await page.evaluate(() => window.__MASKI_TEST__.seen)).toEqual({ opacity: 1, disabled: true, waiting: false });
+  // Una espera larga sí se muestra.
+  await page.evaluate(() => { window.__MASKI_TEST__.standbyDelay = 700; });
+  await page.getByRole("button", { name: "Volver" }).click();
+  await expect(page.getByRole("button", { name: "Espera…" })).toBeDisabled();
+  await expect(page.getByText("Lista, nadie te ve todavía")).toBeVisible();
 });
 
 test("un solo perfil de inicio, marcado en su diálogo, que no se puede eliminar", async ({ page }) => {

@@ -22,9 +22,17 @@ export function useProfiles() {
   // Cada aplicación de un perfil, para que useEngine ponga su fuente y su expresión.
   const [appliedProfile, setAppliedProfile] = useState<{ profile: CameraProfile } | null>(null);
   const initialized = useRef(false);
-  // Perfiles elegidos en la bandeja: un autoguardado que termina después no
-  // vuelve a marcar el anterior.
-  const traySelections = useRef(0);
+  // Perfiles puestos en uso: un autoguardado que termina después de elegir otro
+  // no vuelve a marcar el anterior.
+  const selections = useRef(0);
+  const lastSave = useRef<Promise<unknown>>(Promise.resolve());
+
+  /** De uno en uno: ninguna respuesta trae un catálogo anterior al que ya se ve. */
+  function inOrder<T>(save: () => Promise<T>): Promise<T> {
+    const result = lastSave.current.then(save);
+    lastSave.current = result.catch(() => undefined);
+    return result;
+  }
 
   const applyStore = useCallback((store: PreferencesStore) => {
     setProfiles(store.profiles);
@@ -37,6 +45,7 @@ export function useProfiles() {
     setCamera((current) => Object.entries(patch).every(([key, value]) => current[key as keyof CameraSettings] === value) ? current : { ...current, ...patch });
   }, []);
   const applyProfile = useCallback((profile: CameraProfile, models: ModelDescriptor[], applySource = true) => {
+    selections.current += 1;
     setActiveProfileId(profile.id);
     setCamera((current) => ({
       cameraPath: profile.cameraPath,
@@ -74,7 +83,6 @@ export function useProfiles() {
   /** La bandeja eligió un perfil y Rust ya aplicó su fuente y su expresión. */
   const followTrayProfile = useCallback((store: PreferencesStore, models: ModelDescriptor[]) => {
     const profile = store.profiles.find((item) => item.id === store.lastProfileId);
-    traySelections.current += 1;
     applyStore(store);
     if (profile) applyProfile(profile, models, false);
   }, [applyProfile, applyStore]);
@@ -93,24 +101,34 @@ export function useProfiles() {
     if (!camera.cameraPath || !camera.modelId) return;
     const existing = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === camera.cameraPath);
     const name = devices.find((device) => device.path === camera.cameraPath)?.name ?? camera.cameraPath;
-    const selections = traySelections.current;
-    const store = await saveProfile(currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`, existing?.apps ?? []));
-    if (selections !== traySelections.current) return;
-    applyStore(store);
-    setActiveProfileId(store.lastProfileId ?? "");
+    const profile = currentProfile(existing?.id ?? "", existing?.name ?? `Predeterminado · ${name}`, existing?.apps ?? []);
+    const selection = selections.current;
+    await inOrder(async () => {
+      const store = await saveProfile(profile);
+      applyStore(store);
+      if (selection === selections.current) setActiveProfileId(store.lastProfileId ?? "");
+    });
   }
 
+  // Ocurre tras cada cambio: no bloquea ni cambia ningún control, porque se
+  // vería como un parpadeo.
+  async function autosave() {
+    window.clearTimeout(autosaveTimer.current);
+    autosaveTimer.current = undefined;
+    try {
+      await persistCurrentProfile(knownDevices);
+      setProfileError("");
+    } catch (error) { setProfileError(errorMessage(error, "No se pudo guardar el perfil.")); }
+  }
+  /** Lo que se cambió justo antes de elegir otro perfil queda guardado en el suyo. */
+  function flushAutosave() {
+    if (autosaveTimer.current !== undefined) void autosave();
+  }
   // El temporizador lee el catálogo más reciente sin volver a guardar al recibirlo.
-  const onAutosave = useEffectEvent(async () => {
-    setProfileSaving(true);
-    setProfileError("");
-    try { await persistCurrentProfile(knownDevices); }
-    catch (error) { setProfileError(errorMessage(error, "No se pudo guardar el perfil.")); }
-    finally { setProfileSaving(false); }
-  });
+  const onAutosave = useEffectEvent(() => void autosave());
   useEffect(() => {
     if (!ready || !camera.cameraPath || !camera.modelId) return;
-    const timer = window.setTimeout(() => void onAutosave(), 450);
+    const timer = window.setTimeout(() => onAutosave(), 450);
     autosaveTimer.current = timer;
     return () => window.clearTimeout(timer);
   }, [ready, camera, options, activeProfileId]);
@@ -142,19 +160,23 @@ export function useProfiles() {
 
   /** `source` sustituye la fuente del perfil de esa cámara; devuelve si se aplicó un perfil. */
   function changeCamera(cameraPath: string, models: ModelDescriptor[], source?: SourceKind) {
+    flushAutosave();
     const preferred = profiles.find((profile) => profile.id === activeProfileId && profile.cameraPath === cameraPath)
       ?? profiles.find((profile) => profile.cameraPath === cameraPath);
     if (preferred) {
       applyProfile(source ? { ...preferred, source } : preferred, models);
       return true;
     }
+    selections.current += 1;
     updateCamera({ cameraPath });
     setActiveProfileId("");
     return false;
   }
   function changeProfile(profileId: string, models: ModelDescriptor[]) {
     const profile = profiles.find((item) => item.id === profileId);
-    if (profile) applyProfile(profile, models);
+    if (!profile) return;
+    flushAutosave();
+    applyProfile(profile, models);
   }
   /** `ids`: los de la webcam en uso; los de otras conservan su puesto. */
   async function moveProfiles(ids: string[]) {
@@ -162,7 +184,7 @@ export function useProfiles() {
     setProfiles(profiles.map((profile) => ids.includes(profile.id) ? ordered.shift() ?? profile : profile));
     setProfileError("");
     try {
-      const store = await reorderProfiles(ids);
+      const store = await inOrder(() => reorderProfiles(ids));
       if (store) applyStore(store);
     } catch (error) {
       setProfiles(profiles);
@@ -178,8 +200,9 @@ export function useProfiles() {
     setProfileSaving(true);
     setProfileError("");
     try {
-      const store = await saveProfile(currentProfile("", name.trim(), apps), startup);
+      const store = await inOrder(() => saveProfile(currentProfile("", name.trim(), apps), startup));
       applyStore(store);
+      selections.current += 1;
       setActiveProfileId(store.lastProfileId ?? "");
       return true;
     } catch (error) {
@@ -197,11 +220,12 @@ export function useProfiles() {
     }
     // El guardado incluye los ajustes actuales y reemplaza el autoguardado pendiente.
     window.clearTimeout(autosaveTimer.current);
+    autosaveTimer.current = undefined;
     setProfileSaving(true);
     setProfileError("");
     try {
       const updated = currentProfile(profile.id, name.trim(), apps);
-      const store = await saveProfile({ ...updated, modelId: updated.modelId || profile.modelId }, startup);
+      const store = await inOrder(() => saveProfile({ ...updated, modelId: updated.modelId || profile.modelId }, startup));
       applyStore(store);
       return true;
     } catch (error) {
@@ -216,7 +240,7 @@ export function useProfiles() {
     setProfileSaving(true);
     setProfileError("");
     try {
-      const store = await deleteProfile(profile.id);
+      const store = await inOrder(() => deleteProfile(profile.id));
       applyStore(store);
       const fallback = store.profiles.find((item) => item.id === store.activeProfileIds[camera.cameraPath])
         ?? store.profiles.find((item) => item.cameraPath === camera.cameraPath);
